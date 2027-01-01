@@ -175,7 +175,7 @@ priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, mut 
         .Select => Hands.set_flag(run, h, c"AXSelected", true)
         .Fill(_) => Hands.set_flag(run, h, c"AXFocused", true)
     }
-    if stopped(call) is .Some(why) { fail Refused { why: "${stop_words(why)}" } }
+    if stopped(call) is .Some(why) { fail Refused { why: stop_words(why) } }
     times.to_call = times.look + times.check
     if p.way is .Fill(text) {
         // Taking the focus can make an app show something else.
@@ -211,11 +211,11 @@ priv fn wait_for(call: u32) -> bool needs { Hands, std.sys.Clock } {
 
 priv fn stop_words(why: Stop) -> str {
     match why {
-        .Key => "Stopped: you pressed a key."
-        .Click => "Stopped: you clicked."
-        .Scroll => "Stopped: you scrolled."
-        .Move => "Stopped: you moved the mouse."
-        .Silence => "Stopped: I couldn't tell any more whether you touch anything."
+        .Key => "Stopped, because you pressed a key."
+        .Click => "Stopped, because you clicked."
+        .Scroll => "Stopped, because you scrolled."
+        .Move => "Stopped, because you moved the mouse."
+        .Silence => "Stopped, because I couldn't tell any more whether you touch anything."
         .Ended => "Stopped."
     }
 }
