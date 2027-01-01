@@ -10,7 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         part: [states]
-    runs-on: macos-26
+        mac: [macos-26, macos-15]
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +21,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: out-${{ matrix.part }}
+          name: out-${{ matrix.part }}-${{ matrix.mac }}
           path: out
           if-no-files-found: ignore
