@@ -50,7 +50,7 @@ typedef struct {
 static NSMutableArray *g_elements;
 static CFMutableDictionaryRef g_numbers;  // element to number
 static pid_t g_pid;                       // the app that's being read
-static uint64_t g_started;                // when its process began
+static NSMutableDictionary<NSNumber *, NSNumber *> *g_started;  // when the process of each app we've read began
 static double g_deadline;
 static NSMutableArray<Switch *> *g_switches;  // guarded by g_switching
 static os_unfair_lock g_switching = OS_UNFAIR_LOCK_INIT;
@@ -167,17 +167,22 @@ uint32_t bd_app(int32_t pid, uint64_t *started, uint8_t *name, size_t cap) {
         // So the process decides whether there's an app, and the list only has the nicer name.
         NSString *title = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].localizedName;
         if (!title.length) title = @(info.pbi_name);
-        if (pid != g_pid || *started != g_started) {
-            if (!g_numbers) g_numbers = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
-            if (!g_elements) g_elements = [NSMutableArray array];
-            // Another process with the same id could pass for the one before. So its elements
-            // all get new numbers.
-            if (pid == g_pid) CFDictionaryRemoveAllValues(g_numbers);
+        if (!g_elements) {
+            g_elements = [NSMutableArray array];
+            g_numbers = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
+            g_started = [NSMutableDictionary dictionary];
+        }
+        NSNumber *before = g_started[@(pid)];
+        BOOL other = before && before.unsignedLongLongValue != *started;
+        // Its elements could pass for those of an earlier process with the same id. So from
+        // here on, everything gets a new number.
+        if (other) CFDictionaryRemoveAllValues(g_numbers);
+        g_started[@(pid)] = @(*started);
+        if (pid != g_pid || other) {
             if (g_elements.count) CFDictionaryRemoveValue(g_numbers, (__bridge CFTypeRef)g_elements[0]);
             g_elements[0] = CFBridgingRelease(AXUIElementCreateApplication(pid));
             CFDictionarySetValue(g_numbers, (__bridge CFTypeRef)g_elements[0], 0);
             g_pid = pid;
-            g_started = *started;
         }
         return put(title.length ? title : @"Unnamed app", name, cap, 0, cap);
     }

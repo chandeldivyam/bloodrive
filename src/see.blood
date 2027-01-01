@@ -281,12 +281,13 @@ priv fn start(mut w: Walk) needs { Ax } fails { Full } {
 priv fn menu_in(mut w: Walk, o: OnScreen) -> Option<u32> needs { Ax } fails { Full } {
     for share in [0.5f64, 0.25, 0.75] {
         let hit = noted(mut w, try Ax.at(o.frame.x + o.frame.width / 2.0, o.frame.y + o.frame.height * share))? ?? .None
-        // From a menu item to its menu. A submenu is inside an item of the menu before.
+        // From what's there to the menu around it, because an app can put anything into a menu.
+        // A submenu is inside an item of the menu before.
         let menu: Option<u32> = .None
         for _ in 0..20 {
             let .Some(h) = hit else { break }
             let .Some(n) = noted(mut w, try Ax.read(h))? else { break }
-            if n.role == "AXMenu" { menu = .Some(h) } else if n.role != "AXMenuItem" { break }
+            if n.role == "AXMenu" { menu = .Some(h) } else if menu.is_some() && n.role != "AXMenuItem" { break }
             hit = noted(mut w, try Ax.get(h, c"AXParent"))? ?? .None
         }
         if menu is .Some(_) { return menu }

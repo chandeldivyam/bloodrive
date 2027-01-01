@@ -1153,6 +1153,24 @@ test "an open menu is listed without what's behind it" {
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.starts_with("Notes · window \"Main\"") }
 }
 
+test "an open menu can have anything in it" {
+    let f = app_with("Main")
+    let frame = Option.Some(Rect { x: 200.0, y: 100.0, width: 100.0, height: 60.0 })
+    let menu = f.add(1, Node { role: "AXMenu", frame })
+    let colors = f.add(f.add(menu, Node { role: "AXMenuItem", frame }), Node { role: "AXGroup", title: "Colors", frame })
+    f.add(colors, Node { role: "AXButton", title: "Red", frame })
+    f.shown = in_front(101, frame ?? Rect {})
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · open menu in window "Main" · everything visible
+            #1 menu item with no name
+              #2 group "Colors"
+                #3 button "Red"
+
+            """
+    }
+}
+
 test "an alert that has to be closed first is the window to read" {
     let f = app_with("Main")
     f.titled(1, "AXButton", "New")
@@ -1205,6 +1223,36 @@ test "a day in a calendar has its own number, and a cell that's only part of a r
               #10 row
                 #11 cell · empty
                 #12 cell · empty
+
+            """
+    }
+}
+
+test "a row keeps its name, whether its cells are listed or not" {
+    let f = app_with("Main")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    let people = f.titled(page, "AXOutline", "People")
+    // There's no cell around this one.
+    let ada = f.add(people, Node { role: "AXRow" })
+    f.text(f.add(ada, Node { role: "AXGroup" }), "Ada")
+    f.titled(ada, "AXButton", "Delete")
+    for name in ["Team Ada", "Ada", "Team"] {
+        let row = f.titled(people, "AXRow", name)
+        let cell = f.add(row, Node { role: "AXCell" })
+        f.text(cell, "Ada")
+        f.els[cell.to_u64()].can = ["AXPress"]
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 outline "People"
+              #2 row "Ada"
+                #3 button "Delete"
+              #4 row "Team Ada"
+                #5 cell "Ada"
+              #6 row
+                #7 cell "Ada"
+              #8 row "Team"
+                #9 cell "Ada"
 
             """
     }

@@ -217,8 +217,8 @@ priv struct Part { text: str, line: u64, image: bool }
 
 /// The cells of the row that's being written. Every cell keeps its place in `shown`, because
 /// "100" alone could be in any column. `text` is only what's written in them. Up to `end`,
-/// there's something in them that isn't listed below the row. `alone` is true if each of them
-/// has a line of its own.
+/// there's something in them that isn't listed below the row. `alone` is true if all of it is
+/// in cells that have a line of their own.
 priv struct Cells { shown: str = "", text: str = "", end: u64 = 0, alone: bool = true }
 
 @derive(Copy, Eq)
@@ -348,10 +348,10 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
         let cells = if is_header(d, look, i, around.holder) { Cells {} } else { d.row.clone() }
         cells.shown = cells.shown[0..cells.end].clone()
         let name = called(look, i, cells)
-        // Its cells say all of it again.
-        if cells.alone && name.ends_with(cells.shown) {
-            name = name[0..name.len() - cells.shown.len()].clone()
-            if name.ends_with(" · ") { name = name[0..name.len() - " · ".len()].clone() }
+        // The lines of its cells say that again.
+        if cells.alone {
+            let again = " · ${cells.shown}"
+            if name == cells.shown { name = "" } else if name.ends_with(again) { name = name[0..name.len() - again.len()].clone() }
         }
         d.lines[l].name = name
         d.row = outer
@@ -362,7 +362,7 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
 /// Takes what's been written into the name of a row's line so far, and makes it a cell.
 priv fn end_cell(mut d: Draft, l: u64) {
     let text = d.lines[l].name.clone()
-    if !text.is_empty() { d.row.add(text, .Text) }
+    if !text.is_empty() { d.row.add(text, .Text); d.row.alone = false }
     d.lines[l].name = ""
     d.part = .None
     d.sign = .None
