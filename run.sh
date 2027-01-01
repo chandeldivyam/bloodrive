@@ -50,6 +50,12 @@ wake)
   git fetch -q --depth 1 origin step-1-see && git show FETCH_HEAD:scripts/bootstrap.sh > /tmp/b.sh && mkdir -p scripts && cp /tmp/b.sh scripts/bootstrap.sh && chmod +x scripts/bootstrap.sh
   B=$(scripts/bootstrap.sh | tail -1); cd wake; $B build wake.main -o ../bin/wake 2>&1 | grep -v 'ld: warning' | tail -5; cd ..
   echo "== wake"; limit 30 bin/wake > out/wake.txt 2>&1 & sleep 4; screencapture -x out/wake.png; sleep 6; cat out/wake.txt ;;
+launch)
+  # What Safari's window looks like while it starts, and what sidebar rows are made of.
+  build chain; build rows; F="$PWD/web/form.html"
+  for i in 1 2 3; do echo "== Safari, launch $i"; open -a Safari "$F"; limit 20 bin/chain "$(pid_of Safari)" 9000; [ $i = 1 ] && screencapture -x out/safari.png; pkill -x Safari; sleep 1; done
+  echo "== System Settings"; open -b com.apple.systempreferences; sleep 5; limit 20 bin/rows "$(pgrep -x "System Settings" | head -1)" 7; screencapture -x out/settings.png
+  echo "== Finder"; open web; sleep 2; limit 20 bin/rows "$(pgrep -x Finder | head -1)" 4 ;;
 esac
 pkill -9 -P $$ 2>/dev/null
 exit 0

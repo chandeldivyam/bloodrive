@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [states]
-        mac: [macos-26, macos-15]
+        part: [launch]
+        mac: [macos-26]
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 5
     steps:
