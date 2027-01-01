@@ -9,14 +9,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [stop, web, wake]
+        part: [stop, webkit, chrome, safari, electron, wake]
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: Run probes
         shell: /bin/bash -e {0}
-        run: ./run.sh ${{ matrix.part }}
+        run: mkdir -p out && ./run.sh ${{ matrix.part }} 2>&1 | tee out/log.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -6,22 +6,25 @@ build() { clang -fobjc-arc -O1 -Wall -Wno-deprecated-declarations -Wno-unused-fu
 limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 # Waits for an app to appear and prints its process id.
 pid_of() { for i in $(seq 60); do p=$(pgrep -x "$1" | head -1); [ -n "$p" ] && { echo "$p"; return; }; sleep 0.5; done; }
+PAGE="$PWD/web/page.html"
 case "$1" in
 stop)
   for p in stoplat secure_app modal_app; do build $p; done
   bin/modal_app & APP=$!; sleep 2; echo "== stop speed"; limit 150 bin/stoplat $APP bin/secure_app; kill $APP ;;
-web)
-  for p in web webview; do build $p; done
-  PAGE="$PWD/web/page.html"
-  (cd web && npm i --no-audit --no-fund electron >/dev/null 2>&1; npx electron --version) &
-  bin/webview "$PAGE" & V=$!; sleep 3; echo "== web"; limit 60 bin/web $V "WebKit view, no keyboard"; screencapture -x out/webview.png; kill $V
-  open -na "Google Chrome" --args --no-first-run --no-default-browser-check --user-data-dir=/tmp/chrome-probe "file://$PAGE"; P=$(pid_of "Google Chrome"); sleep 4; limit 90 bin/web "$P" "Chrome"; screencapture -x out/chrome.png; kill $P
-  open -a Safari "$PAGE"; P=$(pid_of Safari); sleep 4; limit 90 bin/web "$P" "Safari"; screencapture -x out/safari.png; kill $P
-  wait $(jobs -p) 2>/dev/null
-  (cd web && npx electron . >/dev/null 2>&1) & P=$(pid_of Electron); sleep 4; limit 90 bin/web "$P" "Electron"; screencapture -x out/electron.png; pkill -x Electron ;;
+webkit)
+  build web; build webview
+  bin/webview "$PAGE" >/dev/null 2>&1 & V=$!; sleep 3; limit 60 bin/web $V "WebKit view, no keyboard"; screencapture -x out/webkit.png; kill -9 $V ;;
+chrome)
+  build web; open -na "Google Chrome" --args --no-first-run --no-default-browser-check --user-data-dir=/tmp/chrome-probe "file://$PAGE"; P=$(pid_of "Google Chrome"); sleep 5; limit 90 bin/web "$P" "Chrome"; screencapture -x out/chrome.png ;;
+safari)
+  build web; open -a Safari "$PAGE"; P=$(pid_of Safari); sleep 6; limit 90 bin/web "$P" "Safari"; screencapture -x out/safari.png ;;
+electron)
+  build web; (cd web && npm i --no-audit --no-fund electron 2>&1 | tail -2; node node_modules/electron/install.js 2>&1 | tail -2; cat node_modules/electron/package.json | grep '"version"')
+  (cd web && ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron . >/dev/null 2>&1) & P=$(pid_of Electron); sleep 5; limit 90 bin/web "$P" "Electron"; screencapture -x out/electron.png ;;
 wake)
   git fetch -q --depth 1 origin step-1-see && git show FETCH_HEAD:scripts/bootstrap.sh > /tmp/b.sh && mkdir -p scripts && cp /tmp/b.sh scripts/bootstrap.sh && chmod +x scripts/bootstrap.sh
   B=$(scripts/bootstrap.sh | tail -1); cd wake; $B build wake.main -o ../bin/wake 2>&1 | grep -v 'ld: warning' | tail -5; cd ..
-  echo "== wake"; limit 30 bin/wake & sleep 4; screencapture -x out/wake.png; wait ;;
+  echo "== wake"; limit 30 bin/wake > out/wake.txt 2>&1 & sleep 4; screencapture -x out/wake.png; sleep 6; cat out/wake.txt ;;
 esac
+pkill -9 -P $$ 2>/dev/null
 exit 0
