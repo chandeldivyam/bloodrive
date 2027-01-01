@@ -260,13 +260,11 @@ priv fn start(mut w: Walk) needs { Ax } fails { Full } {
     let window = front_window(mut w, windows)?
     let front = window
     // Sheets and menus are windows of their own. Most of the time, there's only one window.
-    if windows.len() > 1 {
-        for o in windows {
-            if o.layer != MENUS { continue }
-            if menu_in(mut w, o)? is .Some(menu) { front = .Some(menu); w.front = .Menu; break }
-        }
-        if w.front == .Window { front = sheet_on(mut w, window)? }
+    for o in windows {
+        if o.layer != MENUS { continue }
+        if menu_in(mut w, o)? is .Some(menu) { front = .Some(menu); w.front = .Menu; break }
     }
+    if w.front == .Window && windows.len() > 1 { front = sheet_on(mut w, window)? }
     let .Some(root) = front else { return }
     if w.front != .Window {
         w.behind = .Some("")
@@ -316,7 +314,9 @@ priv fn front_window(mut w: Walk, shown: Vec<OnScreen>) -> Option<u32> needs { A
         for h in windows { if noted(mut w, try Ax.number(h, c"AXModal"))? == .Some(.Some(1.0)) { return .Some(h) } }
     }
     if noted(mut w, try Ax.get(0, c"AXMainWindow"))? is .Some(.Some(window)) { return .Some(window) }
-    if windows.is_empty() { .None } else { .Some(windows[0]) }
+    // The ones in the Dock can't be seen.
+    for h in windows { if noted(mut w, try Ax.number(h, c"AXMinimized"))? != .Some(.Some(1.0)) { return .Some(h) } }
+    .None
 }
 
 /// Tells a window we've seen all of apart from one whose web page isn't there yet.

@@ -612,8 +612,13 @@ pub fn Numbers.give(mut n: Numbers, mut lines: Vec<Line>) {
 /// The list as it's printed and as a model gets it.
 pub fn render(look: Look, lines: Vec<Line>) -> str {
     let window = if says_something(look.window) { "window ${quoted(look.window, MOST_NAME)}" } else { "unnamed window" }
-    let front = match look.front { .Window => "", .Sheet => "sheet on ", .Menu => "open menu in " }
-    let out = "${inert(look.app.name, MOST_NAME)} · $front$window · ${how_much(look)}\n"
+    let front = match look.front {
+        .Window => window
+        .Sheet => "sheet on $window"
+        // One from the menu bar belongs to no window.
+        .Menu => if says_something(look.window) { "open menu in $window" } else { "open menu" }
+    }
+    let out = "${inert(look.app.name, MOST_NAME)} · $front · ${how_much(look)}\n"
     for l in lines {
         for _ in 0..l.depth { out.push("  ") }
         if l.handle.is_some() { out.push("#${l.number} ") }

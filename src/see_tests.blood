@@ -47,6 +47,8 @@ priv struct El {
     can: Vec<str> = []
     /// It's an alert that has to be closed first.
     modal: bool = false
+    /// It's a window that's in the Dock.
+    minimized: bool = false
     /// What the app won't tell about it, and for how many milliseconds: names of attributes.
     secret: Vec<str> = [], secret_for: u64 = 60_000
 }
@@ -86,7 +88,8 @@ priv fn Fake.list(f: Fake, h: u32, name: str) -> Vec<u32> {
     let all = [i.to_u32() for i in 1..f.els.len() if f.els[i].within == h]
     if f.twice { all.append_move(all.clone()) }
     match name {
-        "AXWindows" | "AXChildren" => if f.apart { [i for i in all if f.els[i.to_u64()].node.role != "AXRow"] } else { all }
+        "AXWindows" => [i for i in all if f.els[i.to_u64()].node.role == "AXWindow"]
+        "AXChildren" => if f.apart { [i for i in all if f.els[i.to_u64()].node.role != "AXRow"] } else { all }
         "AXRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow"]
         "AXVisibleRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow" && !f.els[i.to_u64()].away]
         _ => []
@@ -121,6 +124,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
             "AXMinValue" => .Some(0.0)
             "AXMaxValue" => .Some(10.0)
             "AXModal" => .Some(if f.els[h.to_u64()].modal { 1.0 } else { 0.0 })
+            "AXMinimized" => .Some(if f.els[h.to_u64()].minimized { 1.0 } else { 0.0 })
             "AXLoaded" => .Some(if f.loaded && !f.els[h.to_u64()].loading { 1.0 } else { 0.0 })
             "AXIndex" => {
                 let rows = f.list(f.els[h.to_u64()].within, "AXRows")
@@ -1169,6 +1173,28 @@ test "an open menu can have anything in it" {
 
             """
     }
+}
+
+test "a minimized window isn't the one to read" {
+    let f = app_with("In the Dock")
+    f.els[1].minimized = true
+    f.titled(1, "AXButton", "Delete")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert (try printed(Limits {})) == .Err(.NoWindow { app: "Notes" }) }
+    // A menu from the menu bar can be all there is on screen.
+    let frame = Rect { x: 200.0, y: 100.0, width: 100.0, height: 60.0 }
+    let menu = f.add(0, Node { role: "AXMenu", frame: .Some(frame) })
+    f.add(menu, Node { role: "AXMenuItem", title: "Open…", frame: .Some(frame) })
+    f.shown = [OnScreen { number: 9, layer: 101, frame }]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · open menu · everything visible
+            #1 menu item "Open…"
+
+            """
+    }
+    f.shown = []
+    f.add(0, Node { role: "AXWindow", title: "Open", frame: .Some(Rect { width: 300.0, height: 200.0 }) })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == "Notes · window \"Open\" · everything visible\n" }
 }
 
 test "an alert that has to be closed first is the window to read" {
