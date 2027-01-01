@@ -22,6 +22,15 @@ pub enum What {
 @derive(Eq, Show)
 pub struct Expect { text: str, gone: bool = false }
 
+/// The command itself, without what's expected.
+pub fn Command.short(c: Command) -> str {
+    match c.what {
+        .Press => "press #${c.number}"
+        .Turn(on) => "set #${c.number} ${if on { "on" } else { "off" }}"
+        .Put(text) => "set #${c.number} ${quoted(text, MOST_NAME)}"
+    }
+}
+
 /// Why a command can't be understood.
 @derive(Eq, Show)
 pub struct Misread { why: str }

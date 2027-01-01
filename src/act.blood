@@ -1,0 +1,392 @@
+namespace bloodrive
+
+/// The list someone saw when they gave a command.
+pub struct Shown { look: Look, lines: Vec<Line> }
+
+/// What came of a command.
+@derive(Eq, Show)
+pub enum Outcome {
+    /// We saw it happen.
+    Worked(str)
+    /// Something was sent, and we didn't see that it worked.
+    Unclear(str)
+    /// Nothing at all was sent, so it's safe to try again.
+    NotSent(str)
+    /// It could do again what may have worked already. This is what to ask first.
+    Ask(str)
+}
+
+/// How long things took, in milliseconds.
+@derive(Copy)
+pub struct Times {
+    /// To look at the window before anything is sent, and to check everything.
+    look: f64 = 0.0, check: f64 = 0.0
+    /// From the command to the first call. Waiting for keys to be let go of doesn't count.
+    to_call: f64 = 0.0
+}
+
+/// The one way to do it, chosen before anything is sent.
+priv enum Way {
+    Press
+    /// A native row can't be pressed, only selected.
+    Select
+    Fill(str)
+}
+
+/// What the target itself says if it worked.
+priv enum Goal { Nothing, State(str), NotState(str), Text(str) }
+
+priv struct Plan { target: u64, label: str, kind: str, name: str, way: Way, goal: Goal, pins: Pins }
+
+/// How long to wait for keys and buttons to be let go of.
+priv const BEGIN_MS: u64 = 2000
+/// How long to wait until we see that it worked.
+priv const SEEN_MS: u64 = 5000
+/// With nothing to wait for, how long to watch, and how long nothing has to change until
+/// that's enough.
+priv const WATCH_MS: u64 = 1000
+priv const CALM_MS: u64 = 100
+/// How long an app may take to give something the focus.
+priv const FOCUS_MS: u64 = 1500
+
+/// Carries out one command. `yes` means that someone was asked whether it may be done again.
+pub fn act(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut times: Times) -> Outcome needs { Ax, Hands, std.sys.Clock } {
+    try { carry_out(shown, c, yes, mut doubts, mut times)? } catch { Refused { why } => .NotSent(why.clone()) }
+}
+
+priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut times: Times) -> Outcome
+    needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    let timer = std.time.Timer.start()
+    let p = plan(shown, c)?
+    let press = press_on(shown.look, p.target, p.name)
+    // Filling in the same text again, or selecting the same row, changes nothing.
+    let repeats = p.way is .Press
+    if repeats && !yes { if doubts.question(press) is .Some(q) { return .Ask(q) } }
+
+    let before = looks_before(shown.look, p, c)?
+    times.look = timer.elapsed_ns().to_f64() / 1.0e6
+    let .Some(run) = Hands.begin(BEGIN_MS) else { fail Refused { why: "A key or a mouse button is held down." } }
+    defer Hands.end()
+    let outcome = send(shown.look, p, c, run, before, mut times)?
+    if repeats { if outcome is .Worked(_) { doubts.settle(press) } else { doubts.note(shown.look, move press) } }
+    outcome
+}
+
+/// Decides what to send and what has to come of it, or why it can't be done.
+priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
+    let label = "#${c.number}"
+    let n = shown.lines.find_index({ l => l.number == c.number && l.handle.is_some() }) ?? fail Refused { why: "There's no $label in the list." }
+    let l = shown.lines[n]
+    let look = shown.look
+    let h = l.handle ?? 0
+    let target = look.seen.find_index({ s => s.handle == h }) ?? fail Refused { why: "There's no $label in the list." }
+    let s = look.seen[target]
+    let in_page = page_around(look, target).is_some()
+    let state = state_of(s, l.kind)
+    let way: Way = .Press
+    let goal: Goal = .Nothing
+    match c.what {
+        .Press => {
+            if state is .Some(now) { if has_state(s, l.kind)? { goal = .NotState(now.clone()) } }
+            // Pages can have rows that do more than get selected.
+            if !in_page && l.kind is "row" | "option" | "cell" { if answer(try Ax.settable(s.handle, c"AXSelected"), label)? { way = .Select } }
+            if way is .Select && s.node.selected { fail Refused { why: "$label is already selected." } }
+        }
+        .Turn(on) => {
+            if !(l.kind is "checkbox" | "switch" | "toggle" | "radio button" | "tab") { fail Refused { why: "$label can't be on or off. It's a ${l.kind}." } }
+            let now = state ?? fail Refused { why: "$label doesn't say whether it's on." }
+            let wanted = match l.kind { "tab" => if on { "selected" } else { "not selected" }, _ => if on { "on" } else { "off" } }
+            if now == wanted { fail Refused { why: "$label is already $now." } }
+            if !on && l.kind is "radio button" | "tab" { fail Refused { why: "$label can't be switched off, only another one on." } }
+            goal = .State(wanted)
+        }
+        .Put(text) => {
+            if !(l.kind is "field" | "search field" | "text box" | "combo box" | "password field") { fail Refused { why: "$label can't be filled in. It's a ${l.kind}." } }
+            if l.kind != "password field" {
+                if text_of(s) == text { fail Refused { why: "$label already says that." } }
+                goal = .Text(text.clone())
+            }
+            // In Safari, a password field takes only what's typed.
+            let typed_only = in_page && l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM)
+            if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? { fail Refused { why: "$label can only be typed into, and I can't type yet." } }
+            way = .Fill(text.clone())
+        }
+    }
+    if way is .Press { if !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } } }
+    Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins: pin(look, shown.lines, target, label, c.whom)? }
+}
+
+priv fn answer(move given: Result<bool, AxError>, label: str) -> bool fails { Refused } {
+    match given { .Ok(b) => b, .Err(.Gone) => fail Refused { why: "$label is gone." }, .Err(_) => fail Refused { why: "$label doesn't answer." } }
+}
+
+/// Whether something is on, selected or open, in words. `.None` if it doesn't say.
+priv fn state_of(s: Seen, kind: str) -> Option<str> {
+    match kind {
+        "checkbox" | "switch" | "toggle" | "radio button" | "tab" | "disclosure triangle" => {
+            let .Number(n) = s.value else { return .None }
+            match kind {
+                "tab" => .Some(if n == 1.0 { "selected" } else { "not selected" })
+                "disclosure triangle" => .Some(if n == 1.0 { "open" } else { "closed" })
+                _ => .Some(if n == 0.0 { "off" } else if n == 1.0 { "on" } else { "mixed" })
+            }
+        }
+        "row" | "option" | "cell" => .Some(if s.node.selected { "selected" } else { "not selected" })
+        _ => if s.node.open is .Some(open) { .Some(if open { "open" } else { "closed" }) } else { .None }
+    }
+}
+
+/// Whether what it says about its state means anything. Browsers say of everything that it
+/// isn't open.
+priv fn has_state(s: Seen, kind: str) -> bool needs { Ax } fails { Refused } {
+    if kind is "checkbox" | "switch" | "toggle" | "radio button" | "tab" | "disclosure triangle" | "row" | "option" | "cell" { return true }
+    s.node.open.is_some() && (Ax.offers(s.handle, c"AXExpanded") ?? false)
+}
+
+/// How things are right before the call: what's in front, and the window behind it. What turns
+/// up has to be new compared to these. If only the target's state counts, there's no need.
+priv fn looks_before(shown: Look, p: Plan, c: Command) -> Vec<Look> needs { Ax, std.sys.Clock } fails { Refused } {
+    if c.expect.is_none() && !(p.goal is .Nothing) { return [] }
+    let front = see(shown.app.pid, Limits { answer_ms: 1500, states_ms: 1000 }) catch { e => fail Refused { why: explain(e) } }
+    if front.seen[0].handle != shown.seen[0].handle { fail Refused { why: "Something else is in front now." } }
+    let behind = front.behind
+    let out = [front]
+    if behind.is_some() { if look_once(shown, behind) is .Some(l) { out.push(l) } }
+    out
+}
+
+/// One quick look, without waiting for anything.
+priv fn look_once(shown: Look, only: Option<u32>) -> Option<Look> needs { Ax } {
+    let app = Ax.app(shown.app.pid) ?? return .None
+    if app.started != shown.app.started { return .None }
+    try look(move app, Limits {}, only)
+}
+
+/// Checks, and sends. Before the first call is out, it can still be refused.
+priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, mut times: Times) -> Outcome
+    needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    let timer = std.time.Timer.start()
+    let h = shown.seen[p.target].handle
+    check(shown, p.pins, .None)?
+    times.check = timer.elapsed_ns().to_f64() / 1.0e6
+    let call = match p.way {
+        .Press => Hands.press(run, h, c"AXPress")
+        .Select => Hands.set_flag(run, h, c"AXSelected", true)
+        .Fill(_) => Hands.set_flag(run, h, c"AXFocused", true)
+    }
+    if stopped(call) is .Some(why) { fail Refused { why: "${stop_words(why)}" } }
+    times.to_call = times.look + times.check
+    if p.way is .Fill(text) {
+        // Taking the focus can make an app show something else.
+        let focused = "${p.label} got the focus, but the text wasn't sent."
+        if !wait_for(call) { return .Unclear("$focused The app doesn't answer.") }
+        if (try check(shown, p.pins, .None)) is .Err(e) { return .Unclear("$focused ${e.why}") }
+        call = Hands.set_text(run, h, c"AXValue", text)
+        if stopped(call) is .Some(why) { return .Unclear("$focused ${stop_words(why)}") }
+    }
+    watch(shown, p, c, run, call, before)
+}
+
+/// Waits until a call has gone out. If it couldn't, says what had closed the gate.
+priv fn stopped(call: u32) -> Option<Stop> needs { Hands, std.sys.Clock } {
+    for _ in 0..5000 {
+        match Hands.call(call) {
+            .Waiting => std.time.sleep(std.time.nanos(200_000))
+            .Refused(why) => return .Some(why)
+            _ => return .None
+        }
+    }
+    .None
+}
+
+/// Waits until the app has answered a call. `false` if it takes too long.
+priv fn wait_for(call: u32) -> bool needs { Hands, std.sys.Clock } {
+    for _ in 0..FOCUS_MS {
+        if Hands.call(call) is .Returned { .. } { return true }
+        std.time.sleep(std.time.millis(1))
+    }
+    false
+}
+
+priv fn stop_words(why: Stop) -> str {
+    match why {
+        .Key => "Stopped: you pressed a key."
+        .Click => "Stopped: you clicked."
+        .Scroll => "Stopped: you scrolled."
+        .Move => "Stopped: you moved the mouse."
+        .Silence => "Stopped: I couldn't tell any more whether you touch anything."
+        .Ended => "Stopped."
+    }
+}
+
+/// Keeps looking until we've seen that it worked, or until there's nothing left to wait for.
+priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec<Look>) -> Outcome
+    needs { Ax, Hands, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    let blind = c.expect.is_none() && p.goal is .Nothing
+    let after: Option<Look> = .None
+    let list = if before.is_empty() { [] } else { phrases(before[0]) }
+    let changed: Option<u64> = .None
+    loop {
+        Ax.budget(Limits {}.ms)
+        let reached = is_reached(p, shown.seen[p.target].handle)
+        let seen: Option<str> = .None
+        if reached && c.expect.is_none() { seen = .Some("${p.told()}.") }
+        if !before.is_empty() {
+            if look_once(shown, .None) is .Some(l) {
+                if c.expect is .Some(e) {
+                    seen = proven(before, l, e)
+                    if seen.is_none() { seen = seen_with(p, reached, l, e) }
+                }
+                let now = phrases(l)
+                if now != list { list = now; changed = .Some(timer.elapsed_ms()) }
+                after = .Some(l)
+            }
+        }
+        // Only what happens before the person touches anything counts, so this comes last.
+        if Hands.gate(run) is .Some(why) { return .Unclear("${stop_words(why)} `${c.short()}` had already been sent.") }
+        let now = timer.elapsed_ms()
+        if seen is .Some(how) { return .Worked("$how (${since(call)} ms)") }
+        if now >= (if blind { WATCH_MS } else { SEEN_MS }) { break }
+        if blind { if changed is .Some(at) { if now - at >= CALM_MS { break } } }
+        // Looking keeps the app busy, so there's a longer pause each time.
+        std.time.sleep(std.time.millis(std.num.min(5 + now / 10, 100).to_i64()))
+    }
+    .Unclear(so_far(shown, p, c, before, after))
+}
+
+/// How many milliseconds ago a call went out.
+priv fn since(call: u32) -> str needs { Hands } {
+    match Hands.call(call) { .Sent { ago } | .Returned { ago } => "${ago.round().to_i64()}", _ => "0" }
+}
+
+/// Whether the target says that it worked.
+priv fn is_reached(p: Plan, h: u32) -> bool needs { Ax } {
+    if p.goal is .Nothing { return false }
+    let now = ask_again(h) catch { _ => return false }
+    match p.goal {
+        .Nothing => false
+        .State(wanted) => state_of(now, p.kind) == .Some(wanted.clone())
+        .NotState(old) => if state_of(now, p.kind) is .Some(s) { s != old } else { false }
+        .Text(text) => {
+            if text.len() <= LONG { return text_of(now) == text }
+            // Of a long text, we otherwise only take the part that's in sight.
+            if (try Ax.value(h)) is .Ok(.Text { text: all, .. }) { all == text } else { false }
+        }
+    }
+}
+
+/// What the target says now that it has worked, as in "#3 is on".
+priv fn Plan.told(p: Plan) -> str {
+    match p.goal {
+        .Nothing => p.label.clone()
+        .State(s) => "${p.label} is $s"
+        .NotState(old) => "${p.label} is ${match old { "on" => "off", "off" | "mixed" => "on", "open" => "closed", "closed" => "open", "selected" => "not selected", _ => "selected" }}"
+        .Text(text) => "${p.label} says ${quoted(text, MOST_NAME)}"
+    }
+}
+
+/// How we know that what was expected has happened. `before` is what was in front and the
+/// window behind it, because a sheet that closes uncovers what it added there.
+priv fn proven(before: Vec<Look>, after: Look, e: Expect) -> Option<str> {
+    let text = quoted(e.text, MOST_NAME)
+    for b in before {
+        if b.seen[0].handle != after.seen[0].handle { continue }
+        let proof = if e.gone { vanished(b, after, e.text) } else { appeared(b, after, e.text) }
+        if proof is .Some(x) { return .Some(told(x, text, e.gone)) }
+    }
+    // Something else is in front now. If a sheet went away with the text, it mustn't be in the
+    // window behind it either.
+    if before[0].seen[0].handle == after.seen[0].handle || (e.gone && mentions(after, e.text)) { return .None }
+    let proof = if e.gone { vanished(before[0], after, e.text) } else { appeared(before[0], after, e.text) }
+    if proof is .Some(x) { .Some(told(x, text, e.gone)) } else { .None }
+}
+
+priv fn told(x: Proof, text: str, gone: bool) -> str {
+    match x {
+        .With(kind) => if gone { "the $kind with $text closed." } else { "a $kind opened, $text." }
+        .Itself => if gone { "$text is gone." } else { "$text appeared." }
+    }
+}
+
+/// If the target says that it worked, the text only has to be there, or be gone.
+priv fn seen_with(p: Plan, reached: bool, after: Look, e: Expect) -> Option<str> {
+    if !reached || mentions(after, e.text) == e.gone { return .None }
+    .Some("${p.told()}, and ${quoted(e.text, MOST_NAME)} ${if e.gone { "isn't there" } else { "is there" }}.")
+}
+
+/// Whether any line of the list has this text.
+priv fn mentions(l: Look, text: str) -> bool {
+    let wanted = tidy(text)
+    side(l, wanted, false).lines + side(l, wanted, true).lines > 0
+}
+
+/// What we know if we didn't see that it worked.
+priv fn so_far(shown: Look, p: Plan, c: Command, before: Vec<Look>, after: Option<Look>) -> str needs { Ax } {
+    let out = "`${c.short()}` was sent"
+    let now = try ask_again(shown.seen[p.target].handle)
+    match p.goal {
+        .Nothing => if c.expect.is_none() {
+            out.push(if p.kind == "password field" { ". A password field doesn't say what's in it." } else { ". You didn't say what to expect, so I can't tell whether it worked." })
+        }
+        .Text(_) => out.push(if now is .Ok(s) { ", but ${p.label} says ${quoted(text_of(s), MOST_NAME)}." } else { ", but ${p.label} is gone." })
+        _ => out.push(match now {
+            .Ok(s) => ", but ${p.label} ${if state_of(s, p.kind) is .Some(w) { "is $w" } else { "doesn't say how it is" }}."
+            .Err(_) => ", but ${p.label} is gone."
+        })
+    }
+    if c.expect is .Some(e) {
+        out.push("${if p.goal is .Nothing { ", but" } else { " And" }} ${quoted(e.text, MOST_NAME)} ${if e.gone { "isn't gone" } else { "hasn't turned up" }}, as far as I can tell.")
+    }
+    if before.is_empty() { return out }
+    let .Some(last) = after else { out.push(" There's no window to read any more."); return out }
+    if !before[0].is_complete() || !last.is_complete() { out.push(" I can't read all of the window.") }
+    out.push(" ${changes(before[0], last)}")
+    out
+}
+
+/// The most things to mention that have changed.
+priv const MOST_CHANGES: u64 = 6
+
+/// What's different in the window, for someone to judge. We don't say that it's because of us.
+priv fn changes(before: Look, after: Look) -> str {
+    if before.seen[0].handle != after.seen[0].handle { return "Something else is in front now." }
+    let was = phrases(before)
+    let now = phrases(after)
+    let new = without(now, was)
+    let gone = without(was, now)
+    if new.is_empty() && gone.is_empty() { return "Nothing has changed in the window since." }
+    let parts: Vec<str> = []
+    if !new.is_empty() { parts.push("New since then: ${some_of(new)}.") }
+    if !gone.is_empty() { parts.push("Gone: ${some_of(gone)}.") }
+    std.text.join(parts, " ")
+}
+
+/// The lines of the list without numbers, and without saying what has the focus.
+priv fn phrases(l: Look) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in describe(l) {
+        if x.handle.is_none() { continue }
+        out.push(phrase(Line { depth: 0, kind: x.kind.clone(), name: x.name.clone(), value: x.value.clone(), states: [s.clone() for s in x.states if s != "focused"] }))
+    }
+    out
+}
+
+/// What's in `a` more often than in `b`.
+priv fn without(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let left: Map<str, u64> = Map.new()
+    for s in b { left.insert(s.clone(), (left.get(s) ?? 0) + 1) }
+    let out: Vec<str> = []
+    for s in a {
+        let n = left.get(s) ?? 0
+        if n > 0 { left.insert(s.clone(), n - 1) } else { out.push(s.clone()) }
+    }
+    out
+}
+
+priv fn some_of(all: Vec<str>) -> str {
+    let most = std.num.min(all.len(), MOST_CHANGES)
+    let out = std.text.join(all[..most].to_vec(), ", ")
+    if all.len() > most { out.push(", and ${all.len() - most} more") }
+    out
+}

@@ -55,6 +55,13 @@ priv extern service Gate {
     fn call(number: u32, mut out: CallFacts) = "bd_call"
 }
 
+priv extern service Libc { fn tcflush(fd: i32, queue: i32) -> i32 = "tcflush" }
+
+layer Terminal.Mac: Terminal needs { Libc } {
+    // 1 is TCIFLUSH, the input.
+    fn forget() { let _ = Libc.tcflush(0, 1) }
+}
+
 /// How far the pointer may move before that ends a run, in points.
 priv const REACH: f64 = 20.0
 /// How many milliseconds the listener may go without a sign of life.

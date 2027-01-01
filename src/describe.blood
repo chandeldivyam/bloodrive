@@ -648,16 +648,21 @@ pub fn render(look: Look, lines: Vec<Line>) -> str {
     for l in lines {
         for _ in 0..l.depth { out.push("  ") }
         if l.handle.is_some() { out.push("#${l.number} ") }
-        out.push(l.kind)
-        if !l.name.is_empty() {
-            let most = match l.kind { "text" => LONG, "row" => MOST_ROW, _ => MOST_NAME }
-            out.push(" ${quoted(l.name, most)}")
-        }
-        else if l.handle.is_some() && !(l.kind is "row" | "table" | "outline") && !l.states.contains("empty") { out.push(" with no name") }
-        if l.value is .Some(v) { out.push(" = $v") }
-        for s in l.states { out.push(" · $s") }
-        out.push("\n")
+        out.push("${phrase(l)}\n")
     }
+    out
+}
+
+/// What a line says, without its number.
+pub fn phrase(l: Line) -> str {
+    let out = l.kind.clone()
+    if !l.name.is_empty() {
+        let most = match l.kind { "text" => LONG, "row" => MOST_ROW, _ => MOST_NAME }
+        out.push(" ${quoted(l.name, most)}")
+    }
+    else if l.handle.is_some() && !(l.kind is "row" | "table" | "outline") && !l.states.contains("empty") { out.push(" with no name") }
+    if l.value is .Some(v) { out.push(" = $v") }
+    for s in l.states { out.push(" · $s") }
     out
 }
 
