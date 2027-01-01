@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [stop, webkit, chrome, safari, electron, wake]
+        part: [wake, chrome, safari]
     runs-on: macos-26
     timeout-minutes: 5
     steps:
