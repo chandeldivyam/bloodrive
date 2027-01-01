@@ -190,9 +190,11 @@ static void *watchdog(void *context) {
     return NULL;
 }
 
-// Sets up the listener. 0 if macOS doesn't let us hear the keyboard and the mouse.
+// Sets up the listener. 0 if macOS doesn't let us hear the keyboard and the mouse. This only
+// asks macOS whether it does, so no question pops up.
 int32_t bd_listen(void) {
     if (g_tap) return 1;
+    if (!CGPreflightListenEventAccess()) return 0;
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventFlagsChanged)
         | CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown)
         | CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged)

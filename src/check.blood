@@ -1,0 +1,39 @@
+namespace bloodrive
+
+/// What has to be the same right before a call as in the list someone saw when they gave the
+/// command. It's always that list, never a later one, or a mistake could creep in step by step.
+pub struct Pins {
+    look: view Look
+    /// What the call is for.
+    target: u64
+    pins: Vec<Pin>
+}
+
+/// Element `i` has to stay as it was. With `name`, it only has to go on saying that.
+priv struct Pin { i: u64, name: Option<str> = .None }
+
+/// Why something wasn't sent.
+@derive(Eq, Show)
+pub struct Refused { why: str }
+
+/// For all questions of one check together.
+priv const CHECK_MS: u64 = 500
+
+/// Chooses what has to stay the same: the target, whatever tells whose it is, and with
+/// `whom`, that name in place of all others around it.
+pub fn pin(look: Look, lines: Vec<Line>, target: u64, whom: Option<str>) -> Pins fails { Refused } {
+    let pins: Vec<Pin> = []
+    for i in 0..look.seen.len() {
+        if look.is_in(i, target) || is_around(look, i, target) || is_chosen(look, i) || (i == 0) { pins.push(Pin { i }) }
+        else if whom.is_none() && look.entry(i).is_none() && !is_other_choice(look, i) { pins.push(Pin { i }) }
+    }
+    if whom is .Some(name) {
+        let wanted = tidy(name)
+        let named = names(look, lines, target, wanted)
+        if named.is_empty() && !has_part(look.window, wanted) && ![p.i for p in pins].any({ i => is_chosen(look, i) && says_all(look, lines, i, wanted) }) {
+            fail Refused { why: "${quoted(name, MOST_NAME)} isn't in the list, unless it's in a row that isn't selected." }
+        }
+        pins.append_move(move named)
+    }
+    Pins { look, target, pins }
+}

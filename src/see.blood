@@ -111,6 +111,8 @@ pub struct Seen {
     hollow: bool = false
     /// Where a web page is from.
     address: str = ""
+    /// Which entries of a list are selected, whether they're in sight or not.
+    chosen: Vec<u32> = []
 }
 
 /// The things inside an element, one after the other. Of a long list, we may only know a
@@ -150,8 +152,12 @@ pub enum Front { Window, Sheet, Menu }
 pub struct Look {
     /// `window` is the title of the window, also if `front` is something in front of it.
     app: App, window: str, front: Front = .Window, seen: Vec<Seen>, extent: Extent
+    /// The window that `front` is in front of.
+    behind: Option<u32> = .None
     /// The app's windows and its open sheets and menus, whether they're listed or not.
     open: Vec<u32> = []
+    /// The numbers of the app's windows on screen.
+    shown: Vec<u32> = []
     /// How many questions about the window weren't answered.
     unreadable: u64
     /// Something was gone by the time we got to it, or too busy to answer. Another look may
@@ -161,6 +167,29 @@ pub struct Look {
 
 /// Whether nothing visible is missing, as far as anyone can tell.
 pub fn Look.is_complete(l: Look) -> bool { l.extent == .Everything && l.unreadable == 0 }
+
+/// The entry of a list that element `i` is or is in, such as a row or a day in a calendar. Of
+/// several around each other, the innermost. `.None` if it's outside of lists.
+pub fn Look.entry(l: Look, i: u64) -> Option<u64> {
+    let at = i
+    while at > 0 {
+        let parent = l.seen[at].parent
+        if l.seen[at].node.role == "AXRow" { return .Some(at) }
+        if l.seen[parent].node.role is "AXList" | "AXTable" | "AXOutline" | "AXGrid" | "AXBrowser" { return .Some(at) }
+        at = parent
+    }
+    .None
+}
+
+/// The place after the last thing inside element `i`.
+pub fn Look.end(l: Look, i: u64) -> u64 {
+    let at = i + 1
+    while at < l.seen.len() && l.seen[at].parent >= i { at += 1 }
+    at
+}
+
+/// Whether element `i` is inside element `outer`, or is that one.
+pub fn Look.is_in(l: Look, i: u64, outer: u64) -> bool { i >= outer && i < l.end(outer) }
 
 @derive(Eq, Show)
 pub enum SeeError { NotAllowed, NoApp, NoWindow { app: str }, NotResponding { app: str } }
@@ -200,7 +229,7 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
     let unsettled_since: Option<u64> = .None
     loop {
         let .Some(app) = Ax.app(target) else { fail .NoApp }
-        let result = try look(move app, limits)
+        let result = try look(move app, limits, .None)
         let now = timer.elapsed_ms()
         // Whether another look in a moment should show more.
         let again = match result {
@@ -253,26 +282,30 @@ priv fn will_tell(app: App, limits: Limits) -> bool needs { Ax } {
     false
 }
 
-/// Reads the front window once.
-priv fn look(move app: App, limits: Limits) -> Look needs { Ax } fails { SeeError } {
+/// Reads the front window once. With `only`, it's that window, whatever is in front of it.
+pub fn look(move app: App, limits: Limits, only: Option<u32>) -> Look needs { Ax } fails { SeeError } {
     Ax.budget(limits.ms)
     let w = Walk { limits }
-    if (try start(mut w)) is .Err(_) { w.extent = .CutShort }
+    if (try start(mut w, only)) is .Err(_) { w.extent = .CutShort }
     if w.seen.is_empty() {
         if Ax.late() || (w.unreadable > 0 && !w.gone) { fail .NotResponding { app: app.name } }
         fail .NoWindow { app: app.name }
     }
-    let window = if w.behind is .Some(title) { title.clone() } else { title_of(w.seen[0].node) }
+    let window = if w.title is .Some(title) { title.clone() } else { title_of(w.seen[0].node) }
     let extent = judge(w, app)
-    Look { app, window, front: w.front, seen: w.seen, extent, open: w.open, unreadable: w.unreadable, unsettled: w.gone || w.busy }
+    Look {
+        app, window, front: w.front, seen: w.seen, extent, behind: w.behind, open: w.open, shown: w.shown
+        unreadable: w.unreadable, unsettled: w.gone || w.busy
+    }
 }
 
 priv fn title_of(window: Node) -> str { if window.title.is_empty() { window.description.clone() } else { window.title.clone() } }
 
-priv fn start(mut w: Walk) needs { Ax } fails { Full } {
+priv fn start(mut w: Walk, only: Option<u32>) needs { Ax } fails { Full } {
     // Chrome and Electron prepare their web pages once someone asks for the app's own role.
     let _ = noted(mut w, try Ax.get(0, c"AXRole"))?
     let windows = Ax.windows()
+    w.shown = [o.number for o in windows]
     let window = front_window(mut w, windows)?
     let front = window
     // Sheets and menus are windows of their own. Most of the time, there's only one window.
@@ -281,10 +314,12 @@ priv fn start(mut w: Walk) needs { Ax } fails { Full } {
         if o.layer != MENUS { continue }
         if menu_in(mut w, o)? is .Some(menu) { front = .Some(menu); w.front = .Menu; w.open.push(menu); break }
     }
+    if only.is_some() { front = only; w.front = .Window }
     let .Some(root) = front else { return }
     if w.front != .Window {
-        w.behind = .Some("")
-        if window is .Some(h) { if noted(mut w, try Ax.read(h))? is .Some(n) { w.behind = .Some(title_of(n)) } }
+        w.behind = window
+        w.title = .Some("")
+        if window is .Some(h) { if noted(mut w, try Ax.read(h))? is .Some(n) { w.title = .Some(title_of(n)) } }
     }
     // Table cells all claim to have the focus. What the app itself names is right.
     w.focused = noted(mut w, try Ax.get(0, c"AXFocusedUIElement"))? ?? .None
@@ -380,10 +415,13 @@ priv const MENUS: i32 = 101
 priv struct Walk {
     limits: Limits
     front: Front = .Window
-    /// The title of the window behind a sheet or a menu.
-    behind: Option<str> = .None
+    /// The window behind a sheet or a menu, and its title.
+    behind: Option<u32> = .None
+    title: Option<str> = .None
     /// The app's windows, sheets and menus.
     open: Vec<u32> = []
+    /// The numbers of its windows on screen.
+    shown: Vec<u32> = []
     seen: Vec<Seen> = []
     extent: Extent = .Everything
     unreadable: u64 = 0
@@ -535,7 +573,26 @@ priv fn keep(mut w: Walk, h: u32, at: At, move node: Node) needs { Ax } fails { 
     }
     let alone = node.role == "AXCell" && is_alone(mut w, h, at, node)?
     let address = if node.role == "AXWebArea" { noted(mut w, try Ax.address(h))? ?? "" } else { "" }
-    w.seen.push(Seen { handle: h, parent: at.parent, node, value, range, closed, alone, address })
+    let chosen: Vec<u32> = []
+    if selection(node, at.in_page) is .Some(name) { chosen = noted(mut w, try Ax.list(h, name, 0, PAGE))? ?? [] }
+    w.seen.push(Seen { handle: h, parent: at.parent, node, value, range, closed, alone, address, chosen })
+}
+
+/// What a list calls its selected entries. Most lists on a page are only there to be read.
+/// Those have a subrole.
+pub fn selection(n: Node, in_page: bool) -> Option<std.ffi.CStr> {
+    match n.role {
+        "AXTable" | "AXOutline" | "AXGrid" => .Some(c"AXSelectedRows")
+        "AXList" => if in_page && !n.subrole.is_empty() { .None } else { .Some(c"AXSelectedChildren") }
+        _ => .None
+    }
+}
+
+/// Asks again about something that was seen before.
+pub fn ask_again(h: u32) -> Seen needs { Ax } fails { AxError } {
+    let node = Ax.read(h)?
+    let value = value_of(h, node)?
+    Seen { handle: h, parent: 0, node, value }
 }
 
 /// Whether a cell is used by itself. Cells in native tables aren't asked, because they can't

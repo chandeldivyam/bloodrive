@@ -1,0 +1,50 @@
+namespace bloodrive
+
+priv fn misread(line: str) -> str { match try parse_command(line) { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+test "a command says what to press or set, and what to expect" {
+    assert parse_command("press #1")? == Command { number: 1, what: .Press }
+    assert parse_command("  press  #12   expect \"New project\" ")?
+        == Command { number: 12, what: .Press, expect: .Some(Expect { text: "New project" }) }
+    assert parse_command("press #4 expect no \"Ada\"")?
+        == Command { number: 4, what: .Press, expect: .Some(Expect { text: "Ada", gone: true }) }
+    assert parse_command("set #3 on")? == Command { number: 3, what: .Turn(true) }
+    assert parse_command("set #3 off for \"Ada\"")? == Command { number: 3, what: .Turn(false), whom: .Some("Ada") }
+    assert parse_command("set #2 \"Hi\" for \"Ada\" expect \"Draft\"")?
+        == Command { number: 2, what: .Put("Hi"), expect: .Some(Expect { text: "Draft" }), whom: .Some("Ada") }
+    // Emptying a field is fine. These look like words of ours and are texts.
+    assert parse_command("set #2 \"\"")? == Command { number: 2, what: .Put("") }
+    assert parse_command("set #2 \"on\"")? == Command { number: 2, what: .Put("on") }
+}
+
+test "a text in a command is written the way the list prints it" {
+    for text in ["Say \"hi\"", "C:\\new", "one\ntwo\tthree", "naïve 👍🏽 日本語", "bell\u{7}", "a\\", "\\u{41}"] {
+        let c = parse_command("set #1 \"${inert(text, 100)}\"")?
+        assert c.what == .Put(text.clone())
+    }
+    assert parse_command("set #1 \"\\u{1f600}\"")?.what == .Put("😀")
+}
+
+test "a command that isn't clear is refused, with a reason" {
+    assert misread("") == "I know \"press\" and \"set\"."
+    assert misread("click #1") == "I know \"press\" and \"set\"."
+    assert misread("press") == "Say which one, such as press #3."
+    assert misread("press 1") == "Say which one, such as press #3."
+    assert misread("press #1a") == "Say which one, such as press #3."
+    assert misread("set #1") == "Say what to set it to: on, off, or a text in quotes."
+    assert misread("set #1 hello") == "Say what to set it to: on, off, or a text in quotes."
+    assert misread("press #1 on") == "I don't understand what comes after \"press #1\"."
+    assert misread("press #1 \"Save\"") == "I don't understand what comes after \"press #1\"."
+    assert misread("press #1 expect Saved") == "After \"expect\", I need a text in quotes."
+    assert misread("press #1 expect no") == "After \"expect\", I need a text in quotes."
+    assert misread("press #1 for") == "After \"for\", I need a text in quotes."
+    assert misread("press #1 expect \" \"") == "The text after \"expect\" is empty."
+    assert misread("press #1 expect \"a\" expect \"b\"") == "There's more than one \"expect\"."
+    assert misread("press #1 for \"a\" for \"b\"") == "There's more than one \"for\"."
+    assert misread("press #1 expect \"Saved") == "A quote is missing at the end of a text."
+    assert misread("set #1 \"a\\\"") == "A quote is missing at the end of a text."
+    assert misread("set #1 \"\\q\"") == "I don't know what \"\\q\" stands for. A backslash is written as \"\\\\\"."
+    assert misread("set #1 \"\\u{110000}\"") == "I can't read the character after \"\\u\"."
+    assert misread("set #1 \"\\u{d800}\"") == "I can't read the character after \"\\u\"."
+    assert misread("set #1 \"\\u41\"") == "I can't read the character after \"\\u\"."
+}

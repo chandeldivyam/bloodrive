@@ -76,13 +76,6 @@ priv fn says(s: Seen, wanted: str, in_fields: bool) -> bool {
 
 priv fn is_field(n: Node) -> bool { n.role is "AXTextField" | "AXTextArea" | "AXComboBox" }
 
-/// The place after the last thing inside element `i`.
-priv fn Look.end(l: Look, i: u64) -> u64 {
-    let at = i + 1
-    while at < l.seen.len() && l.seen[at].parent >= i { at += 1 }
-    at
-}
-
 /// How many of these places are element `i` or inside it.
 priv fn count_in(l: Look, places: Vec<u64>, i: u64) -> u64 {
     let end = l.end(i)
