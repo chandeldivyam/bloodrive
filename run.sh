@@ -89,6 +89,10 @@ popup)
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/p$way "file://$F" >/dev/null 2>&1 & P=$!; sleep 4; echo "== Chrome"; limit 25 bin/popup $P $way; screencapture -x out/chrome-$way.png; kill -9 $P
     open -a Safari "$F"; sleep 4; echo "== Safari"; limit 25 bin/popup "$(pid_of Safari)" $way; screencapture -x out/safari-$way.png; pkill -9 -x Safari; sleep 1
   done ;;
+finder)
+  # What are the first rows of a Finder window in list view?
+  build rows; defaults write com.apple.finder FXPreferredViewStyle Nlsv; killall Finder; sleep 2; open web; sleep 3; P=$(pgrep -x Finder | head -1)
+  limit 30 bin/rows $P 3 "list view"; screencapture -x out/finder.png ;;
 esac
 pkill -9 -P $$ 2>/dev/null
 exit 0
