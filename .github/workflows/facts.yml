@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [finder]
+        part: [anykey, popup]
         mac: [macos-26]
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 5
