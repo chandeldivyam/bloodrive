@@ -16,7 +16,12 @@ priv struct Fake {
     states_after: u64 = 0
     /// Its web pages have finished loading.
     loaded: bool = true
+    /// For this many milliseconds, asking for what's inside a group or a scroll area takes
+    /// longer than a look can.
+    stuck: u64 = 0
 }
+
+priv fn Fake.is_stuck(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.stuck * 1_000_000 }
 
 priv struct El {
     within: u32, node: Node, value: Value = .None
@@ -68,7 +73,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: 1, name: "Notes" }) } else { .None } }
     fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
     fn budget(_ms: u64) {}
-    fn late() -> bool { f.frozen }
+    fn late() -> bool { f.frozen || f.is_stuck() }
     fn turn_on(_name: std.ffi.CStr) -> Option<u64> { if f.chromium { .Some(std.sys.Clock.now() / 1_000_000) } else { .None } }
     fn restore() {}
     fn get(_h: u32, _name: std.ffi.CStr) -> Option<u32> { .None }
@@ -82,7 +87,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn offers(h: u32, _name: std.ffi.CStr) -> bool { f.els[h.to_u64()].can_open }
     fn count(h: u32, name: std.ffi.CStr) -> u64 { f.list(h, name.to_str() ?? "").len() }
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
-        if f.frozen { fail .Late }
+        if f.frozen || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
         let all = f.list(h, name.to_str() ?? "")
         [all[i] for i in from..std.num.max(from, std.num.min(all.len(), from + most))]
     }
@@ -477,10 +482,15 @@ test "a place for a page isn't a window without one" {
             }
         }
         let page = f.add(place, Node { role: "AXWebArea", frame: big })
-        f.els[page.to_u64()].after = 300
         f.titled(page, "AXLink", "News")
+        f.titled(1, "AXButton", "Back")
+        provide { std.sys.Clock.Test, Ax.Fake(Fake { stuck: 300, ..f.clone() }) } {
+            assert listed()? == "#1 link \"News\"\n#2 button \"Back\"\n"
+            assert std.sys.Clock.now() == 300_000_000
+        }
+        f.els[page.to_u64()].after = 300
         provide { std.sys.Clock.Test, Ax.Fake(f) } {
-            assert listed()? == "#1 link \"News\"\n"
+            assert listed()? == "#1 link \"News\"\n#2 button \"Back\"\n"
             assert std.sys.Clock.now() == 300_000_000
         }
     }

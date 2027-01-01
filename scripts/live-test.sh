@@ -31,22 +31,23 @@ pid_in() {
     echo 1
 }
 
-# look NAME PID TIMES: reads the app's window, and says how long that took.
+# look NAME PID TIMES: reads the app's window as soon as there is one (NAME.first.txt), and
+# then TIMES more (NAME.txt) to see how long that takes.
 look() {
-    local ok tries=0 end=$((SECONDS + 20))
-    while :; do
-        .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time"
-        ok=$?
-        tries=$((tries + 1))
-        # An app that's still starting has no window yet, or no page in it.
-        cat "$out/$1.time" "$out/$1.txt" | grep -qE 'no window to read|· page (not ready|is empty)$' && [ $SECONDS -lt $end ] || break
+    local end=$((SECONDS + 20))
+    # While an app is still starting, its window isn't there, or not all of it.
+    until .build/bloodrive see --pid "$2" > "$out/$1.first.txt" 2> "$out/$1.first.time" &&
+        head -1 "$out/$1.first.txt" | grep -q '· everything visible$'; do
+        [ $SECONDS -lt $end ] || { fail "$1" "$(head -1 "$out/$1.first.txt" | cat - "$out/$1.first.time")"; break; }
         sleep 0.5
     done
-    [ "$ok" = 0 ] || fail "$1" "$(cat "$out/$1.time")"
-    [ $tries = 1 ] || echo " (ready at try $tries)" >> "$out/$1.time"
-    printf '%-16s %s\n' "$1" "$(cat "$out/$1.time")" | tee -a "$out/times.txt"
-    grep -q 'unlike the first' "$out/$1.time" && fail "$1" "the window didn't change, and the list did"
+    .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time" || fail "$1" "$(cat "$out/$1.time")"
+    printf '%-14s first %7.1f ms, then %s\n' "$1" "$(grep -oE '[0-9.]+ ms' "$out/$1.first.time" | head -1 | tr -d ' ms')" \
+        "$(sed 's/.*, then //' "$out/$1.time")" | tee -a "$out/times.txt"
 }
+
+# steady NAME: nothing changes in our own windows, so every look has to give the same list.
+steady() { ! grep 'unlike the first' "$out/$1.time" || fail "$1" "the window didn't change, and the list did"; }
 
 # compare EXPECTED GOT: shows the differences without control characters. If one ever got
 # into a list, it shouldn't reach the terminal too.
@@ -68,10 +69,14 @@ same_page() {
 # stop describing a page that has been covered for a few seconds.
 .build/fixture native > "$out/native.pid" &
 look native "$(pid_in "$out/native.pid")" 100
+steady native
+same native fixture/native.txt "$out/native.first.txt"
 same native fixture/native.txt "$out/native.txt"
 for page in form mail; do
     .build/fixture web "fixture/$page.html" > "$out/$page.pid" &
     look "$page" "$(pid_in "$out/$page.pid")" 30
+    steady "$page"
+    same_page "$page.first" "fixture/$page.safari.txt"
     same_page "$page" "fixture/$page.safari.txt"
 done
 
@@ -79,6 +84,20 @@ done
 .build/fixture late fixture/form.html > "$out/late.pid" &
 .build/bloodrive see --pid "$(pid_in "$out/late.pid")" > "$out/late.txt" 2> "$out/late.time" || fail late "$(cat "$out/late.time")"
 same_page late fixture/form.safari.txt
+
+# When a page stalls while it's loading, anything goes except passing a part for all of it.
+moments="20 100 200 300 400"
+readers=()
+for at in $moments; do
+    .build/fixture stall fixture/form.html "$at" > "$out/stall-$at.pid" &
+    { .build/bloodrive see --pid "$(pid_in "$out/stall-$at.pid")" > "$out/stall-$at.txt" 2> "$out/stall-$at.time"; } &
+    readers+=($!)
+done
+wait "${readers[@]}"
+for at in $moments; do
+    echo "stalled at $at ms: $(head -1 "$out/stall-$at.txt" | sed 's/.* · //') $(cat "$out/stall-$at.time")"
+    ! head -1 "$out/stall-$at.txt" | grep -q '· everything visible$' || same_page "stall-$at" fixture/form.safari.txt
+done
 
 # A frozen app has to be given up on in time, and named.
 .build/fixture frozen > "$out/frozen.pid" &
@@ -109,19 +128,21 @@ if [ "${1:-}" = apps ]; then
         "$chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic \
             --user-data-dir="$PWD/$out/chrome-$page" "file://$PWD/fixture/$page.html" > /dev/null 2>&1 &
         pid=$!
-        sleep 4
         look "chrome-$page" "$pid" 30
+        same_page "chrome-$page.first" "fixture/$page.chrome.txt"
         same_page "chrome-$page" "fixture/$page.chrome.txt"
         kill "$pid"
 
         "$electron" fixture/electron.js "$PWD/fixture/$page.html" > "$out/electron-$page.pid" 2> /dev/null &
         look "electron-$page" "$(pid_in "$out/electron-$page.pid")" 30
+        steady "electron-$page"
+        same_page "electron-$page.first" "fixture/$page.chrome.txt"
         same_page "electron-$page" "fixture/$page.chrome.txt"
         kill %%
 
         open -a Safari "fixture/$page.html"
-        sleep 4
         look "safari-$page" "$(pid_of Safari)" 30
+        same_page "safari-$page.first" "fixture/$page.safari.txt"
         same_page "safari-$page" "fixture/$page.safari.txt"
         pkill -x Safari
         sleep 1
@@ -149,6 +170,9 @@ if [ "${1:-}" = apps ]; then
     look settings "$(pid_of "System Settings")" 30
     has settings 'System Settings · unnamed window · everything visible' 'search field "Search" · empty' \
         'row "General" · selected' 'button "About"'
+    # Settings is in front now, so it's also what gets read when we don't say which app.
+    .build/bloodrive see --delay 1 > "$out/front.txt" 2> "$out/front.time" || fail front "$(cat "$out/front.time")"
+    has front 'System Settings · unnamed window · everything visible' 'row "General" · selected' 'button "About"'
     screencapture -x "$out/screen.png"
     for app in textedit finder calculator notes settings; do echo "=== $app"; cat "$out/$app.txt"; done
 fi

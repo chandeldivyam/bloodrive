@@ -166,7 +166,7 @@ void bd_restore(void) {
     }
 }
 
-// Being stopped early, as with Ctrl-C, mustn't leave another app changed.
+// Being stopped early, as with Ctrl-C or a closed terminal, mustn't leave another app changed.
 static void restore_when_stopped(int stop) {
     signal(stop, SIG_IGN);
     dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)stop, 0,
@@ -194,7 +194,9 @@ double bd_turn_on(const char *name) {
         if ([copy(app, name, &error) isEqual:@YES]) return INFINITY;
         if (!g_turned_on) {
             g_turned_on = [NSMutableArray array];
+            restore_when_stopped(SIGHUP);
             restore_when_stopped(SIGINT);
+            restore_when_stopped(SIGPIPE);
             restore_when_stopped(SIGTERM);
         }
         os_unfair_lock_lock(&g_turning);

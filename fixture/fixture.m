@@ -1,8 +1,9 @@
 // A small app for the live tests: native controls, a web page, or a frozen app.
 //
-//   fixture native | web PAGE | late PAGE | frozen
+//   fixture native | web PAGE | late PAGE | stall PAGE MS | frozen
 //
-// "late" is a web page whose server takes its time to answer.
+// "late" is a web page whose server takes its time to answer. "stall" freezes the page's
+// process for two seconds, that many milliseconds after it starts to load.
 //
 // What should come out is in the .txt files next to this one.
 //
@@ -146,7 +147,20 @@ static NSView *nativeContent(Rows *rows) {
 - (void)webView:(WKWebView *)web stopURLSchemeTask:(id<WKURLSchemeTask>)task { (void)web, (void)task; }
 @end
 
-static NSView *webContent(NSString *path, NSRect frame, BOOL late) {
+@interface WKWebView (Private)
+- (pid_t)_webProcessIdentifier;
+@end
+
+static void stall(WKWebView *web, int64_t ms) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        pid_t page = web._webProcessIdentifier;
+        if (page <= 1) return;
+        kill(page, SIGSTOP);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ kill(page, SIGCONT); });
+    });
+}
+
+static WKWebView *webContent(NSString *path, NSRect frame, BOOL late) {
     WKWebViewConfiguration *setup = [WKWebViewConfiguration new];
     [setup setURLSchemeHandler:[SlowServer new] forURLScheme:@"late"];
     WKWebView *web = [[WKWebView alloc] initWithFrame:frame configuration:setup];
@@ -169,12 +183,19 @@ int main(int argc, char **argv) {
         QuietWindow *other = window(@"Other window", NSMakeRect(740, 80, 200, 100));
         [other.contentView addSubview:[NSTextField labelWithString:@"text from another window"]];
         QuietWindow *main = window(@"Projects", frame);
-        BOOL late = [mode isEqual:@"late"];
-        main.contentView = argc > 2 ? webContent(@(argv[2]), frame, late) : nativeContent(rows);
+        BOOL stalls = [mode isEqual:@"stall"];
+        if (argc > 2) {
+            WKWebView *web = webContent(@(argv[2]), frame, [mode isEqual:@"late"]);
+            main.contentView = web;
+            if (stalls) stall(web, argc > 3 ? atoi(argv[3]) : 0);
+        } else {
+            main.contentView = nativeContent(rows);
+        }
         // The window to read is the app's frontmost one.
         [main orderBack:nil];
         [other orderBack:nil];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+        // A page that stalls has to be looked at while it's loading.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, stalls ? 0 : NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
             // Stop rather than run while holding someone's keyboard.
             if (app.active || app.keyWindow) { fprintf(stderr, "the test window took the keyboard\n"); exit(1); }
             printf("%d\n", getpid());

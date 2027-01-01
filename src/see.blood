@@ -141,21 +141,24 @@ priv const CHROMIUM: std.ffi.CStr = c"../Frameworks/*/Resources/icudtl.dat"
 pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails { SeeError } {
     if !Ax.trusted() { fail .NotAllowed }
     let timer = std.time.Timer.start()
+    let empty_since: Option<u64> = .None
     loop {
         let .Some(app) = Ax.app(if pid > 0 { pid } else { Ax.front() }) else { fail .NoApp }
         let found = look(move app, limits)?
-        if !gets_better(found, timer.elapsed_ms(), limits) { return found }
+        let now = timer.elapsed_ms()
+        // Whether another look in a moment should show more.
+        let again = match found.extent {
+            .NotYet => now < limits.page_ms
+            .Empty => {
+                let since = empty_since ?? now
+                empty_since = .Some(since)
+                now - since < limits.empty_ms
+            }
+            _ => if has_unknowns(found) { (states_since(found.app) ?? limits.states_ms) < limits.states_ms } else { false }
+        }
+        if !again { return found }
         std.time.sleep(std.time.millis(50))
     }
-}
-
-/// Whether a second look in a moment should show more.
-priv fn gets_better(l: Look, waited: u64, limits: Limits) -> bool needs { Ax } {
-    if l.extent == .NotYet { return waited < limits.page_ms }
-    if l.extent == .Empty { return waited < limits.empty_ms }
-    if !has_unknowns(l) { return false }
-    let .Some(ms) = states_since(l.app) else { return false }
-    ms < limits.states_ms
 }
 
 /// Whether there's a box that doesn't say if it's ticked, or a slider that doesn't say
@@ -191,26 +194,41 @@ priv fn look(move app: App, limits: Limits) -> Look needs { Ax } fails { SeeErro
     }
     let root = w.seen[0].node
     let window = if root.title.is_empty() { root.description.clone() } else { root.title.clone() }
-    if w.extent == .Everything && w.pages == 0 {
-        // An open panel or an alert has no web page in it, and neither does Safari's start page.
-        let chromium = root.subrole == "AXStandardWindow" && Ax.has(app.pid, CHROMIUM)
-        if w.blank || chromium { w.extent = .NotYet }
-    }
-    if w.extent == .Everything && has_empty_page(w) { w.extent = .Empty }
-    Look { app, window, seen: w.seen, extent: w.extent, unreadable: w.unreadable }
+    let extent = judge(w, app)
+    Look { app, window, seen: w.seen, extent, unreadable: w.unreadable }
 }
 
-/// Whether the window is there for a web page with nothing in it. A small one doesn't
-/// count, such as the preview of an email without text.
-priv fn has_empty_page(w: Walk) -> bool {
-    let found = false
+/// Tells a window we've seen all of apart from one whose web page isn't there yet.
+priv fn judge(w: Walk, app: App) -> Extent needs { Ax } {
+    let late = Ax.late()
+    // There was no more room, or a page said how far it is.
+    if w.extent != .Everything && !late { return w.extent }
+    let page = false
+    let hollow = false
     for i in 0..w.seen.len() {
         let n = w.seen[i].node
-        if n.role != "AXWebArea" { continue }
-        if i + 1 < w.seen.len() && w.seen[i + 1].parent == i { return false }
-        if (n.frame ?? Rect {}).area() > w.area() / 2.0 { found = true }
+        let empty = i + 1 == w.seen.len() || w.seen[i + 1].parent != i
+        // Small ones don't count, such as the preview of an email without text.
+        let big = (n.frame ?? Rect {}).area() > w.area() / 2.0
+        match n.role {
+            "AXWebArea" => {
+                if !empty { return if late { .CutShort } else { .Everything } }
+                page = true
+                if big { hollow = true }
+            }
+            // This is where a page is going to be. Until then it's empty, or what's in it
+            // can't be read.
+            "AXGroup" | "AXScrollArea" => {
+                let unnamed = n.title.is_empty() && n.description.is_empty()
+                if empty && big && unnamed && (n.role == "AXGroup" || w.missed) { return .NotYet }
+            }
+            _ => {}
+        }
     }
-    found
+    if hollow { return if late { .NotYet } else { .Empty } }
+    // An open panel or an alert has no web page in it.
+    if !page && w.seen[0].node.subrole == "AXStandardWindow" && Ax.has(app.pid, CHROMIUM) { return .NotYet }
+    if late { .CutShort } else { .Everything }
 }
 
 priv fn front_window() -> Option<u32> needs { Ax } {
@@ -226,11 +244,8 @@ priv struct Walk {
     seen: Vec<Seen> = []
     extent: Extent = .Everything
     unreadable: u64 = 0
-    /// Elements that were gone by the time we got to them.
-    gone: u64 = 0
-    pages: u64 = 0
-    /// Most of the window is a place for a web page that isn't there yet.
-    blank: bool = false
+    /// Something in the window didn't answer, or was gone by the time we got to it.
+    missed: bool = false
 }
 
 /// Where an element was found, and the part of the screen it can show up in.
@@ -305,26 +320,18 @@ priv fn visit(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
     if node.role == "AXScrollBar" { return scrolled(mut w, h, node, at.parent) }
 
     let me = w.seen.len()
-    let group = node.role == "AXGroup"
-    let big = (group || node.role == "AXScrollArea") && node.title.is_empty() && node.description.is_empty()
-        && frame.area() > w.area() / 2.0
     keep(mut w, h, at.parent, move node)?
     if at.depth >= w.limits.depth { w.extent = .CutShort; return }
     let next = At { parent: me, clip, depth: at.depth + 1 }
     match inside {
         .Nothing => {}
         .Children => {
-            let all = children(mut w, h)
-            let gone = w.gone
-            for c in all { visit(mut w, c, next)? }
-            // Before a web page appears, its place is empty, or holds something that can't be
-            // read yet.
-            if big && w.seen.len() == me + 1 && ((group && all.is_empty()) || w.gone > gone) { w.blank = true }
+            for c in children(mut w, h)? { visit(mut w, c, next)? }
         }
         .Rows => {
             if Ax.get(h, c"AXHeader") is .Some(header) { visit(mut w, header, next)? }
             let rows = Ax.list(h, c"AXVisibleRows", 0, PAGE) ?? []
-            if rows.is_empty() { rows = children(mut w, h) } else {
+            if rows.is_empty() { rows = children(mut w, h)? } else {
                 let first = Ax.number(rows[0], c"AXIndex") ?? 0.0
                 w.seen[me].rows = .Some(Rows { first: first.to_u64() + 1, shown: rows.len(), total: Ax.count(h, c"AXRows") })
             }
@@ -336,13 +343,19 @@ priv fn visit(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
 
 /// Reads what an element is. `.None` means there's nothing to show for it.
 priv fn read(mut w: Walk, h: u32) -> Option<Node> needs { Ax } fails { Full } {
-    Option.Some(Ax.read(h) catch {
-        AxError.Late => fail Full {}
+    Option.Some(Ax.read(h) catch { e => { miss(mut w, e)?; return .None } })
+}
+
+/// Takes note of an element that didn't answer, so that it can't pass for an empty one.
+priv fn miss(mut w: Walk, e: AxError) fails { Full } {
+    w.missed = true
+    match e {
+        .Late => fail Full {}
         // Things go away while we look.
-        AxError.Gone => { w.gone += 1; return .None }
-        AxError.Busy => { w.extent = .NotYet; return .None }
-        AxError.Unsupported | AxError.Failed => { w.unreadable += 1; return .None }
-    })
+        .Gone => {}
+        .Busy => w.extent = .NotYet
+        .Unsupported | .Failed => w.unreadable += 1
+    }
 }
 
 /// Adds an element to the list, with its value if it's the kind that has one.
@@ -370,8 +383,8 @@ priv fn value_of(h: u32, n: Node) -> Value needs { Ax } {
     }
 }
 
-priv fn children(mut w: Walk, h: u32) -> Vec<u32> needs { Ax } {
-    let all = Ax.list(h, c"AXChildren", 0, PAGE) ?? []
+priv fn children(mut w: Walk, h: u32) -> Vec<u32> needs { Ax } fails { Full } {
+    let all = Ax.list(h, c"AXChildren", 0, PAGE) catch { e => { miss(mut w, e)?; return [] } }
     if all.len() < PAGE { return all }
     let visible = Ax.list(h, c"AXVisibleChildren", 0, PAGE) ?? []
     if !visible.is_empty() { return visible }
@@ -388,17 +401,14 @@ priv fn scrolled(mut w: Walk, h: u32, bar: Node, area: u64) needs { Ax } {
 
 /// Reads the visible part of a web page. The page lists it for us, in reading order.
 priv fn page(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
-    w.pages += 1
     let most = w.limits.elements - w.seen.len()
     let hits = Ax.search(h, most) catch {
-        AxError.Gone => return
-        AxError.Late => fail Full {}
-        AxError.Busy => { w.extent = .NotYet; return }
         // Some engines can't search, so we go through the page ourselves.
         AxError.Unsupported | AxError.Failed => {
-            for c in children(mut w, h) { visit(mut w, c, at)? }
+            for c in children(mut w, h)? { visit(mut w, c, at)? }
             return
         }
+        e => { miss(mut w, e)?; return }
     }
     if hits.len() == most { w.extent = .CutShort }
     // Where each element ended up in `seen`. One we leave out stands for what's around it.
