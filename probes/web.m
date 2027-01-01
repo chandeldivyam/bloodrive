@@ -1,6 +1,7 @@
 // Can we read and fill a web page through accessibility, and how long does it take?
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import "vm_only.h"
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static id attr(AXUIElementRef e, CFStringRef k) { CFTypeRef v = NULL; return AXUIElementCopyAttributeValue(e, k, &v) == 0 ? CFBridgingRelease(v) : nil; }
 static int seen; static id webArea;

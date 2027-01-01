@@ -4,6 +4,7 @@
 #import <stdatomic.h>
 #import <pthread.h>
 #import <spawn.h>
+#import "vm_only.h"
 extern char **environ;
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER; static bool latched = true; static double latchedAt, lastAdmit; static int admitted, refused; static const char *why = "";
