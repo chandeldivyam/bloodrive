@@ -3,6 +3,7 @@
 #import <Carbon/Carbon.h>
 #import <stdatomic.h>
 #import <spawn.h>
+#import <pthread.h>
 extern char **environ;
 static _Atomic int sess[64], hid[64], hotDown[4], hotUp[4], tapOff, lastPid, ownSeen;
 static CGEventRef onSess(CGEventTapProxy p, CGEventType t, CGEventRef e, void *u) {
