@@ -1,0 +1,6 @@
+bin/
+bin_*
+out/
+.build/
+.blood/
+node_modules/

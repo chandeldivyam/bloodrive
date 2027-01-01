@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><title>Order form</title><h1>Order</h1>
+<label>Name <input id=n></label> <label>Secret <input id=p type=password></label> <label><input type=checkbox id=c> Gift wrap</label> <button id=b>Submit order</button>
+<p id=m>mirror: empty</p><p id=l>secret length 0</p><p id=k>clicked 0</p><p id=g>gift off</p>
+<div id=list style="height:300px;overflow:auto"></div>
+<script>
+const $=i=>document.getElementById(i); let clicks=0;
+n.oninput=e=>m.textContent='mirror: '+n.value; p.oninput=e=>l.textContent='secret length '+p.value.length; b.onclick=()=>k.textContent='clicked '+(++clicks); c.onchange=()=>g.textContent='gift '+(c.checked?'on':'off');
+list.innerHTML=Array.from({length:3000},(_,i)=>`<div>Row ${i} <a href="#${i}">open ${i}</a> <button>edit ${i}</button></div>`).join('');
+</script>

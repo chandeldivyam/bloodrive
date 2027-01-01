@@ -1,0 +1,33 @@
+namespace wake
+
+@derive(Eq, Copy) pub enum Win { Pill }
+@derive(Copy) pub enum Msg { Wake }
+pub struct State { count: i32 = 0i32, fd: i32 }
+
+priv extern service S {
+    fn start(count: i32) -> i32 = "wk_start"
+    fn drain() -> i32 = "wk_drain"
+}
+
+pub fn main() {
+    provide { S, ui.WindowHost } {
+        let s = State { fd: S.start(60i32) }
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        loop {
+            let more = r.next(
+                mut s,
+                { st, mut sh =>
+                    sh.window_with(.Pill, "Pill", ui.app.WindowSpec { kind: .OverlayHud { size: ui.Size.new(320.0, 56.0), ignores_mouse: true } })
+                    sh.fd(st.fd, .Wake)
+                },
+                { _, st, mut v => v.text("t", "signals ${st.count}", ui.StyleId.none()) },
+                { mut st, move _msg, mut cmds =>
+                    st.count = S.drain()
+                    if st.count >= 60i32 { cmds.quit() }
+                },
+            )
+            if !more { break }
+        }
+    }
+}
