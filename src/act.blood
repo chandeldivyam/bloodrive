@@ -31,10 +31,12 @@ priv enum Way {
     /// A native row can't be pressed, only selected.
     Select
     Fill(str)
+    /// Opens a popup and picks this choice.
+    Choose(str)
 }
 
 /// What the target itself says if it worked.
-priv enum Goal { Nothing, State(str), NotState(str), Text(str) }
+priv enum Goal { Nothing, State(str), NotState(str), Text(str), Choice(str) }
 
 priv struct Plan { target: u64, label: str, kind: str, name: str, way: Way, goal: Goal, pins: Pins }
 
@@ -58,18 +60,33 @@ priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut t
     needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let timer = std.time.Timer.start()
     let p = plan(shown, c)?
-    let press = press_on(shown.look, p.target, p.name)
-    // Filling in the same text again, or selecting the same row, changes nothing.
-    let repeats = p.way is .Press
-    if repeats && !yes { if doubts.question(press) is .Some(q) { return .Ask(q) } }
+    let presses = p.presses(shown.look)
+    if !yes { for x in presses { if doubts.question(x) is .Some(q) { return .Ask(q) } } }
 
     let before = looks_before(shown.look, p, c)?
     times.look = timer.elapsed_ns().to_f64() / 1.0e6
     let .Some(run) = Hands.begin(BEGIN_MS) else { fail Refused { why: "A key or a mouse button is held down." } }
     defer Hands.end()
-    let outcome = send(shown.look, p, c, run, before, mut times)?
-    if repeats { if outcome is .Worked(_) { doubts.settle(press) } else { doubts.note(shown.look, move press) } }
-    outcome
+    let done = send(shown.look, p, c, run, before, mut times)?
+    if done.outcome is .Worked(_) { for x in presses { doubts.settle(x) } }
+    // If a popup's menu has come up, pressing the popup did work, whatever came after that.
+    else if done.presses > 0 && !presses.is_empty() { doubts.note(shown.look, presses[done.presses - 1].clone()) }
+    done.outcome
+}
+
+/// What came of it, and how many of the presses went out.
+priv struct Done { outcome: Outcome, presses: u64 = 0 }
+
+/// The presses it takes, in order. Filling in the same text again, or selecting the same row,
+/// changes nothing, so those don't count.
+priv fn Plan.presses(p: Plan, look: Look) -> Vec<Press> {
+    let press = press_on(look, p.target, p.name)
+    match p.way {
+        .Press => [press]
+        // A menu's choices come and go, so those count by name.
+        .Choose(text) => { let choice = Press { handle: .None, name: tidy(text), entry: press.entry.clone() }; [press, choice] }
+        _ => []
+    }
 }
 
 /// Decides what to send and what has to come of it, or why it can't be done.
@@ -102,18 +119,25 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
             goal = .State(wanted)
         }
         .Put(text) => {
-            if !(l.kind is "field" | "search field" | "text box" | "combo box" | "password field") { fail Refused { why: "$label can't be filled in. It's a ${l.kind}." } }
-            if l.kind != "password field" {
+            if !(l.kind is "field" | "search field" | "text box" | "combo box" | "password field" | "popup") { fail Refused { why: "$label can't be filled in. It's a ${l.kind}." } }
+            if l.kind == "popup" {
+                if tidy(text_of(s)) == tidy(text) { fail Refused { why: "$label already says that." } }
+                way = .Choose(text.clone())
+                goal = .Choice(tidy(text))
+            }
+            else if l.kind != "password field" {
                 if text_of(s) == text { fail Refused { why: "$label already says that." } }
                 goal = .Text(text.clone())
             }
-            // In Safari, a password field takes only what's typed.
-            let typed_only = in_page && l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM)
-            if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? { fail Refused { why: "$label can only be typed into, and I can't type yet." } }
-            way = .Fill(text.clone())
+            if l.kind != "popup" {
+                // In Safari, a password field takes only what's typed.
+                let typed_only = in_page && l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM)
+                if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? { fail Refused { why: "$label can only be typed into, and I can't type yet." } }
+                way = .Fill(text.clone())
+            }
         }
     }
-    if way is .Press { if !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } } }
+    if way is .Press | .Choose(_) { if !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } } }
     Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins: pin(look, shown.lines, target, label, c.whom)? }
 }
 
@@ -164,28 +188,51 @@ priv fn look_once(shown: Look, only: Option<u32>) -> Option<Look> needs { Ax } {
 }
 
 /// Checks, and sends. Before the first call is out, it can still be refused.
-priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, mut times: Times) -> Outcome
+priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, mut times: Times) -> Done
     needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let timer = std.time.Timer.start()
     let h = shown.seen[p.target].handle
     check(shown, p.pins, .None)?
     times.check = timer.elapsed_ns().to_f64() / 1.0e6
     let call = match p.way {
-        .Press => Hands.press(run, h, c"AXPress")
+        .Press | .Choose(_) => Hands.press(run, h, c"AXPress")
         .Select => Hands.set_flag(run, h, c"AXSelected", true)
         .Fill(_) => Hands.set_flag(run, h, c"AXFocused", true)
     }
     if stopped(call) is .Some(why) { fail Refused { why: stop_words(why) } }
     times.to_call = times.look + times.check
-    if p.way is .Fill(text) {
-        // Taking the focus can make an app show something else.
-        let focused = "${p.label} got the focus, but the text wasn't sent."
-        if !wait_for(call) { return .Unclear("$focused The app doesn't answer.") }
-        if (try check(shown, p.pins, .None)) is .Err(e) { return .Unclear("$focused ${e.why}") }
-        call = Hands.set_text(run, h, c"AXValue", text)
-        if stopped(call) is .Some(why) { return .Unclear("$focused ${stop_words(why)}") }
+    match p.way {
+        .Fill(text) => Done { outcome: fill(shown, p, c, run, before, call, text) }
+        .Choose(text) => choose(shown, p, c, run, before, text)
+        _ => Done { outcome: watch(shown, p, c, run, call, before), presses: 1 }
     }
+}
+
+/// Once the field has got the focus, checks again and sends the text. Taking the focus can
+/// make an app show something else.
+priv fn fill(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, focusing: u32, text: str) -> Outcome needs { Ax, Hands, std.sys.Clock } {
+    let focused = "${p.label} got the focus, but the text wasn't sent."
+    if !wait_for(focusing) { return .Unclear("$focused The app doesn't answer.") }
+    if (try check(shown, p.pins, .None)) is .Err(e) { return .Unclear("$focused ${e.why}") }
+    let call = Hands.set_text(run, shown.seen[p.target].handle, c"AXValue", text)
+    if stopped(call) is .Some(why) { return .Unclear("$focused ${stop_words(why)}") }
     watch(shown, p, c, run, call, before)
+}
+
+/// Once the popup has been pressed, waits for its menu, checks again and picks the choice.
+priv fn choose(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, text: str) -> Done needs { Ax, Hands, std.sys.Clock } {
+    let pressed = "${p.label} was pressed, but nothing was chosen."
+    match try find_choice(shown, text, run) {
+        .Err(.Stopped(why)) => Done { outcome: .Unclear("$pressed ${stop_words(why)}"), presses: 1 }
+        .Err(.NotOpened) => Done { outcome: .Unclear("$pressed Its menu hasn't opened."), presses: 1 }
+        .Err(.Missing(why)) => Done { outcome: .Unclear("$pressed $why") }
+        .Ok(choice) => {
+            if (try check(shown, p.pins, .Some(choice.clone()))) is .Err(e) { return Done { outcome: .Unclear("$pressed ${e.why}") } }
+            let call = Hands.press(run, choice.item, c"AXPress")
+            if stopped(call) is .Some(why) { return Done { outcome: .Unclear("$pressed ${stop_words(why)}") } }
+            Done { outcome: watch(shown, Plan { goal: .Choice(choice.name.clone()), ..p.clone() }, c, run, call, before), presses: 2 }
+        }
+    }
 }
 
 /// Waits until a call has gone out. If it couldn't, says what had closed the gate.
@@ -274,13 +321,14 @@ priv fn reached(p: Plan, h: u32) -> Option<str> needs { Ax } {
             // Of a long text, we otherwise only take the part that's in sight.
             else if (try Ax.value(h)) is .Ok(.Text { text: all, .. }) { all == text } else { false }
         }
+        .Choice(name) => tidy(text_of(now)) == name
     }
     if there { .Some(p.says(now)) } else { .None }
 }
 
 /// What the target says about itself, as in "#3 is on".
 priv fn Plan.says(p: Plan, now: Seen) -> str {
-    if p.goal is .Text(_) {
+    if p.goal is .Text(_) | .Choice(_) {
         let text = text_of(now)
         return if text.is_empty() { "${p.label} is empty" } else { "${p.label} says ${quoted(text, MOST_NAME)}" }
     }

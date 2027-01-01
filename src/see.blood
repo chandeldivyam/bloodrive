@@ -288,7 +288,7 @@ pub fn look(move app: App, limits: Limits, only: Option<u32>) -> Look needs { Ax
     let w = Walk { limits }
     if (try start(mut w, only)) is .Err(_) { w.extent = .CutShort }
     if w.seen.is_empty() {
-        if Ax.late() || (w.unreadable > 0 && !w.gone) { fail .NotResponding { app: app.name } }
+        if Ax.late() || w.busy { fail .NotResponding { app: app.name } }
         fail .NoWindow { app: app.name }
     }
     let window = if w.title is .Some(title) { title.clone() } else { title_of(w.seen[0].node) }
@@ -324,6 +324,12 @@ priv fn start(mut w: Walk, only: Option<u32>) needs { Ax } fails { Full } {
     // Table cells all claim to have the focus. What the app itself names is right.
     w.focused = noted(mut w, try Ax.get(0, c"AXFocusedUIElement"))? ?? .None
     visit(mut w, root, At { parent: 0, clip: EVERYWHERE, depth: 0 })?
+}
+
+/// The menu in a window that may be one.
+pub fn menu_at(o: OnScreen) -> Option<u32> needs { Ax } {
+    let w = Walk { limits: Limits {} }
+    menu_in(mut w, o) ?? .None
 }
 
 /// The menu in one of the app's windows. An app can put other things in such windows, too.

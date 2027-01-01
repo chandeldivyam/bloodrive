@@ -1,7 +1,7 @@
 namespace bloodrive
 
 /// What the app does, this many milliseconds after something is done to element `to`. `what`
-/// is the action, or the attribute that's set.
+/// is the action, or the attribute that's set. With "read", it's once we've looked at it.
 priv struct Reaction { to: u32, what: str, after: u64, then: Vec<Change> }
 
 priv enum Change {
@@ -89,10 +89,14 @@ priv fn Running.call(mut r: Running, run: u32, h: u32, what: str, said: str, now
         "AXValue" => r.f.els[h.to_u64()].value = words(said)
         _ => {}
     }
+    r.react(h, what, now)
+    (r.sent.len() - 1).to_u32()
+}
+
+priv fn Running.react(mut r: Running, h: u32, what: str, now: u64) {
     for x in r.script.does.clone() {
         if x.to == h && x.what == what { for c in x.then { r.due.push(Due { at: now + x.after, change: c.clone() }) } }
     }
-    (r.sent.len() - 1).to_u32()
 }
 
 priv fn Running.gate(r: Running, run: u32, now: u64) -> Option<Stop> {
@@ -175,7 +179,12 @@ priv layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std
         provide { Ax.Fake(f) } { Ax.list(h, name, from, most)? }
     }
     fn search(h: u32, most: u64) -> Vec<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.search(h, most)? } }
-    fn read(h: u32) -> Node fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.read(h)? } }
+    fn read(h: u32) -> Node fails { AxError } {
+        let f = now_in(state)
+        let now = ms()
+        std.sync.Shared.with_mutex<Running, ()>(state, { mut r => r.react(h, "read", now) })
+        provide { Ax.Fake(f) } { Ax.read(h)? }
+    }
     fn value(h: u32) -> Value fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.value(h)? } }
     fn address(h: u32) -> str fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.address(h)? } }
     fn visible(h: u32) -> Option<Span> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.visible(h)? } }
@@ -580,5 +589,98 @@ test "a menu over the window doesn't make anything go away" {
     provide { std.sys.Clock.Test, Live(f, Script { does: [on(more, "AXPress", 30, [.Hide(draft)])] }) } {
         let p = Person {}
         assert p.say("press {More} expect no \"Draft\"")? == "Worked: \"Draft\" is gone."
+    }
+}
+
+/// A window with a popup, and its menu, which is closed.
+priv fn with_popup() -> Fake {
+    let f = using("Order")
+    f.text(1, "For Ada")
+    let size = f.valued(1, "AXPopUpButton", "Size", words("Medium"))
+    f.els[size.to_u64()].can.push("AXPress")
+    for _ in 0..2 {
+        let menu = f.hide(f.add(1, Node { role: "AXMenu", frame: .Some(Rect { width: 300.0, height: 200.0 }) }))
+        for name in ["Small", "Medium", "Large"] { f.pressable(menu, "AXMenuItem", name) }
+    }
+    assert size == SIZE && f.els[MENU.to_u64()].gone && f.els[OTHER_MENU.to_u64()].gone && f.els[LARGE.to_u64()].node.title == "Large"
+    f
+}
+
+priv const WHOM: u32 = 2
+priv const SIZE: u32 = 3
+priv const MENU: u32 = 4
+priv const SMALL: u32 = 5
+priv const LARGE: u32 = 7
+priv const OTHER_MENU: u32 = 8
+
+priv fn opens(after: u64) -> Reaction { on(SIZE, "AXPress", after, [.Show(MENU), .Window(5, 101)]) }
+
+test "a popup opens, and the choice gets picked" {
+    let picks = on(LARGE, "AXPress", 20, [.Hide(MENU), .Close(5), .Say(SIZE, "Large")])
+    provide { std.sys.Clock.Test, Live(with_popup(), Script { does: [opens(40), picks] }) } {
+        let p = Person {}
+        assert p.say("set {Size} \"Medium\"")? == "Not sent: #2 already says that."
+        // Small letters will do if there's only one such choice.
+        assert p.say("set {Size} \"large\"")? == "Worked: #2 says \"Large\"."
+        assert Stage.log() == ["AXPress Size", "AXPress Large"]
+    }
+    // One that can't be pressed has to be clicked.
+    let f = with_popup()
+    f.els[SIZE.to_u64()].can.clear()
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("set {Size} \"Large\"")? == "Not sent: #2 needs a real click, and I can't click yet."
+    }
+}
+
+test "nothing is chosen if the menu or anything else isn't what it should be" {
+    let cases: Vec<(Vec<Reaction>, str)> = [
+        ([], "Its menu hasn't opened.")
+        ([opens(40), on(SIZE, "AXPress", 40, [.Hide(LARGE)])], "There's no \"Large\" in its menu.")
+        ([opens(40), on(SIZE, "AXPress", 40, [.Say(SMALL, "Large")])], "There's more than one \"Large\" in its menu.")
+        ([opens(40), on(SIZE, "AXPress", 40, [.Disable(LARGE)])], "\"Large\" is disabled.")
+        // It opens, and then another one is in its place before we pick.
+        ([opens(40), on(LARGE, "read", 0, [.Hide(MENU), .Show(OTHER_MENU)])], "Its menu has closed, or another one is open now.")
+        ([opens(40), on(LARGE, "read", 0, [.Hide(MENU), .Close(5)])], "Its menu has closed, or another one is open now.")
+        ([opens(40), on(SMALL, "read", 0, [.Hide(MENU), .Close(5)])], "Its menu has closed, or another one is open now.")
+        ([opens(40), on(LARGE, "read", 0, [.Close(5), .Window(6, 101)])], "Notes has opened another window.")
+        ([opens(40), on(LARGE, "read", 0, [.Say(LARGE, "Delete")])], "\"Large\" is called \"Delete\" now.")
+        ([opens(40), on(LARGE, "read", 0, [.Move(LARGE, 1)])], "\"Large\" isn't in its menu any more.")
+        // The rest of the window counts, too.
+        ([opens(40), on(SIZE, "AXPress", 40, [.Say(WHOM, "For Bob")])], "\"For Ada\" says \"For Bob\" now.")
+        ([opens(40), on(SIZE, "AXPress", 40, [.Say(SIZE, "Small")])], "#2 says \"Small\" now.")
+    ]
+    for c in cases {
+        provide { std.sys.Clock.Test, Live(with_popup(), Script { does: c.0.clone() }) } {
+            let p = Person {}
+            assert p.say("set {Size} \"Large\"")? == "Unclear: #2 was pressed, but nothing was chosen. ${c.1}"
+            assert Stage.log() == ["AXPress Size"]
+        }
+    }
+    provide { std.sys.Clock.Test, Live(with_popup(), Script { does: [opens(40)], touch: .Some((20, .Click)) }) } {
+        let p = Person {}
+        assert p.say("set {Size} \"Large\"")? == "Unclear: #2 was pressed, but nothing was chosen. Stopped, because you clicked."
+    }
+}
+
+test "picking a choice is a press like any other" {
+    let f = with_popup()
+    f.els[LARGE.to_u64()].node.title = "Send"
+    f.pressable(1, "AXButton", "Send")
+    // It picks, and the popup doesn't show it.
+    provide { std.sys.Clock.Test, Live(f, Script { does: [opens(40), on(LARGE, "AXPress", 20, [.Hide(MENU), .Close(5)])] }) } {
+        let p = Person {}
+        assert p.say("press {Send}")?.starts_with("Unclear: ")
+        let ask = "I can't tell whether \"Send\" worked. Press it again?"
+        assert p.say("set {Size} \"Send\"")? == ask
+        // Another choice is fine, and so is opening the popup again after that.
+        assert p.say("set {Size} \"Huge\"")? == "Unclear: #2 was pressed, but nothing was chosen. There's no \"Huge\" in its menu."
+        Stage.change(.Hide(MENU))
+        Stage.change(.Close(5))
+        p.look()?
+        assert p.tell("set {Size} \"Send\"", true)? == "Unclear: `set #2 \"Send\"` was sent, but #2 says \"Medium\"."
+        assert p.say("set {Size} \"Send\"")? == ask
+        assert p.say("press {Send}")? == ask
+        assert Stage.log() == ["AXPress Send", "AXPress Size", "AXPress Size", "AXPress Send"]
     }
 }

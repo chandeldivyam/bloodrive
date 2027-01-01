@@ -6,6 +6,8 @@ priv struct Fake {
     trusted: bool = true
     /// The app doesn't answer for this many milliseconds.
     frozen: u64 = 0
+    /// The app says right away that something went wrong.
+    broken: bool = false
     /// It's built on Chromium, like Chrome.
     chromium: bool = false
     /// Its web pages can list what's visible.
@@ -65,6 +67,7 @@ priv struct El {
 
 priv fn Fake.tell(f: Fake, h: u32, name: str) needs { std.sys.Clock } fails { AxError } {
     if f.is_frozen() { fail .Late }
+    if f.broken { fail .Failed }
     let e = f.els[h.to_u64()]
     if e.secret.contains(name) && std.sys.Clock.now() < e.secret_for * 1_000_000 { fail .Busy }
 }
@@ -671,6 +674,12 @@ test "what can't be read is explained" {
     provide { std.sys.Clock.Test, Ax.Fake(Fake {}) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
         assert (try see(99, Limits {})).err() == .Some(SeeError.NoApp)
+    }
+    // An app in the menu bar can fail to answer without being slow. Then there's nothing to wait for.
+    let broken = Fake { broken: true, ..app_with("Main") }
+    provide { std.sys.Clock.Test, Ax.Fake(broken) } {
+        assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
+        assert std.sys.Clock.now() == 500_000_000
     }
     provide { std.sys.Clock.Test, Ax.Fake(Fake { trusted: false, ..app_with("Main") }) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NotAllowed)
