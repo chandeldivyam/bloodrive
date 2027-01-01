@@ -36,6 +36,8 @@ priv struct Fake {
     shown: Vec<OnScreen> = []
     /// When its process began.
     started: u64 = 1
+    /// It says what's at a place before it has asked its page.
+    hasty: bool = false
 }
 
 priv fn Fake.is_frozen(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.frozen * 1_000_000 }
@@ -61,6 +63,8 @@ priv struct El {
     address: str = ""
     /// It's not there at all, and neither is what's inside it.
     gone: bool = false
+    /// It lies over other things, and Chromium doesn't know that until it has asked its page.
+    unnoticed: bool = false
     /// What the app won't tell about it, and for how many milliseconds: names of attributes.
     secret: Vec<str> = [], secret_for: u64 = 60_000
 }
@@ -147,6 +151,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
             "AXMaxValue" => .Some(10.0)
             "AXModal" => .Some(if f.els[h.to_u64()].modal { 1.0 } else { 0.0 })
             "AXMinimized" => .Some(if f.els[h.to_u64()].minimized { 1.0 } else { 0.0 })
+            "AXFocused" => .Some(if f.els[h.to_u64()].node.focused { 1.0 } else { 0.0 })
             "AXLoaded" => .Some(if f.loaded && !f.els[h.to_u64()].loading { 1.0 } else { 0.0 })
             "AXIndex" => {
                 let rows = f.list(f.els[h.to_u64()].within, "AXRows")
@@ -169,7 +174,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         let found: Option<u32> = .None
         for i in 1..f.els.len() {
             let r = f.els[i].node.frame ?? continue
-            if !f.has(i.to_u32()) { continue }
+            if !f.has(i.to_u32()) || (f.hasty && f.els[i].unnoticed) { continue }
             if x >= r.x && x < r.x + r.width && y >= r.y && y < r.bottom() { found = .Some(i.to_u32()) }
         }
         found

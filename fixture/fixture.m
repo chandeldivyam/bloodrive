@@ -3,6 +3,7 @@
 //   fixture native | sheet | alert | menu | web PAGE | late PAGE | stall PAGE MS | frozen
 //   fixture tells PID
 //
+// PAGE is a file, or an address that starts with http.
 // "sheet", "alert" and "menu" are the native window with one of those open. An alert and a
 // menu can take clicks and keys, so they're only for a virtual Mac.
 // "late" is a web page whose server takes its time to answer. "stall" freezes the page's
@@ -219,7 +220,9 @@ static WKWebView *webContent(NSString *path, NSRect frame, BOOL late) {
     [setup setURLSchemeHandler:[SlowServer new] forURLScheme:@"late"];
     WKWebView *web = [[WKWebView alloc] initWithFrame:frame configuration:setup];
     NSURL *page = [NSURL fileURLWithPath:path];
-    if (late) {
+    if ([path hasPrefix:@"http"]) {
+        [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:path]]];
+    } else if (late) {
         [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[@"late://" stringByAppendingString:page.path]]]];
     } else {
         [web loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];

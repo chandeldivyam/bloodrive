@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Workshop</title>
+<!-- Things to use. The page tells act.py what really happened in it, each time it happens.
+     Everything has to fit in 480 points, or it's out of sight. -->
+<style>
+  body { font: 13px/18px system-ui; margin: 8px }
+  h1 { font-size: 15px; margin: 0 }
+  p, ul, div { margin: 4px 0 }
+  ul { padding-left: 20px }
+  dialog { top: 40px; margin: 0 auto; width: 300px }
+</style>
+<h1>Workshop</h1>
+<p><button id="new">New project</button> <button id="order">Order</button> <button id="slow">Save</button>
+  <span id="saved">Draft</span> <button id="off">Lock</button> <button id="link">Open archive</button></p>
+<ul aria-label="Chats"><li id="badge">3 unread</ul>
+<p><label><input type="checkbox" checked> Gift wrap</label>
+  <span role="switch" aria-checked="true" aria-label="Wi-Fi" tabindex="0">on</span>
+  <label><input type="radio" name="speed" checked> Standard</label> <label><input type="radio" name="speed"> Express</label>
+  <button aria-pressed="false">Bold</button></p>
+<div role="tablist"><span role="tab" aria-selected="true" tabindex="0">Inbox</span> <span role="tab" aria-selected="false" tabindex="0">Archive</span></div>
+<p><label>Name <input value="Ada"></label> <label>Size <select><option>Small<option selected>Medium<option>Large</select></label>
+  <label>Password <input type="password"></label></p>
+<ul aria-label="Toppings"><li>Cheese <button>Remove</button><li>Basil <button>Remove</button><li>Olives <button>Remove</button></ul>
+<p>Chat with Eve</p>
+<ul aria-label="Messages"><li>Hello!</ul>
+<p><label>Message <input></label> <button id="send">Send</button></p>
+<p><span id="who">Notes about Bob</span></p>
+<p><label>Notes <input></label></p>
+<ul aria-label="Projects"></ul>
+<dialog aria-label="New project"><p>Create a project</p>
+  <p><label>Project name <input value="Atlas"></label> <button id="create">Create</button></p></dialog>
+<script>
+  // Waits for the answer, so that everything arrives in order.
+  function log(what) {
+    const x = new XMLHttpRequest()
+    x.open('POST', '/log', false)
+    x.send(what)
+  }
+  const name = e => e.getAttribute('aria-label') || (e.labels && e.labels[0] ? e.labels[0].firstChild.data || e.labels[0].textContent : e.textContent).trim()
+  const all = (what, e = document) => [...e.querySelectorAll(what)]
+  addEventListener('click', e => {
+    const at = e.target.closest('button, [role]')
+    if (at) log(`click ${name(at)}${at.closest('li') ? ` in ${at.closest('li').firstChild.data.trim()}` : ''}`)
+  }, true)
+  addEventListener('input', e => { if (e.target.matches('input:not([type=checkbox], [type=radio])')) log(`input ${name(e.target)} = ${e.target.value}`) }, true)
+  addEventListener('change', e => {
+    if (e.target.matches('[type=checkbox], [type=radio]')) log(`change ${name(e.target)} = ${e.target.checked ? 'on' : 'off'}`)
+    if (e.target.matches('select')) log(`change ${name(e.target)} = ${e.target.value}`)
+  }, true)
+
+  const get = id => document.getElementById(id)
+  const list = name => document.querySelector(`[aria-label=${name}]`)
+  const add = (to, text) => to.append(Object.assign(document.createElement('li'), { textContent: text }))
+  const dialog = document.querySelector('dialog')
+  get('new').onclick = () => setTimeout(() => dialog.showModal(), 50)
+  get('create').onclick = () => setTimeout(() => { dialog.close(); add(list('Projects'), dialog.querySelector('input').value) }, 50)
+  // It works, and doesn't say so. Meanwhile something else changes.
+  get('order').onclick = () => { get('badge').textContent = '4 unread' }
+  get('slow').onclick = () => setTimeout(() => { get('saved').textContent = 'Saved' }, 400)
+  // It works once. Then the page is busy for a while, and doesn't answer.
+  get('off').onclick = e => { e.target.disabled = true }
+  get('link').onclick = () => setTimeout(() => { const until = Date.now() + 1500; while (Date.now() < until); get('link').textContent = 'Archive is open' }, 10)
+  for (const s of all('[role=switch]')) s.onclick = () => s.setAttribute('aria-checked', s.textContent = s.getAttribute('aria-checked') !== 'true')
+  for (const b of all('[aria-pressed]')) b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true')
+  for (const t of all('[role=tab]')) t.onclick = () => { for (const o of all('[role=tab]')) o.setAttribute('aria-selected', o === t) }
+  for (const b of all('li button')) b.onclick = () => setTimeout(() => b.closest('li').remove(), 30)
+  get('send').onclick = () => { const m = all('input').find(i => name(i) === 'Message'); add(list('Messages'), m.value); m.value = '' }
+  // Going to the notes shows those about someone else.
+  all('input').find(i => name(i) === 'Notes').onfocus = () => { get('who').textContent = 'Notes about Carol' }
+</script>

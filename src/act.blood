@@ -38,7 +38,11 @@ priv enum Way {
 /// What the target itself says if it worked.
 priv enum Goal { Nothing, State(str), NotState(str), Text(str), Choice(str) }
 
-priv struct Plan { target: u64, label: str, kind: str, name: str, way: Way, goal: Goal, pins: Pins }
+priv struct Plan {
+    target: u64, label: str, kind: str, name: str, way: Way, goal: Goal, pins: Pins
+    /// After a press, the app shows the state it should get, before it knows.
+    guesses: bool
+}
 
 /// How long to wait for keys and buttons to be let go of.
 priv const BEGIN_MS: u64 = 2000
@@ -50,6 +54,11 @@ priv const WATCH_MS: u64 = 1000
 priv const CALM_MS: u64 = 100
 /// How long an app may take to give something the focus.
 priv const FOCUS_MS: u64 = 1500
+/// What a page changes because a field got the focus can show up a moment after the focus. In
+/// Safari's engine, that took up to 4 ms.
+priv const PAGE_MS: u64 = 20
+/// How long a state has to last if we can't tell whether it's a guess.
+priv const GUESS_MS: u64 = 500
 
 /// Carries out one command. `yes` means that someone was asked whether it may be done again.
 pub fn act(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut times: Times) -> Outcome needs { Ax, Hands, std.sys.Clock } {
@@ -138,7 +147,9 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
         }
     }
     if way is .Press | .Choose(_) { if !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } } }
-    Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins: pin(look, shown.lines, target, label, c.whom)? }
+    let pins = pin(look, shown.lines, target, label, c.whom)?
+    let guesses = pins.guesses && l.kind is "checkbox" | "switch" | "toggle" | "radio button"
+    Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins, guesses }
 }
 
 priv fn answer(move given: Result<bool, AxError>, label: str) -> bool fails { Refused } {
@@ -193,30 +204,46 @@ priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, mut 
     let timer = std.time.Timer.start()
     let h = shown.seen[p.target].handle
     check(shown, p.pins, .None)?
+    let focused = has_focus(h)
     times.check = timer.elapsed_ns().to_f64() / 1.0e6
     let call = match p.way {
         .Press | .Choose(_) => Hands.press(run, h, c"AXPress")
         .Select => Hands.set_flag(run, h, c"AXSelected", true)
-        .Fill(_) => Hands.set_flag(run, h, c"AXFocused", true)
+        .Fill(text) => if focused { Hands.set_text(run, h, c"AXValue", text) } else { Hands.set_flag(run, h, c"AXFocused", true) }
     }
     if stopped(call) is .Some(why) { fail Refused { why: stop_words(why) } }
     times.to_call = times.look + times.check
     match p.way {
-        .Fill(text) => Done { outcome: fill(shown, p, c, run, before, call, text) }
-        .Choose(text) => choose(shown, p, c, run, before, text)
-        _ => Done { outcome: watch(shown, p, c, run, call, before), presses: 1 }
+        .Fill(text) => if !focused { return Done { outcome: fill(shown, p, c, run, before, call, text) } }
+        .Choose(text) => return choose(shown, p, c, run, before, text)
+        _ => {}
     }
+    Done { outcome: watch(shown, p, c, run, call, before, focused), presses: 1 }
 }
+
+/// Whether something says that it has the focus. If its window isn't in front, only web pages
+/// say so.
+priv fn has_focus(h: u32) -> bool needs { Ax } { (Ax.number(h, c"AXFocused") ?? .None) == .Some(1.0) }
 
 /// Once the field has got the focus, checks again and sends the text. Taking the focus can
 /// make an app show something else.
 priv fn fill(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, focusing: u32, text: str) -> Outcome needs { Ax, Hands, std.sys.Clock } {
+    let h = shown.seen[p.target].handle
     let focused = "${p.label} got the focus, but the text wasn't sent."
     if !wait_for(focusing) { return .Unclear("$focused The app doesn't answer.") }
+    if p.pins.in_page {
+        // The page does it only now, and then shows what it has changed because of that.
+        let timer = std.time.Timer.start()
+        while !has_focus(h) {
+            if timer.elapsed_ms() >= FOCUS_MS { return .Unclear("${p.label} didn't get the focus, so the text wasn't sent.") }
+            std.time.sleep(std.time.millis(1))
+        }
+        std.time.sleep(std.time.millis(PAGE_MS.to_i64()))
+    }
     if (try check(shown, p.pins, .None)) is .Err(e) { return .Unclear("$focused ${e.why}") }
-    let call = Hands.set_text(run, shown.seen[p.target].handle, c"AXValue", text)
+    let call = Hands.set_text(run, h, c"AXValue", text)
     if stopped(call) is .Some(why) { return .Unclear("$focused ${stop_words(why)}") }
-    watch(shown, p, c, run, call, before)
+    watch(shown, p, c, run, call, before, true)
 }
 
 /// Once the popup has been pressed, waits for its menu, checks again and picks the choice.
@@ -230,7 +257,7 @@ priv fn choose(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, te
             if (try check(shown, p.pins, .Some(choice.clone()))) is .Err(e) { return Done { outcome: .Unclear("$pressed ${e.why}") } }
             let call = Hands.press(run, choice.item, c"AXPress")
             if stopped(call) is .Some(why) { return Done { outcome: .Unclear("$pressed ${stop_words(why)}") } }
-            Done { outcome: watch(shown, Plan { goal: .Choice(choice.name.clone()), ..p.clone() }, c, run, call, before), presses: 2 }
+            Done { outcome: watch(shown, Plan { goal: .Choice(choice.name.clone()), ..p.clone() }, c, run, call, before, true), presses: 2 }
         }
     }
 }
@@ -268,16 +295,25 @@ priv fn stop_words(why: Stop) -> str {
 }
 
 /// Keeps looking until we've seen that it worked, or until there's nothing left to wait for.
-priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec<Look>) -> Outcome
+/// `focused` says whether the target had the focus before the call.
+priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec<Look>, focused: bool) -> Outcome
     needs { Ax, Hands, std.sys.Clock } {
     let timer = std.time.Timer.start()
     let blind = c.expect.is_none() && p.goal is .Nothing
     let after: Option<Look> = .None
     let list = if before.is_empty() { [] } else { phrases(before[0]) }
     let changed: Option<u64> = .None
+    let guessed: Option<u64> = .None
     loop {
         Ax.budget(Limits {}.ms)
-        let state = reached(p, shown.seen[p.target].handle)
+        let h = shown.seen[p.target].handle
+        let state = reached(p, h)
+        // Chromium shows at once which state a box should get. The page's answer comes together
+        // with the focus, because a press gives something the focus first.
+        if p.guesses && !(!focused && has_focus(h)) {
+            if state.is_none() { guessed = .None }
+            else if !is_past(mut guessed, timer.elapsed_ms(), GUESS_MS) { state = .None }
+        }
         let seen: Option<str> = .None
         if c.expect.is_none() { if state is .Some(s) { seen = .Some("$s.") } }
         if !before.is_empty() {
@@ -301,6 +337,13 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec
         std.time.sleep(std.time.millis(std.num.min(5 + now / 10, 100).to_i64()))
     }
     .Unclear(so_far(shown, p, c, before, after))
+}
+
+/// Whether at least `least` milliseconds have passed since this was first asked.
+priv fn is_past(mut since: Option<u64>, now: u64, least: u64) -> bool {
+    let start = since ?? now
+    since = .Some(start)
+    now - start >= least
 }
 
 /// How many milliseconds ago a call went out.

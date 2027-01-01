@@ -25,6 +25,9 @@ priv struct Script {
     does: Vec<Reaction> = []
     /// How long the app takes to answer a call.
     slow: u64 = 0
+    /// It's a browser: it answers a call at once, and its page gives something the focus only
+    /// after this many milliseconds.
+    page: Option<u64> = .None
     /// The person holds a key down until then, and touches something at that time.
     held: u64 = 0, touch: Option<(u64, Stop)> = .None
 }
@@ -33,6 +36,8 @@ priv struct Script {
 priv struct Running {
     f: Fake, script: Script, log: Vec<str> = []
     due: Vec<Due> = [], sent: Vec<Made> = [], runs: u32 = 0, over: bool = true
+    /// The place on the screen that someone has asked about, and when.
+    asked: Option<(f64, f64, u64)> = .None
 }
 
 priv struct Due { at: u64, change: Change }
@@ -82,7 +87,7 @@ priv fn Running.call(mut r: Running, run: u32, h: u32, what: str, said: str, now
     let name = if e.node.title.is_empty() { if e.value is .Text { text, .. } { text.clone() } else { "" } } else { e.node.title.clone() }
     r.log.push(if what == "AXValue" { "$what $name = $said" } else { "$what $name" })
     match what {
-        "AXFocused" => r.f.focus(h)
+        "AXFocused" => if r.script.page is .Some(ms) { r.due.push(Due { at: now + ms, change: .Focus(h) }) } else { r.f.focus(h) }
         "AXSelected" => {
             for i in 0..r.f.els.len() { if r.f.els[i].within == r.f.els[h.to_u64()].within { r.f.els[i].node.selected = i == h.to_u64() } }
         }
@@ -91,6 +96,13 @@ priv fn Running.call(mut r: Running, run: u32, h: u32, what: str, said: str, now
     }
     r.react(h, what, now)
     (r.sent.len() - 1).to_u32()
+}
+
+/// Chromium knows what's at a place if it was asked before, and had some time since then.
+priv fn Running.knows(mut r: Running, x: f64, y: f64, now: u64) -> bool {
+    if r.asked is .Some(a) { if a.0 == x && a.1 == y { return now >= a.2 + 5 } }
+    r.asked = .Some((x, y, now))
+    false
 }
 
 priv fn Running.react(mut r: Running, h: u32, what: str, now: u64) {
@@ -170,7 +182,12 @@ priv layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std
     fn offers(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.offers(h, name)? } }
     fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.can(h, action)? } }
     fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.settable(h, name)? } }
-    fn at(x: f64, y: f64) -> Option<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.at(x, y)? } }
+    fn at(x: f64, y: f64) -> Option<u32> fails { AxError } {
+        let f = now_in(state)
+        let now = ms()
+        f.hasty = f.chromium && !std.sync.Shared.with_mutex<Running, bool>(state, { mut r => r.knows(x, y, now) })
+        provide { Ax.Fake(f) } { Ax.at(x, y)? }
+    }
     fn windows() -> Vec<OnScreen> { let f = now_in(state); provide { Ax.Fake(f) } { Ax.windows() } }
     fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.last(h, role)? } }
     fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.count(h, name)? } }
@@ -321,7 +338,7 @@ test "a field gets the focus first, and has to hold exactly that text" {
         assert secret_said.starts_with("Unclear: `set #4 \"secret\"` was sent. A password field doesn't say what's in it. ")
         assert secret_said.ends_with("New since then: password field \"Password\" · filled in. Gone: password field \"Password\".")
         assert Stage.log() == [
-            "AXFocused Name", "AXValue Name = Ada Lovelace", "AXFocused Name", "AXValue Name = ", "AXFocused Amount", "AXValue Amount = 5"
+            "AXFocused Name", "AXValue Name = Ada Lovelace", "AXValue Name = ", "AXFocused Amount", "AXValue Amount = 5"
             "AXFocused Password", "AXValue Password = secret"
         ]
     }
@@ -682,5 +699,84 @@ test "picking a choice is a press like any other" {
         assert p.say("set {Size} \"Send\"")? == ask
         assert p.say("press {Send}")? == ask
         assert Stage.log() == ["AXPress Send", "AXPress Size", "AXPress Size", "AXPress Send"]
+    }
+}
+
+/// A page with a checkbox, a name and a field, in a browser.
+priv fn page_in(chromium: bool) -> Fake {
+    let f = Fake { chromium, ..using("Shop") }
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    let box = f.valued(page, "AXCheckBox", "Gift wrap", .Number(0.0))
+    f.els[box.to_u64()].can = ["AXPress", "AXFocused"]
+    let who = f.text(page, "For Ada")
+    let note = f.field(page, "Note", "")
+    let cover = f.hide(f.add(page, Node { role: "AXGroup", title: "Cover", frame: .Some(Rect { width: 800.0, height: 600.0 }) }))
+    f.els[cover.to_u64()].unnoticed = true
+    assert box == BOX && who == FOR && note == NOTE && cover == OVER
+    f
+}
+
+priv const BOX: u32 = 3
+priv const FOR: u32 = 4
+priv const NOTE: u32 = 5
+priv const OVER: u32 = 6
+
+test "a browser's guess doesn't count" {
+    // The browser shows it as ticked at once. Later, the page says that it isn't, or that it is.
+    let guess = on(BOX, "AXPress", 0, [.Turn(BOX, 1.0)])
+    let no = on(BOX, "AXPress", 300, [.Turn(BOX, 0.0), .Focus(BOX)])
+    let yes = on(BOX, "AXPress", 300, [.Focus(BOX)])
+    provide { std.sys.Clock.Test, Live(page_in(true), Script { does: [guess.clone(), no] }) } {
+        let p = Person {}
+        assert p.say("set {Gift wrap} on")? == "Unclear: `set #1 on` was sent, but #1 is off."
+    }
+    provide { std.sys.Clock.Test, Live(page_in(true), Script { does: [guess.clone(), yes] }) } {
+        let p = Person {}
+        p.look()?
+        let start = ms()
+        assert p.tell("set {Gift wrap} on", false)? == "Worked: #1 is on."
+        assert ms() - start >= 300 && ms() - start < 450
+        // Now it has the focus already, so there's no telling when the page has answered.
+        Stage.change(.Turn(BOX, 0.0))
+        p.look()?
+        start = ms()
+        assert p.tell("set {Gift wrap} on", false)? == "Worked: #1 is on."
+        assert ms() - start >= 500
+    }
+    // Other apps don't guess.
+    provide { std.sys.Clock.Test, Live(page_in(false), Script { does: [guess] }) } {
+        let p = Person {}
+        p.look()?
+        let start = ms()
+        assert p.tell("set {Gift wrap} on", false)? == "Worked: #1 is on."
+        assert ms() - start < 50
+    }
+}
+
+test "a page gives the focus after the call was answered, and only then shows someone else" {
+    for chromium in [false, true] {
+        let switches = on(NOTE, "AXFocused", 203, [.Say(FOR, "For Bob")])
+        provide { std.sys.Clock.Test, Live(page_in(chromium), Script { page: .Some(200), does: [switches] }) } {
+            let p = Person {}
+            assert p.say("set {Note} \"Hi Ada\"")? == "Unclear: #3 got the focus, but the text wasn't sent. \"For Ada\" says \"For Bob\" now."
+            // Now it has the focus, so there's only one thing to send.
+            assert p.say("set {Note} \"Hi Bob\"")? == "Worked: #3 says \"Hi Bob\"."
+            assert Stage.log() == ["AXFocused Note", "AXValue Note = Hi Bob"]
+        }
+    }
+    provide { std.sys.Clock.Test, Live(page_in(true), Script { page: .Some(60_000) }) } {
+        let p = Person {}
+        assert p.say("set {Note} \"Hi Ada\"")? == "Unclear: #3 didn't get the focus, so the text wasn't sent."
+    }
+}
+
+test "what lies over something counts, even if the browser notices only later" {
+    for chromium in [false, true] {
+        provide { std.sys.Clock.Test, Live(page_in(chromium), Script {}) } {
+            let p = Person {}
+            p.look()?
+            Stage.change(.Show(OVER))
+            assert p.tell("set {Gift wrap} on", false)? == "Not sent: #1 is out of sight, or something lies over it."
+        }
     }
 }
