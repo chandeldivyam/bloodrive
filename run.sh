@@ -25,6 +25,11 @@ electron)
   (cd web && ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron . >/dev/null 2>&1) & P=$(pid_of Electron); sleep 5; limit 90 bin/press "$P" "Electron"; screencapture -x out/electron.png ;;
 apps)
   build apps; limit 200 bin/apps com.apple.TextEdit com.apple.finder com.apple.systempreferences com.apple.Notes com.apple.calculator com.apple.iCal com.apple.reminders com.apple.ActivityMonitor com.apple.Terminal com.apple.AppStore com.apple.Passwords com.apple.Maps; screencapture -x out/apps.png ;;
+look)
+  build search; F="$PWD/web/form.html"
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/chrome-look "file://$F" >/dev/null 2>&1 &
+  P=$!; sleep 6; echo "== Chrome, left alone"; limit 25 bin/search "$P"; echo "== Chrome, asked to wake"; limit 15 bin/search "$P" wake | head -4; screencapture -x out/chrome.png; kill -9 $P
+  open -a Safari "$F"; P=$(pid_of Safari); sleep 6; echo "== Safari"; limit 30 bin/search "$P"; screencapture -x out/safari.png ;;
 wake)
   git fetch -q --depth 1 origin step-1-see && git show FETCH_HEAD:scripts/bootstrap.sh > /tmp/b.sh && mkdir -p scripts && cp /tmp/b.sh scripts/bootstrap.sh && chmod +x scripts/bootstrap.sh
   B=$(scripts/bootstrap.sh | tail -1); cd wake; $B build wake.main -o ../bin/wake 2>&1 | grep -v 'ld: warning' | tail -5; cd ..

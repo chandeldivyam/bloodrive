@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Order form</title>
+<style>body { font: 14px system-ui; margin: 12px } #rows { height: 120px; overflow: auto; border: 1px solid #999 } .off { position: absolute; top: 4000px }</style>
+<h1>Order</h1>
+<p>Fill this in and <a href="#help">read the help page</a> if you get stuck.</p>
+<form onsubmit="return false">
+  <label>Name <input value="Ada"></label>
+  <label>Password <input type="password" value="hunter2"></label>
+  <input placeholder="Search" aria-label="Search orders">
+  <fieldset><legend>Shipping</legend>
+    <label><input type="checkbox" checked> Gift wrap</label>
+    <label>Size <select><option>Small<option selected>Medium<option>Large</select></label>
+    <label><input type="radio" name="speed" checked> Standard</label>
+    <label><input type="radio" name="speed"> Express</label>
+  </fieldset>
+  <button>Submit order</button> <button disabled>Cancel order</button> <button aria-label="Close panel">×</button>
+  <div role="button" tabindex="0">Custom button</div> <span onclick="1">Plain clickable text</span>
+</form>
+<table id="t"><tr><th>Item<th>Price<tr><td>Tea<td>$4<tr><td>Coffee<td>$6</table>
+<div id="rows"></div>
+<div class="off">text far below the fold</div>
+<div hidden>hidden text</div>
+<script>
+rows.innerHTML = Array.from({ length: 3000 }, (_, i) => `<div>Row ${i + 1} <a href="#${i}">open ${i + 1}</a> <button>edit ${i + 1}</button></div>`).join('')
+</script>
