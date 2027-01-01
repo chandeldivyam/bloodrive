@@ -31,6 +31,7 @@ static id g_focused;
 static double g_deadline;
 static NSMutableArray<NSArray *> *g_turned_on;  // the app, the attribute, and when
 static os_unfair_lock g_turning = OS_UNFAIR_LOCK_INIT;
+static NSMutableArray *g_stops;  // keeps the signal handlers alive
 
 static double now_ms(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
 
@@ -175,7 +176,8 @@ static void restore_when_stopped(int stop) {
         _exit(128 + stop);
     });
     dispatch_resume(s);
-    CFRetain((__bridge CFTypeRef)s);
+    if (!g_stops) g_stops = [NSMutableArray array];
+    [g_stops addObject:s];
 }
 
 // Turns on something the app does only when asked, and returns how many milliseconds ago

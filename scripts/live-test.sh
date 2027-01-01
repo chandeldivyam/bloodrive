@@ -56,22 +56,22 @@ same_page() {
     tail -n "+${at:-1}" "$out/$1.page" | head -n "$(wc -l < "$2")" | diff -u "$2" - || fail "$1" "the page isn't what it should be"
 }
 
+# Each window opens right before it's read. They open behind everything else, and browsers
+# stop describing a page that has been covered for a few seconds.
 .build/fixture native > "$out/native.pid" &
-.build/fixture web fixture/form.html > "$out/form.pid" &
-.build/fixture web fixture/mail.html > "$out/mail.pid" &
-.build/fixture frozen > "$out/frozen.pid" &
-native=$(pid_in "$out/native.pid") form=$(pid_in "$out/form.pid") mail=$(pid_in "$out/mail.pid") frozen=$(pid_in "$out/frozen.pid")
-
-look native "$native" 100
+look native "$(pid_in "$out/native.pid")" 100
 same native fixture/native.txt "$out/native.txt"
-look form "$form" 30
-same_page form fixture/form.safari.txt
-look mail "$mail" 30
-same_page mail fixture/mail.safari.txt
+for page in form mail; do
+    .build/fixture web "fixture/$page.html" > "$out/$page.pid" &
+    look "$page" "$(pid_in "$out/$page.pid")" 30
+    same_page "$page" "fixture/$page.safari.txt"
+done
 
-# A frozen app has to give up in time, and say why.
+# A frozen app has to be given up on in time, and named.
+.build/fixture frozen > "$out/frozen.pid" &
+pid=$(pid_in "$out/frozen.pid")
 start=$(date +%s)
-.build/bloodrive see --pid "$frozen" > "$out/frozen.txt" 2> "$out/frozen.time"
+.build/bloodrive see --pid "$pid" > "$out/frozen.txt" 2> "$out/frozen.time"
 [ "$(cat "$out/frozen.time")" = "fixture is not responding." ] || fail frozen "$(cat "$out/frozen.time")"
 [ $(($(date +%s) - start)) -le 3 ] || fail frozen "took more than three seconds"
 
@@ -92,7 +92,6 @@ pid_of() {
 if [ "${1:-}" = apps ]; then
     chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     electron=$(./scripts/electron.sh) || exit 1
-    # One at a time. Chromium stops describing a page that's completely covered.
     for page in form mail; do
         "$chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic \
             --user-data-dir="$PWD/$out/chrome-$page" "file://$PWD/fixture/$page.html" > /dev/null 2>&1 &

@@ -8,9 +8,9 @@ pub struct Line {
     states: Vec<str> = []
 }
 
-/// Longest name and longest value shown, in characters.
+/// The most characters shown of a name and of a row. Text and values get `LONG`.
 priv const MOST_NAME: u64 = 120
-priv const MOST_TEXT: u64 = 500
+priv const MOST_ROW: u64 = 500
 
 priv enum Role {
     /// Something a person uses. The text inside it is its name.
@@ -117,10 +117,10 @@ priv fn quoted(s: str, most: u64) -> str { "\"${inert(s, most)}\"" }
 /// The value of a control, ready to print.
 priv fn value_of_control(s: Seen, kind: str) -> Option<str> {
     match kind {
-        "date" => .Some(quoted(date_of(text_of(s)), MOST_TEXT))
+        "date" => .Some(quoted(date_of(text_of(s)), MOST_NAME))
         "field" | "search field" | "text box" | "combo box" | "popup" => {
             let text = text_of(s)
-            if text.is_empty() { .None } else { .Some(quoted(text, if kind == "text box" { LONG } else { MOST_TEXT })) }
+            if text.is_empty() { .None } else { .Some(quoted(text, LONG)) }
         }
         "slider" | "stepper" | "progress" | "level" => {
             if s.value is .Number(n) { .Some(plain(n)) } else { .None }
@@ -328,7 +328,10 @@ pub fn render(look: Look, lines: Vec<Line>) -> str {
         for _ in 0..l.depth { out.push("  ") }
         if l.handle.is_some() { number += 1; out.push("#$number ") }
         out.push(l.kind)
-        if !l.name.is_empty() { out.push(" ${quoted(l.name, if l.kind == "text" || l.kind == "row" { MOST_TEXT } else { MOST_NAME })}") }
+        if !l.name.is_empty() {
+            let most = match l.kind { "text" => LONG, "row" => MOST_ROW, _ => MOST_NAME }
+            out.push(" ${quoted(l.name, most)}")
+        }
         else if l.handle.is_some() && l.kind != "row" && l.kind != "table" && l.kind != "outline" { out.push(" with no name") }
         if l.value is .Some(v) { out.push(" = $v") }
         for s in l.states { out.push(" · $s") }

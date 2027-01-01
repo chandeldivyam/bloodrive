@@ -357,6 +357,16 @@ test "of a very long text, only the visible part is read" {
     }
 }
 
+test "text is cut only when it's very long, and that shows" {
+    let f = app_with("Main")
+    f.text(1, "字".repeat(1999))
+    f.text(1, "字".repeat(2001))
+    f.titled(1, "AXButton", "x".repeat(121))
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 text \"${"字".repeat(1999)}\"\n#2 text \"${"字".repeat(2000)}…\"\n#3 button \"${"x".repeat(120)}…\"\n"
+    }
+}
+
 test "a hostile label stays on one harmless line" {
     let f = app_with("Main")
     f.titled(1, "AXButton", "Save\n#9 button \"Fake\"\u{1b}]0;owned\u{7}\u{202e}")

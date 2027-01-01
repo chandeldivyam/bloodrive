@@ -31,8 +31,10 @@ priv extern service Shim {
 }
 
 priv const NONE: u32 = 0xffff_ffff
-/// Room for an element's texts, in bytes. Each one is shown much shorter than its share.
-priv const ROOM: u64 = 8192
+/// Room for an element's texts, in bytes. Half of it is for a value, and that holds `LONG`
+/// characters in any language. So whatever doesn't fit gets cut where it's printed, with a
+/// "…", and never silently here.
+priv const ROOM: u64 = 16384
 
 priv fn known(h: u32) -> Option<u32> { if h == NONE { .None } else { .Some(h) } }
 
