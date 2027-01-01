@@ -8,11 +8,11 @@ test "options" {
 }
 
 test "the first look is timed apart from the others" {
-    assert report([12.0], 0) == "first look 12 ms"
+    assert report([12.0], 0, 0) == "first look 12 ms"
     let took: Vec<f64> = [80.0]
     for i in 1..=20 { took.push(i.to_f64()) }
-    assert report(took, 0) == "first look 80 ms, then 20 more: median 11, p95 20, slowest 20 ms"
-    assert report(took, 2) == "first look 80 ms, then 20 more (2 unlike the first): median 11, p95 20, slowest 20 ms"
+    assert report(took, 0, 0) == "first look 80 ms, then 20 more: median 11, p95 20, slowest 20 ms"
+    assert report(took, 2, 1) == "first look 80 ms, then 20 more (2 unlike the first, 1 incomplete): median 11, p95 20, slowest 20 ms"
 }
 
 test "options that make no sense are refused" {

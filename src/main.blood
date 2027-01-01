@@ -55,10 +55,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
         std.time.sleep(std.time.seconds(o.delay.to_i64()))
     }
     provide { Shim, Ax.Mac } {
-        defer Ax.restore()
+        defer put_back()
         let took: Vec<f64> = []
         let first = ""
         let changed: u64 = 0
+        let incomplete: u64 = 0
         for i in 0..o.times {
             let timer = std.time.Timer.start()
             let look = see(o.pid, Limits {}) catch {
@@ -66,23 +67,38 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
             }
             let list = render(look, describe(look))
             took.push(timer.elapsed_ns().to_f64() / 1.0e6)
-            if i == 0 { std.sys.Stdio.write_out(list)?; first = list } else if list != first { changed += 1 }
+            if i == 0 { std.sys.Stdio.write_out(list)?; first = list } else {
+                if list != first { changed += 1 }
+                if !look.is_complete() { incomplete += 1 }
+            }
             // Every further look would only wait again.
             if look.extent == .NotYet { break }
         }
-        std.sys.Stdio.eprintln(report(took, changed))
+        std.sys.Stdio.eprintln(report(took, changed, incomplete))
     }
     0
 }
 
+/// Leaves other apps the way they were, and says so if one may not be.
+priv fn put_back() needs { Ax, std.sys.Stdio } {
+    for pid in Ax.restore() {
+        let .Some(app) = Ax.app(pid) else { continue }
+        std.sys.Stdio.eprintln("${inert(app.name, 80)} may still be in screen reader mode, which makes it slower. Restarting it puts that right.")
+    }
+}
+
 /// The first look is slower: the app and macOS are still warming up. So it's kept apart.
-/// Times say little if the window changed in between, so `changed` looks are mentioned.
-priv fn report(took: Vec<f64>, changed: u64) -> str {
+/// Times say little if the window changed in between, or if something was missing. So looks
+/// that were `changed` or `incomplete` are mentioned.
+priv fn report(took: Vec<f64>, changed: u64, incomplete: u64) -> str {
     let first = "first look ${plain(took[0])} ms"
     if took.len() == 1 { return first }
     let rest = took[1..].to_vec()
     rest.sort()
-    let note = if changed > 0 { " ($changed unlike the first)" } else { "" }
+    let notes: Vec<str> = []
+    if changed > 0 { notes.push("$changed unlike the first") }
+    if incomplete > 0 { notes.push("$incomplete incomplete") }
+    let note = if notes.is_empty() { "" } else { " (${std.text.join(notes, ", ")})" }
     "$first, then ${rest.len()} more$note: median ${plain(at(rest, 0.5))}, p95 ${plain(at(rest, 0.95))}, slowest ${plain(at(rest, 1.0))} ms"
 }
 

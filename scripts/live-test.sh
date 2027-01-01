@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Reads real windows and compares the result, line by line, with the .txt files in fixture/.
 #
-#   live-test.sh         our own test windows. They can't take the keyboard, so this is
-#                        safe on a Mac someone is using.
-#   live-test.sh apps    also Safari, Chrome, Electron and some of Apple's apps. Those open
-#                        in front of everything, so this only runs on a virtual Mac.
+#   live-test.sh            our own test windows. They can't take the keyboard, so this is
+#                           safe on a Mac someone is using.
+#   live-test.sh electron   also our pages in Electron, which is just as safe. It's
+#                           downloaded the first time.
+#   live-test.sh apps       also Safari, Chrome and some of Apple's apps. Those open in front
+#                           of everything, so this only runs on a virtual Mac.
 #
 # Needs a desktop session, and Accessibility access for the app you run it from. The
 # lists and the times end up in .build/live/.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-if [ "${1:-}" = apps ] && [ "$(sysctl -n kern.hv_vmm_present)" != 1 ]; then
+virtual=$(sysctl -n kern.hv_vmm_present)
+if [ "${1:-}" = apps ] && [ "$virtual" != 1 ]; then
     echo "This would open apps in front of your work, so it only runs on a virtual Mac." >&2
     exit 1
 fi
@@ -24,36 +27,42 @@ BLOOD_TOOLCHAIN=local "$(./scripts/bootstrap.sh)" build bloodrive.main -o .build
 failed=0
 fail() { echo "FAILED  $1: $2"; failed=1; }
 
-# pid_in FILE: waits for an app to write its pid.
+# show FILE: on a virtual Mac, prints it without control characters. On yours it only says
+# where the file is: if something went wrong, it could hold text from your own windows.
+show() {
+    if [ "$virtual" = 1 ]; then LC_ALL=C tr -d '\001-\010\013-\037\177' < "$1"; else echo "see $1"; fi
+}
+
+# pid_in FILE: waits for an app to write its pid, which comes first.
 pid_in() {
-    for _ in $(seq 200); do [ -s "$1" ] && { cat "$1"; return; }; sleep 0.05; done
+    for _ in $(seq 200); do [ -s "$1" ] && { head -1 "$1"; return; }; sleep 0.05; done
     echo "$1 never got a pid" >&2
     echo 1
 }
 
 # look NAME PID TIMES: reads the app's window as soon as there is one (NAME.first.txt), and
-# then TIMES more (NAME.txt) to see how long that takes.
+# then TIMES more (NAME.txt) to see how long that takes. No look may be incomplete.
 look() {
-    local end=$((SECONDS + 20))
+    local tries=1 end=$((SECONDS + 20))
     # While an app is still starting, its window isn't there, or not all of it.
     until .build/bloodrive see --pid "$2" > "$out/$1.first.txt" 2> "$out/$1.first.time" &&
         head -1 "$out/$1.first.txt" | grep -q '· everything visible$'; do
-        [ $SECONDS -lt $end ] || { fail "$1" "$(head -1 "$out/$1.first.txt" | cat - "$out/$1.first.time")"; break; }
+        [ $SECONDS -lt $end ] || { fail "$1" "never complete"; show "$out/$1.first.txt"; show "$out/$1.first.time"; break; }
+        tries=$((tries + 1))
         sleep 0.5
     done
-    .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time" || fail "$1" "$(cat "$out/$1.time")"
-    printf '%-14s first %7.1f ms, then %s\n' "$1" "$(grep -oE '[0-9.]+ ms' "$out/$1.first.time" | head -1 | tr -d ' ms')" \
+    .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time" || { fail "$1" "couldn't be read"; show "$out/$1.time"; }
+    ! grep -q incomplete "$out/$1.time" || fail "$1" "a later look was incomplete"
+    printf '%-14s first %7.1f ms (try %d), then %s\n' "$1" \
+        "$(grep -oE '[0-9.]+ ms' "$out/$1.first.time" | head -1 | tr -d ' ms')" "$tries" \
         "$(sed 's/.*, then //' "$out/$1.time")" | tee -a "$out/times.txt"
 }
 
 # steady NAME: nothing changes in our own windows, so every look has to give the same list.
-steady() { ! grep 'unlike the first' "$out/$1.time" || fail "$1" "the window didn't change, and the list did"; }
+steady() { ! grep -q 'unlike the first' "$out/$1.time" || fail "$1" "the window didn't change, and the list did"; }
 
-# compare EXPECTED GOT: shows the differences without control characters. If one ever got
-# into a list, it shouldn't reach the terminal too.
-compare() { diff -u "$1" "$2" > "$out/diff" || { LC_ALL=C tr -d '\001-\010\013-\037\177' < "$out/diff"; return 1; }; }
-
-same() { compare "$2" "$3" || fail "$1" "the list isn't what it should be"; }
+# same NAME EXPECTED GOT
+same() { diff -u "$2" "$3" > "$out/$1.diff" || { fail "$1" "the list isn't what it should be"; show "$out/$1.diff"; }; }
 
 # same_page NAME EXPECTED: compares only the page, and without the numbers, because every
 # browser has its own buttons around it.
@@ -62,7 +71,7 @@ same_page() {
     sed -E 's/^( *)#[0-9]+ /\1/' "$out/$1.txt" > "$out/$1.page"
     at=$(grep -nxF -m1 -- "$(head -1 "$2")" "$out/$1.page" | cut -d: -f1)
     tail -n "+${at:-1}" "$out/$1.page" | head -n "$(wc -l < "$2")" > "$out/$1.part"
-    compare "$2" "$out/$1.part" || fail "$1" "the page isn't what it should be"
+    same "$1" "$2" "$out/$1.part"
 }
 
 # Each window opens right before it's read. They open behind everything else, and browsers
@@ -82,29 +91,42 @@ done
 
 # A page that's slow to arrive has to be waited for, and not pass for an empty window.
 .build/fixture late fixture/form.html > "$out/late.pid" &
-.build/bloodrive see --pid "$(pid_in "$out/late.pid")" > "$out/late.txt" 2> "$out/late.time" || fail late "$(cat "$out/late.time")"
+.build/bloodrive see --pid "$(pid_in "$out/late.pid")" > "$out/late.txt" 2> "$out/late.time" || { fail late "couldn't be read"; show "$out/late.time"; }
 same_page late fixture/form.safari.txt
 
 # When a page stalls while it's loading, anything goes except passing a part for all of it.
 moments="20 100 200 300 400"
 readers=()
+met=0
 for at in $moments; do
     .build/fixture stall fixture/form.html "$at" > "$out/stall-$at.pid" &
     { .build/bloodrive see --pid "$(pid_in "$out/stall-$at.pid")" > "$out/stall-$at.txt" 2> "$out/stall-$at.time"; } &
     readers+=($!)
 done
-wait "${readers[@]}"
 for at in $moments; do
-    echo "stalled at $at ms: $(head -1 "$out/stall-$at.txt" | sed 's/.* · //') $(cat "$out/stall-$at.time")"
-    ! head -1 "$out/stall-$at.txt" | grep -q '· everything visible$' || same_page "stall-$at" fixture/form.safari.txt
+    wait "${readers[0]}" || { fail "stall-$at" "couldn't be read"; show "$out/stall-$at.time"; }
+    readers=("${readers[@]:1}")
+    extent=$(head -1 "$out/stall-$at.txt" | grep -oE '(everything visible|cut short|still loading|page not ready|page is empty|[0-9]+ unreadable)$')
+    took=$(grep -oE '[0-9]+' "$out/stall-$at.time" | head -1)
+    echo "stalled at $at ms: ${extent:-?} after ${took:-?} ms"
+    # A quick look at everything was over before the page stalled.
+    if [ "$extent" != "everything visible" ] || [ "$took" -ge 1900 ]; then met=$((met + 1)); fi
+    case $extent in
+        "everything visible") same_page "stall-$at" fixture/form.safari.txt ;;
+        "") fail "stall-$at" "doesn't say how much it saw" ;;
+    esac
+    # It only counts if the page really stood still, and then went on.
+    for _ in $(seq 80); do [ "$(wc -l < "$out/stall-$at.pid")" -ge 3 ] && break; sleep 0.05; done
+    [ "$(tail -n +2 "$out/stall-$at.pid" | tr '\n' ' ')" = "stopped went on " ] || fail "stall-$at" "the page never stalled"
 done
+[ "$met" -ge 3 ] || fail stall "only $met of the looks met a stalled page"
 
 # A frozen app has to be given up on in time, and named.
 .build/fixture frozen > "$out/frozen.pid" &
 pid=$(pid_in "$out/frozen.pid")
 start=$(date +%s)
 .build/bloodrive see --pid "$pid" > "$out/frozen.txt" 2> "$out/frozen.time"
-[ "$(cat "$out/frozen.time")" = "fixture is not responding." ] || fail frozen "$(cat "$out/frozen.time")"
+[ "$(cat "$out/frozen.time")" = "fixture is not responding." ] || { fail frozen "isn't called that"; show "$out/frozen.time"; }
 [ $(($(date +%s) - start)) -le 3 ] || fail frozen "took more than three seconds"
 
 # has NAME TEXT...: each text has to be a whole line of the list, apart from its number.
@@ -115,15 +137,51 @@ has() {
     for text in "$@"; do grep -qxF -- "$text" "$out/$name.plain" || fail "$name" "missing: $text"; done
 }
 
+# left_alone NAME PID: we turn on screen reader mode in Chrome and Electron. Once we're done
+# it has to be off again. That takes them about half a second.
+left_alone() {
+    for _ in $(seq 30); do [ "$(.build/fixture tells "$2")" = no ] && return; sleep 0.1; done
+    fail "$1" "is still in screen reader mode"
+}
+
+# interrupted NAME PID SIGNAL: the same when we're stopped halfway.
+interrupted() {
+    .build/bloodrive see --pid "$2" --times 1000 > /dev/null 2>&1 &
+    local reader=$!
+    for _ in $(seq 80); do [ "$(.build/fixture tells "$2")" = yes ] && break; sleep 0.1; done
+    [ "$(.build/fixture tells "$2")" = yes ] || fail "$1" "never got into screen reader mode"
+    kill -"$3" "$reader"
+    wait "$reader" 2> /dev/null
+    left_alone "$1 after SIG$3" "$2"
+}
+
 # pid_of PROGRAM: waits for an app to start.
 pid_of() {
     for _ in $(seq 60); do pgrep -x "$1" | head -1 | grep . && return; sleep 0.25; done
     echo 1
 }
 
+# in_electron PAGE
+in_electron() {
+    local pid
+    "$electron" fixture/electron.js "$PWD/fixture/$1.html" > "$out/electron-$1.pid" 2> /dev/null &
+    pid=$(pid_in "$out/electron-$1.pid")
+    look "electron-$1" "$pid" 30
+    steady "electron-$1"
+    same_page "electron-$1.first" "fixture/$1.chrome.txt"
+    same_page "electron-$1" "fixture/$1.chrome.txt"
+    if [ "$1" = form ]; then left_alone electron "$pid"; interrupted electron "$pid" TERM; fi
+    kill "$pid"
+}
+
+if [ -n "${1:-}" ]; then electron=$(./scripts/electron.sh) || exit 1; fi
+if [ "${1:-}" = electron ]; then
+    in_electron form
+    in_electron mail
+fi
+
 if [ "${1:-}" = apps ]; then
     chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    electron=$(./scripts/electron.sh) || exit 1
     for page in form mail; do
         "$chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic \
             --user-data-dir="$PWD/$out/chrome-$page" "file://$PWD/fixture/$page.html" > /dev/null 2>&1 &
@@ -131,14 +189,10 @@ if [ "${1:-}" = apps ]; then
         look "chrome-$page" "$pid" 30
         same_page "chrome-$page.first" "fixture/$page.chrome.txt"
         same_page "chrome-$page" "fixture/$page.chrome.txt"
+        if [ "$page" = form ]; then left_alone chrome "$pid"; interrupted chrome "$pid" HUP; fi
         kill "$pid"
 
-        "$electron" fixture/electron.js "$PWD/fixture/$page.html" > "$out/electron-$page.pid" 2> /dev/null &
-        look "electron-$page" "$(pid_in "$out/electron-$page.pid")" 30
-        steady "electron-$page"
-        same_page "electron-$page.first" "fixture/$page.chrome.txt"
-        same_page "electron-$page" "fixture/$page.chrome.txt"
-        kill %%
+        in_electron "$page"
 
         open -a Safari "fixture/$page.html"
         look "safari-$page" "$(pid_of Safari)" 30
@@ -158,6 +212,14 @@ if [ "${1:-}" = apps ]; then
     look finder "$(pid_of Finder)" 30
     has finder 'Finder · window "fixture" · everything visible' 'row "Applications"' 'image "form.html"' \
         'radio button "icon view" · on' 'button "back" · disabled'
+    # The same folder as a list. There, the name of a file is in a text field.
+    defaults write com.apple.finder FXPreferredViewStyle Nlsv
+    killall Finder
+    sleep 2
+    open fixture
+    sleep 2
+    look finder-list "$(pid_of Finder)" 30
+    has finder-list 'Finder · window "fixture" · everything visible' 'radio button "list view" · on'
     open -b com.apple.calculator
     look calculator "$(pid_of Calculator)" 30
     has calculator 'Calculator · window "Calculator" · everything visible' 'text "0"' 'button "7"' 'button "Equals"'
@@ -171,10 +233,10 @@ if [ "${1:-}" = apps ]; then
     has settings 'System Settings · unnamed window · everything visible' 'search field "Search" · empty' \
         'row "General" · selected' 'button "About"'
     # Settings is in front now, so it's also what gets read when we don't say which app.
-    .build/bloodrive see --delay 1 > "$out/front.txt" 2> "$out/front.time" || fail front "$(cat "$out/front.time")"
+    .build/bloodrive see --delay 1 > "$out/front.txt" 2> "$out/front.time" || { fail front "couldn't be read"; show "$out/front.time"; }
     has front 'System Settings · unnamed window · everything visible' 'row "General" · selected' 'button "About"'
     screencapture -x "$out/screen.png"
-    for app in textedit finder calculator notes settings; do echo "=== $app"; cat "$out/$app.txt"; done
+    for app in textedit finder finder-list calculator notes settings; do echo "=== $app"; cat "$out/$app.txt"; done
 fi
 
 # On GitHub, show the times on the run's page.

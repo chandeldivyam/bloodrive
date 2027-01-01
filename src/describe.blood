@@ -99,7 +99,7 @@ priv fn text_of(s: Seen) -> str {
     let out = match s.value {
         .Text { text, .. } => text.clone()
         .Number(n) => plain(n)
-        .None => ""
+        .None | .Unknown => ""
     }
     if s.node.role != "AXStaticText" { return out }
     // Safari keeps the text of a choice in its title.
@@ -148,7 +148,8 @@ priv fn states_of(s: Seen, kind: str) -> Vec<str> {
             out.push(if text.is_empty() && spoken.is_empty() { "empty" } else { "filled in" })
         }
         "field" | "search field" | "text box" => {
-            if n.characters.to_u64() > LONG { out.push("${grouped(n.characters.to_u64())} characters") }
+            let length = n.characters ?? 0
+            if length > LONG { out.push("${grouped(length)} characters") }
             else if s.value is .Text { text, .. } { if text.is_empty() { out.push("empty") } }
         }
         "slider" => {
@@ -157,7 +158,8 @@ priv fn states_of(s: Seen, kind: str) -> Vec<str> {
         }
         _ => {}
     }
-    if n.open && kind != "disclosure triangle" { out.push("open") }
+    if s.value is .Unknown && out.is_empty() { out.push("value unknown") }
+    if n.open == .Some(true) && kind != "disclosure triangle" { out.push("open") }
     if s.closed { out.push("closed") }
     if n.selected && kind != "tab" { out.push("selected") }
     if n.disabled { out.push("disabled") }
@@ -207,7 +209,8 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
     let s = look.seen[i]
     let inner = around
     match role_of(s.node, look.seen[s.parent].node) {
-        .Plain => {}
+        // A cell can have a name that isn't written anywhere in it.
+        .Plain => if s.node.role == "AXCell" && !has_text(look, i) { say(mut d, look, s, label(s.node).to_owned(), around) }
         .Text => say(mut d, look, s, text_of(s), around)
         .Image => say(mut d, look, s, name_of(s), around)
         .Control(kind) => {
@@ -228,7 +231,8 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             // rows inside rows as well, so those are this deep already.
             let level = s.node.level.to_u64()
             let depth = around.depth + level - std.num.min(level, around.rows)
-            let l = add(mut d, Line { handle: .Some(s.handle), depth, kind: "row", states })
+            let name = if has_text(look, i) { "" } else { row_name(look, i) }
+            let l = add(mut d, Line { handle: .Some(s.handle), depth, kind: "row", name, states })
             inner = Around { depth: depth + 1, loose: .Join(l), rows: around.rows + 1 }
         }
         .Holder(kind) => {
@@ -238,7 +242,10 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             if s.rows.is_some() || (!name.is_empty() && name != tidy(look.window)) {
                 let states: Vec<str> = []
                 if s.rows is .Some(r) {
-                    if r.shown < r.total { states.push("rows ${grouped(r.first)}–${grouped(r.first + r.shown - 1)} of ${grouped(r.total)}") }
+                    states.push(match r.first {
+                        .Some(first) => "rows ${grouped(first)}–${grouped(first + r.shown - 1)} of ${grouped(r.total)}"
+                        .None => "${grouped(r.shown)} of ${grouped(r.total)} rows"
+                    })
                 }
                 let l = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name, states })
                 inner = Around { depth: around.depth + 1, holder: .Some(l), rows: around.rows }
@@ -252,6 +259,29 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
     while next < look.seen.len() && look.seen[next].parent == i { next = tell(mut d, look, next, inner) }
     if more.below { let _ = add(mut d, Line { depth: inner.depth, kind: "more below" }) }
     next
+}
+
+/// Whether there's text anywhere inside element `i`.
+priv fn has_text(look: Look, i: u64) -> bool {
+    for j in i + 1..look.seen.len() {
+        let s = look.seen[j]
+        if s.parent < i { break }
+        if s.node.role == "AXStaticText" && says_something(text_of(s)) { return true }
+    }
+    false
+}
+
+/// What to call a row without text: by its own name, or else by what's in its first field,
+/// which is where the Finder keeps the name of a file.
+priv fn row_name(look: Look, i: u64) -> str {
+    let own = tidy(label(look.seen[i].node))
+    if !own.is_empty() { return own }
+    for j in i + 1..look.seen.len() {
+        let s = look.seen[j]
+        if s.parent < i { break }
+        if s.node.role == "AXTextField" && s.node.subrole != "AXSecureTextField" { return tidy(text_of(s)) }
+    }
+    ""
 }
 
 /// Puts text where it belongs.
@@ -276,6 +306,7 @@ priv fn say(mut d: Draft, look: Look, s: Seen, text: str, around: Around) {
     match around.loose {
         .Drop => {}
         .Join(l) => {
+            if d.lines[l].name == said { return }
             if !d.lines[l].name.is_empty() { d.lines[l].name.push(" · ") }
             d.lines[l].name.push(said)
         }
@@ -331,9 +362,7 @@ priv fn labels(text: Line, control: Line) -> bool {
 /// The list as it's printed and as a model gets it.
 pub fn render(look: Look, lines: Vec<Line>) -> str {
     let window = if says_something(look.window) { "window ${quoted(look.window, MOST_NAME)}" } else { "unnamed window" }
-    let out = "${inert(look.app.name, MOST_NAME)} · $window · ${said(look.extent)}"
-    if look.unreadable > 0 { out.push(" · ${look.unreadable} unreadable") }
-    out.push("\n")
+    let out = "${inert(look.app.name, MOST_NAME)} · $window · ${how_much(look)}\n"
     let number: u64 = 0
     for l in lines {
         for _ in 0..l.depth { out.push("  ") }
@@ -351,12 +380,18 @@ pub fn render(look: Look, lines: Vec<Line>) -> str {
     out
 }
 
-priv fn said(e: Extent) -> str {
-    match e {
-        .Everything => "everything visible"
+/// How much of the window is in the list.
+priv fn how_much(look: Look) -> str {
+    let out = match look.extent {
+        .Everything => if look.unreadable == 0 { "everything visible" } else { "" }
         .CutShort => "cut short"
         .Loading => "still loading"
         .NotYet => "page not ready"
         .Empty => "page is empty"
     }
+    if look.unreadable > 0 {
+        if !out.is_empty() { out.push(" · ") }
+        out.push("${look.unreadable} unreadable")
+    }
+    out
 }

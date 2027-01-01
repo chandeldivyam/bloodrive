@@ -19,6 +19,8 @@ priv struct Fake {
     /// For this many milliseconds, asking for what's inside a group or a scroll area takes
     /// longer than a look can.
     stuck: u64 = 0
+    /// The app is too busy to say whether it has a screen reader mode.
+    shy: bool = false
 }
 
 priv fn Fake.is_stuck(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.stuck * 1_000_000 }
@@ -30,11 +32,18 @@ priv struct El {
     can_open: bool = false
     /// It can be read only after this many milliseconds.
     after: u64 = 0
+    /// What the app won't tell about it: the names of attributes.
+    secret: Vec<str> = []
+}
+
+priv fn Fake.tell(f: Fake, h: u32, name: str) fails { AxError } {
+    if f.frozen { fail .Late }
+    if f.els[h.to_u64()].secret.contains(name) { fail .Busy }
 }
 
 priv fn Fake.add(mut f: Fake, within: u32, move node: Node) -> u32 {
     let h = f.els.len()
-    if node.frame.is_none() { node.frame = .Some(Rect { x: 10.0, y: h.to_f64() * 10.0, width: 80.0, height: 10.0 }) }
+    if node.frame.is_none() { node.frame = .Some(Rect { x: 10.0, y: h.to_f64() % 50.0 * 10.0, width: 80.0, height: 10.0 }) }
     f.els.push(El { within, node })
     h.to_u32()
 }
@@ -74,18 +83,38 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
     fn budget(_ms: u64) {}
     fn late() -> bool { f.frozen || f.is_stuck() }
-    fn turn_on(_name: std.ffi.CStr) -> Option<u64> { if f.chromium { .Some(std.sys.Clock.now() / 1_000_000) } else { .None } }
-    fn restore() {}
-    fn get(_h: u32, _name: std.ffi.CStr) -> Option<u32> { .None }
-    fn number(_h: u32, name: std.ffi.CStr) -> Option<f64> {
-        match name.to_str() ?? "" {
+    fn turn_on(_name: std.ffi.CStr) -> Option<u64> fails { AxError } {
+        if f.shy { fail .Busy }
+        if f.chromium { .Some(std.sys.Clock.now() / 1_000_000) } else { .None }
+    }
+    fn restore() -> Vec<i32> { [] }
+    fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        let what = name.to_str() ?? ""
+        f.tell(h, what)?
+        if what != "AXFocusedUIElement" { return .None }
+        for i in 0..f.els.len() { if f.els[i].node.focused { return .Some(i.to_u32()) } }
+        .None
+    }
+    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } {
+        let what = name.to_str() ?? ""
+        f.tell(h, what)?
+        match what {
+            "AXMinValue" => .Some(0.0)
             "AXMaxValue" => .Some(10.0)
             "AXLoaded" => .Some(if f.loaded { 1.0 } else { 0.0 })
+            "AXIndex" => {
+                let rows = f.list(f.els[h.to_u64()].within, "AXRows")
+                for i in 0..rows.len() { if rows[i] == h { return .Some(i.to_f64()) } }
+                .None
+            }
             _ => .None
         }
     }
-    fn offers(h: u32, _name: std.ffi.CStr) -> bool { f.els[h.to_u64()].can_open }
-    fn count(h: u32, name: std.ffi.CStr) -> u64 { f.list(h, name.to_str() ?? "").len() }
+    fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can_open }
+    fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
+        f.tell(h, name.to_str() ?? "")?
+        f.list(h, name.to_str() ?? "").len()
+    }
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
         if f.frozen || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
         let all = f.list(h, name.to_str() ?? "")
@@ -106,16 +135,21 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         if std.sys.Clock.now() < e.after * 1_000_000 { fail .Gone }
         if e.node.role == "AXWebArea" && std.sys.Clock.now() < f.page_after * 1_000_000 { fail .Busy }
         let n = e.node.clone()
+        n.focused = false
         n.parent = .Some(e.within)
         n
     }
-    fn value(h: u32) -> Value {
+    fn value(h: u32) -> Value fails { AxError } {
         let e = f.els[h.to_u64()]
+        f.tell(h, "AXValue")?
         if e.node.role == "AXCheckBox" && std.sys.Clock.now() < f.states_after * 1_000_000 { .None } else { e.value.clone() }
     }
-    fn visible(_h: u32) -> Option<Span> { .Some(Span { from: 5, count: 6 }) }
-    fn text(h: u32, s: Span) -> str {
-        if f.els[h.to_u64()].value is .Text { text, .. } { text[s.from..s.from + s.count].clone() } else { "" }
+    fn visible(_h: u32) -> Option<Span> fails { AxError } { .Some(Span { from: 5, count: 6 }) }
+    fn text(h: u32, s: Span) -> str fails { AxError } {
+        let .Text { text, .. } = f.els[h.to_u64()].value else { fail .Unsupported }
+        // Like AppKit, which refuses a range that goes past the end.
+        if s.from + s.count > text.len() { fail .Failed }
+        text[s.from..s.from + s.count].clone()
     }
 }
 
@@ -226,7 +260,7 @@ test "an outline's rows are nested by their level" {
     let outline = f.titled(1, "AXOutline", "Files")
     let add = ["src", "main.c", "docs"]
     for i in 0..3 {
-        let row = f.add(outline, Node { role: "AXRow", subrole: "AXOutlineRow", open: i == 0, level: if i == 1 { 1 } else { 0 } })
+        let row = f.add(outline, Node { role: "AXRow", subrole: "AXOutlineRow", open: .Some(i == 0), level: if i == 1 { 1 } else { 0 } })
         f.els[row.to_u64()].can_open = i != 1
         f.text(row, add[i])
         // Chromium puts rows inside rows, and gives their level too.
@@ -371,7 +405,7 @@ test "only what's on screen is listed" {
 test "of a very long text, only the visible part is read" {
     let f = app_with("Main")
     let text = f.valued(1, "AXTextArea", "Essay", words("0123456789 and so on"))
-    f.els[text.to_u64()].node.characters = 1_234_567
+    f.els[text.to_u64()].node.characters = .Some(1_234_567)
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         assert listed()? == "#1 text box \"Essay\" = \"56789 \" · 1,234,567 characters\n"
     }
@@ -572,5 +606,131 @@ test "what can't be read is explained" {
     }
     provide { std.sys.Clock.Test, Ax.Fake(Fake { trusted: false, ..app_with("Main") }) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NotAllowed)
+    }
+}
+
+test "a list that's longer than we take is cut short, and says so" {
+    for rows in [256u64, 257] {
+        let f = app_with("Main")
+        let table = f.titled(1, "AXTable", "Notes")
+        for i in 1..=rows { f.text(f.titled(table, "AXRow", ""), "Note $i") }
+        provide { std.sys.Clock.Test, Ax.Fake(f) } {
+            let out = printed(Limits {})?
+            assert out.contains("row \"Note 256\"") && !out.contains("row \"Note 257\"")
+            assert out.starts_with(if rows == 256 { "Notes · window \"Main\" · everything visible\n" } else { "Notes · window \"Main\" · cut short\n" })
+        }
+    }
+}
+
+test "something that doesn't say where it is gets listed" {
+    let f = app_with("Main")
+    let save = f.titled(1, "AXButton", "Save")
+    f.els[save.to_u64()].node.frame = .None
+    let page = f.titled(1, "AXWebArea", "Main")
+    let send = f.titled(page, "AXButton", "Send")
+    f.els[send.to_u64()].node.frame = .None
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 button \"Save\"\n#2 button \"Send\"\n" }
+}
+
+test "what an app won't tell isn't taken for something that isn't there" {
+    let f = app_with("Main")
+    for at in [("AXTextField", "Name"), ("AXCheckBox", "Gift wrap"), ("AXTextArea", "Notes"), ("AXSlider", "Volume")] {
+        let h = f.valued(1, at.0, at.1, .Number(1.0))
+        f.els[h.to_u64()].secret = ["AXValue"]
+    }
+    let half = f.valued(1, "AXSlider", "Speed", .Number(1.0))
+    f.els[half.to_u64()].secret = ["AXMinValue"]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · window "Main" · 5 unreadable
+            #1 field "Name" · value unknown
+            #2 checkbox "Gift wrap" · state unknown
+            #3 text box "Notes" · value unknown
+            #4 slider "Volume" · value unknown
+            #5 slider "Speed" = 1
+
+            """
+    }
+}
+
+test "rows are numbered only if the numbers are right" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "Notes")
+    for i in 1..=6 { f.text(f.titled(table, "AXRow", ""), "Note $i") }
+    // Row N is element 2N + 1.
+    for row in [1u64, 6] { f.els[2 * row + 1].away = true }
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } { assert listed()?.starts_with("#1 table \"Notes\" · rows 2–5 of 6\n  #2 row \"Note 2\"\n") }
+    // One in the middle is missing.
+    f.els[7].away = true
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } { assert listed()?.starts_with("#1 table \"Notes\" · 3 of 6 rows\n") }
+    // The app won't say which row comes first, or how many there are.
+    f.els[7].away = false
+    f.els[5].secret = ["AXIndex"]
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert printed(Limits {})?.starts_with("Notes · window \"Main\" · 1 unreadable\n#1 table \"Notes\" · 4 of 6 rows\n")
+    }
+    f.els[table.to_u64()].secret = ["AXRows"]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.starts_with("Notes · window \"Main\" · 1 unreadable\n#1 table \"Notes\"\n") }
+}
+
+test "a tree says where there's more, and not which rows it shows" {
+    let f = app_with("Main")
+    let scroll = f.add(1, Node { role: "AXScrollArea", frame: .Some(Rect { x: 0.0, y: 100.0, width: 200.0, height: 50.0 }) })
+    let tree = f.add(scroll, Node { role: "AXOutline", title: "Sidebar", frame: .Some(Rect { x: 0.0, y: 100.0, width: 200.0, height: 80.0 }) })
+    // The first row only groups the others, and has no height.
+    for i in 0..5 {
+        let frame = Rect { x: 0.0, y: if i == 0 { 100.0 } else { 80.0 + i.to_f64() * 20.0 }, width: 200.0, height: if i == 0 { 0.0 } else { 20.0 } }
+        let row = f.add(tree, Node { role: "AXRow", subrole: "AXOutlineRow", level: if i == 0 { 0 } else { 1 }, frame: .Some(frame) })
+        f.els[row.to_u64()].away = i == 0 || i > 2
+        if i > 0 { f.els[f.text(row, "Row $i").to_u64()].node.frame = .Some(frame) }
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 outline \"Sidebar\"\n  #2 row \"Row 1\"\n  #3 row \"Row 2\"\n  more below\n"
+    }
+}
+
+test "a row without text is still told apart from the next one" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "People")
+    for name in ["Ada", "Grace"] { f.titled(f.titled(f.titled(table, "AXRow", name), "AXCell", ""), "AXButton", "Delete") }
+    f.titled(f.titled(f.titled(table, "AXRow", ""), "AXCell", "Alan"), "AXButton", "Delete")
+    f.valued(f.titled(f.titled(table, "AXRow", ""), "AXCell", ""), "AXTextField", "", words("notes.txt"))
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 table "People"
+              #2 row "Ada"
+                #3 button "Delete"
+              #4 row "Grace"
+                #5 button "Delete"
+              #6 row "Alan"
+                #7 button "Delete"
+              #8 row "notes.txt"
+                #9 field with no name = "notes.txt"
+
+            """
+    }
+}
+
+test "of a document that doesn't say how long it is, only a part is read" {
+    let f = app_with("Main")
+    f.valued(1, "AXTextArea", "Short", words("Dear Ada"))
+    f.valued(1, "AXTextArea", "Endless", words("x".repeat(90_000)))
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 text box \"Short\" = \"Dear Ada\"\n#2 text box \"Endless\" = \"${"x".repeat(2000)}…\"\n"
+    }
+}
+
+test "a page that's still loading says so, whichever way it's read" {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { searches: false, loaded: false, ..page_app() }) } {
+        assert printed(Limits {})?.starts_with("Notes · window \"Main\" · still loading\n")
+    }
+}
+
+test "waiting ends, whatever an app does" {
+    let f = Fake { chromium: true, shy: true, states_after: 60_000, ..page_app() }
+    f.valued(3, "AXCheckBox", "Gift wrap", .Number(1.0))
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()?.contains("checkbox \"Gift wrap\" · state unknown")
+        assert std.sys.Clock.now() == 10_000_000_000
     }
 }

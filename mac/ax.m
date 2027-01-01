@@ -9,28 +9,41 @@
 #include <libproc.h>
 #include <os/lock.h>
 
-enum { READ_OK = 0, READ_GONE = 1, READ_LATE = 2, READ_BUSY = 3, READ_UNSUPPORTED = 4, READ_FAILED = 5 };
+// How a question went. Matches `check` in src/mac.blood. READ_NOTHING is an answer too: the
+// element has no such thing.
+enum { READ_OK = 0, READ_GONE = 1, READ_LATE = 2, READ_BUSY = 3, READ_UNSUPPORTED = 4, READ_FAILED = 5, READ_NOTHING = 6 };
 enum { NONE = UINT32_MAX };
-enum { FLAG_FRAME = 1, FLAG_DISABLED = 2, FLAG_SELECTED = 4, FLAG_OPEN = 8, FLAG_FOCUSED = 16 };
-enum { VALUE_NONE = 0, VALUE_TEXT = 1, VALUE_NUMBER = 2 };
+enum { FLAG_FRAME = 1, FLAG_DISABLED = 2, FLAG_SELECTED = 4, FLAG_OPEN = 8, FLAG_CLOSED = 16, FLAG_LENGTH = 32 };
+enum { VALUE_TEXT = 0, VALUE_NUMBER = 1 };
 
 // What bd_read reports besides text. Matches `Facts` in src/mac.blood.
 typedef struct {
     double x, y, width, height;
     uint32_t flags;
-    uint32_t characters;
+    uint32_t characters;  // how long its text is, if FLAG_LENGTH is set
     uint32_t parent;  // the number of the element around it, if we have that one
     uint32_t level;   // how deep a row is in an outline
     // Where each text ends in the buffer: role, subrole, title, description, placeholder, help.
     uint32_t end_role, end_subrole, end_title, end_description, end_placeholder, end_help;
 } BDFacts;
 
+// Something we turned on in another app.
+@interface Switch : NSObject {
+    @public id app;
+    NSString *name;
+    double when;
+    pid_t pid;
+    uint64_t started;
+}
+@end
+@implementation Switch
+@end
+
 static NSMutableArray *g_elements;
 static CFMutableDictionaryRef g_numbers;  // element to number
-static id g_focused;
 static double g_deadline;
-static NSMutableArray<NSArray *> *g_turned_on;  // the app, the attribute, and when
-static os_unfair_lock g_turning = OS_UNFAIR_LOCK_INIT;
+static NSMutableArray<Switch *> *g_switches;  // guarded by g_switching
+static os_unfair_lock g_switching = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray *g_stops;  // keeps the signal handlers alive
 
 static double now_ms(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
@@ -56,6 +69,19 @@ static int32_t status(AXError e) {
         case kAXErrorParameterizedAttributeUnsupported: return READ_UNSUPPORTED;
         default: return READ_FAILED;
     }
+}
+
+// Whether the element simply has no such thing. AppKit answers "failure" when an app's own
+// code returns nothing.
+static BOOL is_none(AXError e) {
+    return e == kAXErrorNoValue || e == kAXErrorAttributeUnsupported || e == kAXErrorFailure;
+}
+
+// When several attributes are read at once, an error stands in place of each missing one.
+static AXError error_in(id v) {
+    AXError e = kAXErrorSuccess;
+    if (CFGetTypeID((__bridge CFTypeRef)v) == AXValueGetTypeID()) AXValueGetValue((__bridge AXValueRef)v, kAXValueTypeAXError, &e);
+    return e;
 }
 
 static BOOL is_element(id v) { return v && CFGetTypeID((__bridge CFTypeRef)v) == AXUIElementGetTypeID(); }
@@ -86,16 +112,26 @@ static uint32_t put(id text, uint8_t *out, size_t cap, uint32_t from, size_t mos
     return from + (uint32_t)used;
 }
 
-static id copy(AXUIElementRef e, const char *name, AXError *error) {
+static id copy(AXUIElementRef e, NSString *name, AXError *error) {
     CFTypeRef v = NULL;
-    *error = AXUIElementCopyAttributeValue(e, (__bridge CFStringRef)@(name), &v);
+    *error = AXUIElementCopyAttributeValue(e, (__bridge CFStringRef)name, &v);
     return CFBridgingRelease(v);
 }
 
-static id get(uint32_t h, const char *name) {
+// Reads one attribute. Anything but READ_OK means there's no value.
+static int32_t get(uint32_t h, const char *name, id *value) {
     AXUIElementRef e = ready(h);
+    if (!e) return READ_LATE;
     AXError error;
-    return e ? copy(e, name, &error) : nil;
+    *value = copy(e, @(name), &error);
+    if (is_none(error) || (error == kAXErrorSuccess && !*value)) return READ_NOTHING;
+    return status(error);
+}
+
+// When the process began, in microseconds. 0 if there's no such process.
+static uint64_t started_at(pid_t pid, struct proc_bsdinfo *info) {
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, info, sizeof *info) != sizeof *info) return 0;
+    return info->pbi_start_tvsec * 1000000 + info->pbi_start_tvusec;
 }
 
 int32_t bd_trusted(void) { return AXIsProcessTrusted() ? 1 : 0; }
@@ -113,12 +149,12 @@ int32_t bd_front(void) {
 uint32_t bd_app(int32_t pid, uint64_t *started, uint8_t *name, size_t cap) {
     @autoreleasepool {
         struct proc_bsdinfo info;
-        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info) return 0;
+        *started = started_at(pid, &info);
+        if (!*started) return 0;
         // While other apps start and quit, macOS's list of apps can miss one that's running.
         // So the process decides whether there's an app, and the list only has the nicer name.
         NSString *title = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].localizedName;
         if (!title.length) title = @(info.pbi_name);
-        *started = info.pbi_start_tvsec * 1000000 + info.pbi_start_tvusec;
         if (!g_numbers) g_numbers = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
         g_elements = [NSMutableArray arrayWithObject:CFBridgingRelease(AXUIElementCreateApplication(pid))];
         return put(title.length ? title : @"Unnamed app", name, cap, 0, cap);
@@ -146,23 +182,46 @@ void bd_budget(double ms) {
         CFDictionaryRemoveAllValues(g_numbers);
         CFDictionarySetValue(g_numbers, (__bridge CFTypeRef)g_elements[0], 0);
         g_deadline = now_ms() + ms;
-        g_focused = get(0, "AXFocusedUIElement");
     }
 }
 
 int32_t bd_late(void) { return now_ms() >= g_deadline; }
 
-// Turns everything back off that bd_turn_on turned on.
-void bd_restore(void) {
-    @autoreleasepool {
-        os_unfair_lock_lock(&g_turning);
-        for (NSArray *t in g_turned_on) {
-            AXUIElementRef app = (__bridge AXUIElementRef)t[0];
-            AXUIElementSetMessagingTimeout(app, 0.5);
-            AXUIElementSetAttributeValue(app, (__bridge CFStringRef)t[1], kCFBooleanFalse);
+// Flips a switch in an app, and tells whether the app confirms it. Electron says that it
+// worked and still reads as off afterwards. Chrome says that it failed, and reads as on.
+static BOOL flip(id app, NSString *name, BOOL on) {
+    AXUIElementRef e = (__bridge AXUIElementRef)app;
+    AXUIElementSetMessagingTimeout(e, 0.5);
+    AXError error = AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, on ? kCFBooleanTrue : kCFBooleanFalse);
+    return error == kAXErrorSuccess || [copy(e, name, &error) isEqual:@(on)];
+}
+
+// Turns everything back off that we turned on. Writes the pids of the apps that don't
+// confirm it, at most `most`, and returns how many there are. Needs g_switching.
+static uint32_t turn_off(int32_t *unsure, size_t most) {
+    uint32_t n = 0;
+    for (Switch *s in g_switches) {
+        BOOL off = NO;
+        for (int tries = 0; tries < 3 && !off; tries++) {
+            if (tries) usleep(100000);
+            struct proc_bsdinfo info;
+            // An app that has quit since then has nothing left to turn off.
+            off = started_at(s->pid, &info) != s->started || flip(s->app, s->name, NO);
         }
-        [g_turned_on removeAllObjects];
-        os_unfair_lock_unlock(&g_turning);
+        if (off) continue;
+        if (n < most) unsure[n] = s->pid;
+        n++;
+    }
+    [g_switches removeAllObjects];
+    return n;
+}
+
+uint32_t bd_restore(int32_t *unsure, size_t most) {
+    @autoreleasepool {
+        os_unfair_lock_lock(&g_switching);
+        uint32_t n = turn_off(unsure, most);
+        os_unfair_lock_unlock(&g_switching);
+        return n;
     }
 }
 
@@ -172,7 +231,9 @@ static void restore_when_stopped(int stop) {
     dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)stop, 0,
         dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
     dispatch_source_set_event_handler(s, ^{
-        bd_restore();
+        // Never unlocked, so nothing gets turned on again before we're gone.
+        os_unfair_lock_lock(&g_switching);
+        if (turn_off(NULL, 0)) dprintf(STDERR_FILENO, "An app may still be in screen reader mode. Restarting it puts that right.\n");
         _exit(128 + stop);
     });
     dispatch_resume(s);
@@ -180,68 +241,95 @@ static void restore_when_stopped(int stop) {
     [g_stops addObject:s];
 }
 
+static double turn_on(NSString *name) {
+    for (Switch *s in g_switches) {
+        if ([s->app isEqual:g_elements[0]] && [s->name isEqual:name]) return now_ms() - s->when;
+    }
+    AXUIElementRef app = (__bridge AXUIElementRef)g_elements[0];
+    AXUIElementSetMessagingTimeout(app, 0.5);
+    AXError error;
+    id is_on = copy(app, name, &error);
+    if (is_none(error)) return -1;
+    // Someone else turned it on, so it isn't ours to turn off.
+    if ([is_on isEqual:@YES]) return INFINITY;
+    // Without knowing how it was, we couldn't put it back.
+    if (![is_on isEqual:@NO]) return -2;
+    Switch *s = [Switch new];
+    struct proc_bsdinfo info;
+    s->app = g_elements[0];
+    s->name = name;
+    s->when = now_ms();
+    AXUIElementGetPid(app, &s->pid);
+    s->started = started_at(s->pid, &info);
+    if (!s->started) return -2;
+    if (!g_switches) {
+        g_switches = [NSMutableArray array];
+        for (NSNumber *stop in @[@SIGHUP, @SIGINT, @SIGPIPE, @SIGTERM]) restore_when_stopped(stop.intValue);
+    }
+    // Noted first: even if the app doesn't confirm it, it may be on.
+    [g_switches addObject:s];
+    flip(s->app, name, YES);
+    return 0;
+}
+
 // Turns on something the app does only when asked, and returns how many milliseconds ago
-// that was. -1 if the app has no such thing.
+// that was. -1 if the app has no such thing, and -2 if it didn't answer.
 double bd_turn_on(const char *name) {
     @autoreleasepool {
-        AXUIElementRef app = ready(0);
-        if (!app) return -1;
-        for (NSArray *t in g_turned_on) {
-            if ([t[0] isEqual:g_elements[0]] && [t[1] isEqual:@(name)]) return now_ms() - [t[2] doubleValue];
-        }
-        AXError error;
-        // Someone else turned it on, so it isn't ours to turn off.
-        if ([copy(app, name, &error) isEqual:@YES]) return INFINITY;
-        if (!g_turned_on) {
-            g_turned_on = [NSMutableArray array];
-            restore_when_stopped(SIGHUP);
-            restore_when_stopped(SIGINT);
-            restore_when_stopped(SIGPIPE);
-            restore_when_stopped(SIGTERM);
-        }
-        os_unfair_lock_lock(&g_turning);
-        error = AXUIElementSetAttributeValue(app, (__bridge CFStringRef)@(name), kCFBooleanTrue);
-        // Chrome says this failed even when it worked, so only one answer means no.
-        BOOL known = error != kAXErrorAttributeUnsupported;
-        if (known) [g_turned_on addObject:@[g_elements[0], @(name), @(now_ms())]];
-        os_unfair_lock_unlock(&g_turning);
-        return known ? 0 : -1;
+        os_unfair_lock_lock(&g_switching);
+        double ago = turn_on(@(name));
+        os_unfair_lock_unlock(&g_switching);
+        return ago;
     }
 }
 
 // One element held in an attribute, such as an app's focused window.
-uint32_t bd_get(uint32_t h, const char *name) {
+int32_t bd_get(uint32_t h, const char *name, uint32_t *out) {
     @autoreleasepool {
-        id v = get(h, name);
-        return is_element(v) ? keep(v) : NONE;
+        id v;
+        int32_t code = get(h, name, &v);
+        if (code != READ_OK) return code;
+        if (!is_element(v)) return READ_NOTHING;
+        *out = keep(v);
+        return READ_OK;
     }
 }
 
 int32_t bd_number(uint32_t h, const char *name, double *out) {
     @autoreleasepool {
-        id v = get(h, name);
-        if (![v isKindOfClass:NSNumber.class]) return 0;
+        id v;
+        int32_t code = get(h, name, &v);
+        if (code != READ_OK) return code;
+        if (![v isKindOfClass:NSNumber.class]) return READ_NOTHING;
         *out = [v doubleValue];
-        return 1;
+        return READ_OK;
     }
 }
 
-// Whether an element lists an attribute as its own. Web pages also answer for ones they don't.
+// Whether an element lists an attribute as its own. Web pages also answer for ones they
+// don't. READ_NOTHING means it doesn't.
 int32_t bd_offers(uint32_t h, const char *name) {
     @autoreleasepool {
         AXUIElementRef e = ready(h);
+        if (!e) return READ_LATE;
         CFArrayRef names = NULL;
-        if (!e || AXUIElementCopyAttributeNames(e, &names) != kAXErrorSuccess) return 0;
-        return [(NSArray *)CFBridgingRelease(names) containsObject:@(name)];
+        AXError error = AXUIElementCopyAttributeNames(e, &names);
+        NSArray *all = CFBridgingRelease(names);
+        if (error != kAXErrorSuccess) return status(error);
+        return [all containsObject:@(name)] ? READ_OK : READ_NOTHING;
     }
 }
 
 // How many elements an attribute holds, without copying them.
-uint64_t bd_count(uint32_t h, const char *name) {
-    AXUIElementRef e = ready(h);
-    CFIndex n = 0;
-    if (!e || AXUIElementGetAttributeValueCount(e, (__bridge CFStringRef)@(name), &n) != kAXErrorSuccess) return 0;
-    return (uint64_t)n;
+int32_t bd_count(uint32_t h, const char *name, uint64_t *out) {
+    @autoreleasepool {
+        AXUIElementRef e = ready(h);
+        if (!e) return READ_LATE;
+        CFIndex n = 0;
+        AXError error = AXUIElementGetAttributeValueCount(e, (__bridge CFStringRef)@(name), &n);
+        *out = error == kAXErrorSuccess ? (uint64_t)n : 0;
+        return is_none(error) ? READ_OK : status(error);
+    }
 }
 
 // Writes the numbers of the elements that were found. Returns how many.
@@ -300,6 +388,12 @@ int32_t bd_read(uint32_t h, BDFacts *out, uint8_t *text, size_t cap) {
         NSArray *v = CFBridgingRelease(found);
         if (error != kAXErrorSuccess) return status(error);
         if (v.count != names.count || ![v[0] isKindOfClass:NSString.class]) return READ_FAILED;
+        // One part that didn't answer could be the name, or whether it's ticked. So then the
+        // element as a whole hasn't been read.
+        for (id part in v) {
+            error = error_in(part);
+            if (error != kAXErrorSuccess && !is_none(error)) return status(error);
+        }
 
         *out = (BDFacts){0};
         size_t most = cap / 6;
@@ -322,27 +416,33 @@ int32_t bd_read(uint32_t h, BDFacts *out, uint8_t *text, size_t cap) {
         if ([v[7] isEqual:@NO]) out->flags |= FLAG_DISABLED;
         if ([v[8] isEqual:@YES]) out->flags |= FLAG_SELECTED;
         if ([v[9] isEqual:@YES]) out->flags |= FLAG_OPEN;
-        // Table cells all claim AXFocused. What the app itself names is right.
-        if (g_focused && CFEqual(e, (__bridge CFTypeRef)g_focused)) out->flags |= FLAG_FOCUSED;
-        if ([v[10] isKindOfClass:NSNumber.class]) out->characters = (uint32_t)MIN([v[10] unsignedLongLongValue], UINT32_MAX);
+        if ([v[9] isEqual:@NO]) out->flags |= FLAG_CLOSED;
+        if ([v[10] isKindOfClass:NSNumber.class]) {
+            out->flags |= FLAG_LENGTH;
+            out->characters = (uint32_t)MIN([v[10] unsignedLongLongValue], UINT32_MAX);
+        }
         out->parent = number_of(v[11]);
         if ([v[12] isKindOfClass:NSNumber.class]) out->level = (uint32_t)MAX([v[12] intValue], 0);
         return READ_OK;
     }
 }
 
-// An element's value. `spoken` is where the value ends and macOS's spoken version of it
-// begins, and `end` is where that ends.
-int32_t bd_value(uint32_t h, double *number, uint8_t *text, size_t cap, uint32_t *spoken, uint32_t *end) {
+// An element's value, and whether it's text or a number. `spoken` is where the text ends and
+// macOS's spoken version of it begins, and `end` is where that ends.
+int32_t bd_value(uint32_t h, uint32_t *kind, double *number, uint8_t *text, size_t cap, uint32_t *spoken, uint32_t *end) {
     @autoreleasepool {
-        *spoken = *end = 0;
         AXUIElementRef e = ready(h);
-        if (!e) return VALUE_NONE;
+        if (!e) return READ_LATE;
         CFArrayRef found = NULL;
-        AXUIElementCopyMultipleAttributeValues(e, (__bridge CFArrayRef)@[@"AXValue", @"AXValueDescription"], 0, &found);
+        AXError error = AXUIElementCopyMultipleAttributeValues(e,
+            (__bridge CFArrayRef)@[@"AXValue", @"AXValueDescription"], 0, &found);
         NSArray *v = CFBridgingRelease(found);
-        if (v.count != 2) return VALUE_NONE;
+        if (error != kAXErrorSuccess) return status(error);
+        if (v.count != 2) return READ_FAILED;
         id value = v[0];
+        error = error_in(value);
+        // Having no value isn't the same as having an empty one.
+        if (error != kAXErrorSuccess) return is_none(error) ? READ_NOTHING : status(error);
         if ([value isKindOfClass:NSAttributedString.class]) value = [value string];
         if ([value isKindOfClass:NSDate.class]) {
             NSDateFormatter *local = [NSDateFormatter new];
@@ -351,40 +451,45 @@ int32_t bd_value(uint32_t h, double *number, uint8_t *text, size_t cap, uint32_t
             value = [local stringFromDate:value];
         }
         if ([value isKindOfClass:NSNumber.class]) {
+            *kind = VALUE_NUMBER;
             *number = [value doubleValue];
-            return VALUE_NUMBER;
+            return READ_OK;
         }
-        // Having no value isn't the same as having an empty one.
-        if (![value isKindOfClass:NSString.class]) return VALUE_NONE;
+        if (![value isKindOfClass:NSString.class]) return READ_NOTHING;
+        *kind = VALUE_TEXT;
         *spoken = put(value, text, cap, 0, cap / 2);
         *end = put(v[1], text, cap, *spoken, cap / 2);
-        return VALUE_TEXT;
+        return READ_OK;
     }
 }
 
 // Which characters of a text box are on screen.
 int32_t bd_visible(uint32_t h, uint64_t *from, uint64_t *count) {
     @autoreleasepool {
-        id v = get(h, "AXVisibleCharacterRange");
+        id v;
+        int32_t code = get(h, "AXVisibleCharacterRange", &v);
+        if (code != READ_OK) return code;
         CFRange range;
-        if (!v || CFGetTypeID((__bridge CFTypeRef)v) != AXValueGetTypeID()
+        if (CFGetTypeID((__bridge CFTypeRef)v) != AXValueGetTypeID()
             || !AXValueGetValue((__bridge AXValueRef)v, kAXValueTypeCFRange, &range)
-            || range.location < 0 || range.length < 0) return 0;
+            || range.location < 0 || range.length < 0) return READ_NOTHING;
         *from = (uint64_t)range.location;
         *count = (uint64_t)range.length;
-        return 1;
+        return READ_OK;
     }
 }
 
-// Part of a text box's text, without copying the rest. Returns its length.
-uint32_t bd_text(uint32_t h, uint64_t from, uint64_t count, uint8_t *text, size_t cap) {
+// Part of a text box's text, without copying the rest. `end` is how long it is.
+int32_t bd_text(uint32_t h, uint64_t from, uint64_t count, uint8_t *text, size_t cap, uint32_t *end) {
     @autoreleasepool {
         AXUIElementRef e = ready(h);
-        if (!e) return 0;
+        if (!e) return READ_LATE;
         CFRange range = CFRangeMake((CFIndex)from, (CFIndex)count);
         id wanted = CFBridgingRelease(AXValueCreate(kAXValueTypeCFRange, &range));
         CFTypeRef part = NULL;
-        AXUIElementCopyParameterizedAttributeValue(e, kAXStringForRangeParameterizedAttribute, (__bridge CFTypeRef)wanted, &part);
-        return put(CFBridgingRelease(part), text, cap, 0, cap);
+        AXError error = AXUIElementCopyParameterizedAttributeValue(e, kAXStringForRangeParameterizedAttribute,
+            (__bridge CFTypeRef)wanted, &part);
+        *end = put(CFBridgingRelease(part), text, cap, 0, cap);
+        return status(error);
     }
 }

@@ -17,17 +17,17 @@ priv extern service Shim {
     fn budget(ms: f64) = "bd_budget"
     fn late() -> i32 = "bd_late"
     fn turn_on(name: std.ffi.CStr) -> f64 = "bd_turn_on"
-    fn restore() = "bd_restore"
-    fn get(h: u32, name: std.ffi.CStr) -> u32 = "bd_get"
+    fn restore(mut unsure: [i32]) -> u32 = "bd_restore"
+    fn get(h: u32, name: std.ffi.CStr, mut out: u32) -> i32 = "bd_get"
     fn number(h: u32, name: std.ffi.CStr, mut out: f64) -> i32 = "bd_number"
     fn offers(h: u32, name: std.ffi.CStr) -> i32 = "bd_offers"
-    fn count(h: u32, name: std.ffi.CStr) -> u64 = "bd_count"
+    fn count(h: u32, name: std.ffi.CStr, mut out: u64) -> i32 = "bd_count"
     fn list(h: u32, name: std.ffi.CStr, from: u64, mut out: [u32], mut count: u32) -> i32 = "bd_list"
     fn search(h: u32, mut out: [u32], mut count: u32) -> i32 = "bd_search"
     fn read(h: u32, mut facts: Facts, mut text: [u8]) -> i32 = "bd_read"
-    fn value(h: u32, mut number: f64, mut text: [u8], mut spoken: u32, mut end: u32) -> i32 = "bd_value"
+    fn value(h: u32, mut kind: u32, mut number: f64, mut text: [u8], mut spoken: u32, mut end: u32) -> i32 = "bd_value"
     fn visible(h: u32, mut from: u64, mut count: u64) -> i32 = "bd_visible"
-    fn text(h: u32, from: u64, count: u64, mut text: [u8]) -> u32 = "bd_text"
+    fn text(h: u32, from: u64, count: u64, mut text: [u8], mut end: u32) -> i32 = "bd_text"
 }
 
 priv const NONE: u32 = 0xffff_ffff
@@ -35,8 +35,6 @@ priv const NONE: u32 = 0xffff_ffff
 /// characters in any language. So whatever doesn't fit gets cut where it's printed, with a
 /// "…", and never silently here.
 priv const ROOM: u64 = 16384
-
-priv fn known(h: u32) -> Option<u32> { if h == NONE { .None } else { .Some(h) } }
 
 priv fn text_at(buf: Vec<u8>, from: u32, to: u32) -> str {
     std.text.from_utf8_lossy(buf.view_of()[from.to_u64()..to.to_u64()])
@@ -51,6 +49,13 @@ priv fn check(code: i32) fails { AxError } {
         4 => fail .Unsupported
         _ => fail .Failed
     }
+}
+
+/// Whether there is an answer. 6 means that the element has no such thing.
+priv fn has_answer(code: i32) -> bool fails { AxError } {
+    if code == 6 { return false }
+    check(code)?
+    true
 }
 
 /// The real Mac, through `mac/ax.m`.
@@ -69,23 +74,36 @@ layer Ax.Mac: Ax needs { Shim } {
         .Some(App { pid, started, name: text_at(name, 0, n) })
     }
 
-    fn get(h: u32, name: std.ffi.CStr) -> Option<u32> { known(Shim.get(h, name)) }
-
-    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> {
-        let out: f64 = 0.0
-        if Shim.number(h, name, mut out) == 1 { .Some(out) } else { .None }
-    }
-
-    fn offers(h: u32, name: std.ffi.CStr) -> bool { Shim.offers(h, name) == 1 }
-
-    fn count(h: u32, name: std.ffi.CStr) -> u64 { Shim.count(h, name) }
-
-    fn turn_on(name: std.ffi.CStr) -> Option<u64> {
+    fn turn_on(name: std.ffi.CStr) -> Option<u64> fails { AxError } {
         let ago = Shim.turn_on(name)
+        if ago == -2.0 { fail .Busy }
         if ago < 0.0 { .None } else { .Some(std.num.min(ago, 1.0e9).to_u64()) }
     }
 
-    fn restore() { Shim.restore() }
+    fn restore() -> Vec<i32> {
+        let unsure = Vec.filled<i32>(16, 0)
+        let n = Shim.restore(mut unsure.items.slice_mut(0, 16))
+        unsure.truncate(std.num.min(n.to_u64(), 16))
+        unsure
+    }
+
+    fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        let out: u32 = 0
+        if has_answer(Shim.get(h, name, mut out))? { .Some(out) } else { .None }
+    }
+
+    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } {
+        let out: f64 = 0.0
+        if has_answer(Shim.number(h, name, mut out))? { .Some(out) } else { .None }
+    }
+
+    fn offers(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { has_answer(Shim.offers(h, name))? }
+
+    fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
+        let out: u64 = 0
+        check(Shim.count(h, name, mut out))?
+        out
+    }
 
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
         let out = Vec.filled<u32>(most, 0)
@@ -117,34 +135,33 @@ layer Ax.Mac: Ax needs { Shim } {
             frame: if f.flags & 1 != 0 { .Some(Rect { x: f.x, y: f.y, width: f.width, height: f.height }) } else { .None }
             disabled: f.flags & 2 != 0
             selected: f.flags & 4 != 0
-            open: f.flags & 8 != 0
-            focused: f.flags & 16 != 0
-            characters: f.characters
+            open: if f.flags & 8 != 0 { .Some(true) } else if f.flags & 16 != 0 { .Some(false) } else { .None }
+            characters: if f.flags & 32 != 0 { .Some(f.characters.to_u64()) } else { .None }
             level: f.level
-            parent: known(f.parent)
+            parent: if f.parent == NONE { .None } else { .Some(f.parent) }
         }
     }
 
-    fn value(h: u32) -> Value {
+    fn value(h: u32) -> Value fails { AxError } {
         let text = Vec.filled<u8>(ROOM, 0)
+        let kind: u32 = 0
         let number: f64 = 0.0
         let spoken: u32 = 0
         let end: u32 = 0
-        match Shim.value(h, mut number, mut text.items.slice_mut(0, ROOM), mut spoken, mut end) {
-            1 => Value.Text { text: text_at(text, 0, spoken), spoken: text_at(text, spoken, end) }
-            2 => Value.Number(number)
-            _ => Value.None
-        }
+        let code = Shim.value(h, mut kind, mut number, mut text.items.slice_mut(0, ROOM), mut spoken, mut end)
+        if !has_answer(code)? { return .None }
+        if kind == 1 { .Number(number) } else { .Text { text: text_at(text, 0, spoken), spoken: text_at(text, spoken, end) } }
     }
 
-    fn visible(h: u32) -> Option<Span> {
+    fn visible(h: u32) -> Option<Span> fails { AxError } {
         let s = Span { from: 0, count: 0 }
-        if Shim.visible(h, mut s.from, mut s.count) == 1 { .Some(s) } else { .None }
+        if has_answer(Shim.visible(h, mut s.from, mut s.count))? { .Some(s) } else { .None }
     }
 
-    fn text(h: u32, s: Span) -> str {
+    fn text(h: u32, s: Span) -> str fails { AxError } {
         let text = Vec.filled<u8>(ROOM, 0)
-        let n = Shim.text(h, s.from, s.count, mut text.items.slice_mut(0, ROOM))
-        text_at(text, 0, n)
+        let end: u32 = 0
+        check(Shim.text(h, s.from, s.count, mut text.items.slice_mut(0, ROOM), mut end))?
+        text_at(text, 0, end)
     }
 }

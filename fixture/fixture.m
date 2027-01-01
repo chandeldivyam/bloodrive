@@ -1,9 +1,12 @@
 // A small app for the live tests: native controls, a web page, or a frozen app.
 //
 //   fixture native | web PAGE | late PAGE | stall PAGE MS | frozen
+//   fixture tells PID
 //
 // "late" is a web page whose server takes its time to answer. "stall" freezes the page's
-// process for two seconds, that many milliseconds after it starts to load.
+// process for two seconds, that many milliseconds after it starts, and prints "stopped" and
+// "went on" when that has really happened. "tells" isn't a window: it prints whether an app
+// says which boxes are ticked. Chrome and Electron do that only for a screen reader.
 //
 // What should come out is in the .txt files next to this one.
 //
@@ -11,8 +14,14 @@
 // can't take the keyboard, so it's safe to run on a Mac someone is using.
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#include <libproc.h>
+#include <sys/proc.h>
 
 enum { ROWS = 3000 };
+
+static void after(int64_t ms, dispatch_block_t what) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), what);
+}
 
 @interface QuietWindow : NSWindow
 @end
@@ -135,7 +144,7 @@ static NSView *nativeContent(Rows *rows) {
 @implementation SlowServer
 - (void)webView:(WKWebView *)web startURLSchemeTask:(id<WKURLSchemeTask>)task {
     (void)web;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    after(1300, ^{
         NSURL *url = task.request.URL;
         NSData *page = [NSData dataWithContentsOfFile:url.path];
         [task didReceiveResponse:[[NSURLResponse alloc] initWithURL:url MIMEType:@"text/html"
@@ -151,12 +160,28 @@ static NSView *nativeContent(Rows *rows) {
 - (pid_t)_webProcessIdentifier;
 @end
 
+// Stops or continues a process, and says so once it's true.
+static void freeze(pid_t page, BOOL on) {
+    struct proc_bsdinfo info;
+    kill(page, on ? SIGSTOP : SIGCONT);
+    for (int i = 0; i < 100; i++) {
+        if (proc_pidinfo(page, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info) return;
+        if ((info.pbi_status == SSTOP) == on) {
+            puts(on ? "stopped" : "went on");
+            fflush(stdout);
+            return;
+        }
+        usleep(1000);
+    }
+}
+
 static void stall(WKWebView *web, int64_t ms) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    after(ms, ^{
         pid_t page = web._webProcessIdentifier;
-        if (page <= 1) return;
-        kill(page, SIGSTOP);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ kill(page, SIGCONT); });
+        // The page's process may not have started yet.
+        if (page <= 1) return stall(web, 5);
+        freeze(page, YES);
+        after(2000, ^{ freeze(page, NO); });
     });
 }
 
@@ -173,8 +198,32 @@ static WKWebView *webContent(NSString *path, NSRect frame, BOOL late) {
     return web;
 }
 
+static id attribute(id element, NSString *name) {
+    CFTypeRef v = NULL;
+    AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, (__bridge CFStringRef)name, &v);
+    return CFBridgingRelease(v);
+}
+
+static id firstCheckbox(id element, int depth) {
+    if ([attribute(element, @"AXRole") isEqual:@"AXCheckBox"]) return element;
+    if (depth == 0) return nil;
+    for (id child in attribute(element, @"AXChildren")) {
+        id found = firstCheckbox(child, depth - 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static int tells(pid_t pid) {
+    id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    id box = firstCheckbox([attribute(app, @"AXWindows") firstObject], 40);
+    puts(!box ? "no checkbox" : [attribute(box, @"AXValue") isKindOfClass:NSNumber.class] ? "yes" : "no");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc == 3 && strcmp(argv[1], "tells") == 0) return tells(atoi(argv[2]));
         NSString *mode = argc > 1 ? @(argv[1]) : @"native";
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
@@ -187,7 +236,6 @@ int main(int argc, char **argv) {
         if (argc > 2) {
             WKWebView *web = webContent(@(argv[2]), frame, [mode isEqual:@"late"]);
             main.contentView = web;
-            if (stalls) stall(web, argc > 3 ? atoi(argv[3]) : 0);
         } else {
             main.contentView = nativeContent(rows);
         }
@@ -195,14 +243,15 @@ int main(int argc, char **argv) {
         [main orderBack:nil];
         [other orderBack:nil];
         // A page that stalls has to be looked at while it's loading.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, stalls ? 0 : NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+        after(stalls ? 0 : 500, ^{
             // Stop rather than run while holding someone's keyboard.
             if (app.active || app.keyWindow) { fprintf(stderr, "the test window took the keyboard\n"); exit(1); }
             printf("%d\n", getpid());
             fflush(stdout);
             if ([mode isEqual:@"frozen"]) sleep(30);
+            if (stalls) stall((WKWebView *)main.contentView, argc > 3 ? atoi(argv[3]) : 0);
         });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ exit(0); });
+        after(120000, ^{ exit(0); });
         [app run];
     }
 }
