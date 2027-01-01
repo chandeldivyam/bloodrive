@@ -1,0 +1,33 @@
+heading "Order"
+text "Fill this in, and"
+link "read the help page"
+text "if you get stuck."
+field "Name" = "Ada"
+password field "Password" · filled in
+search field "Search orders" · empty
+field "Coupon code" · empty
+field "Email" = "ada@"
+text "Enter a full address"
+group "Shipping"
+  checkbox "Gift wrap" · on
+  checkbox "Insurance" · off
+  popup "Size" = "Medium"
+  radio button "Standard" · on
+  radio button "Express" · off
+slider "Level" = 3 · 0 to 10
+switch "Wi-Fi" · on
+list "Toppings"
+  option "Cheese" · selected
+  option "Olives"
+  option "Basil"
+text box "Notes" = "Dear Ada,\nthank you."
+text box "Reply" = "Hello there"
+disclosure triangle "More filters" · closed
+progress "Upload" = 30
+button "Submit order"
+button "Cancel order" · disabled
+button "Close panel"
+button "Refresh list"
+button "Custom button"
+text "Plain clickable text"
+more below

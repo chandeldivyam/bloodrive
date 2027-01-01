@@ -2,7 +2,7 @@
 
 A native Mac agent, written in [Blood](https://github.com/anomalyco/blood), that you talk to and that operates your Mac while you watch.
 
-**Early work.** Today it can read a window. It can't click, type or listen yet. The plan is in [the proposal](https://github.com/chandeldivyam/bloodrive/issues/1).
+**Early work.** Today it can read a window. It can't click, type or listen yet. The plan is in [the roadmap](https://github.com/chandeldivyam/bloodrive/issues/9).
 
 ## Try it
 
@@ -10,19 +10,30 @@ You need an Apple Silicon Mac with macOS 15 or later and the Xcode Command Line 
 
 ```sh
 ./scripts/test.sh                  # downloads the pinned Blood compiler, tests and builds
-.build/bloodrive observe           # switch to another app within 3 seconds
+.build/bloodrive see               # switch to another app within 3 seconds
 ```
 
-`observe` needs Accessibility access for the terminal you run it from: System Settings > Privacy & Security > Accessibility.
+`see` needs Accessibility access for the terminal you run it from: System Settings > Privacy & Security > Accessibility.
 
 ```
-Fixture
-#1 Window "Fixture"
-#2 Button "Save"
-#3 TextField "Name" = "Ada"
-1 hidden: secure or unreadable
+Mail · window "Inbox" · everything visible
+#1 search field "Search" · empty
+#2 outline "Mailboxes"
+  #3 row "Inbox · 12" · open · selected
+    #4 row "Receipts"
+#5 table "Messages" · rows 1–2 of 3,000
+  #6 row "Ada · Lunch on Friday?" · selected
+    #7 button "Delete"
+  #8 row "Grace · Report"
+    #9 button "Delete"
 ```
 
-It reads one window and sends nothing anywhere. It doesn't read password fields, and it refuses known terminals, known password managers and the app that launched it. It does print ordinary text from the window, so treat its output as private.
+This list is what a model will get to work with. It reads one window and sends nothing anywhere. It prints everything it can read, so treat its output as private. macOS never gives out what's in a password field, only that it's filled in.
 
-**Known gaps:** apps that don't expose their controls to macOS accessibility show few or no elements. Some Electron apps are like this. A terminal panel inside another app, such as a code editor, isn't recognized as a terminal.
+## Known gaps
+
+- Some apps describe little or nothing of their windows to macOS.
+- Chrome and Electron apps tell only a screen reader which boxes are ticked. When a window needs it, `see` asks them to treat it like one. That takes up to five seconds the first time, and it's put back at the end.
+- Chrome and Electron stop describing a page that's completely covered by another window. You'll see `page not ready`.
+- In Safari, a list that scrolls inside a page doesn't say that it goes on.
+- Firefox hasn't been tested.

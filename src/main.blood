@@ -3,19 +3,20 @@ namespace bloodrive
 priv const USAGE: str = """
 bloodrive: a native Mac agent (early work)
 
-  bloodrive observe [--delay SECONDS] [--pid PID]
+  bloodrive see [--delay SECONDS] [--pid PID] [--times N]
 
-Prints the focused window of the frontmost app as numbered elements. Reads only.
+Prints what's visible in the front window as a numbered list. It only reads.
   --delay   seconds to switch to the app you want to read (default 3, at most 60)
   --pid     read this app instead, without bringing it to the front
+  --times   look this many times, and report how long that took
 """
 
 @derive(Copy, Eq, Show)
-pub struct Options { delay: u64 = 3, pid: i32 = 0 }
+pub struct Options { delay: u64 = 3, pid: i32 = 0, times: u64 = 1 }
 
 /// Parses what follows the program name. `.None` means show the usage text.
 pub fn parse_args(args: [str]) -> Option<Options> {
-    if args.len() == 0 || args[0] != "observe" { return .None }
+    if args.len() == 0 || args[0] != "see" { return .None }
     let o = Options {}
     let delay_set = false
     let i: u64 = 1
@@ -25,6 +26,7 @@ pub fn parse_args(args: [str]) -> Option<Options> {
         match args[i] {
             "--delay" => { if n > 60 { return .None }; o.delay = n; delay_set = true }
             "--pid" => { if n == 0 || n > 0x7fff_ffff { return .None }; o.pid = n.to_i32() }
+            "--times" => { if n == 0 || n > 1000 { return .None }; o.times = n }
             _ => return .None
         }
         i += 2
@@ -35,10 +37,10 @@ pub fn parse_args(args: [str]) -> Option<Options> {
 
 priv fn explain(e: SeeError) -> str {
     match e {
-        .NotTrusted => "Accessibility access is off. Turn it on for the app you launched this from in\nSystem Settings > Privacy & Security > Accessibility, then run this again."
-        .NoApp => "No app to read."
-        .NoWindow => "That app has no focused window to read."
-        .Refused { app } => "${inert(app)} is not read: it is a terminal, a password manager or the app that launched this."
+        .NotAllowed => "Accessibility access is off. Turn it on for the app you started this from, in\nSystem Settings > Privacy & Security > Accessibility, then run this again."
+        .NoApp => "There's no app to read."
+        .NoWindow { app } => "${inert(app, 80)} has no window to read."
+        .NotResponding { app } => "${inert(app, 80)} is not responding."
     }
 }
 
@@ -49,17 +51,40 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
         return 2
     }
     if o.delay > 0 {
-        std.sys.Stdio.eprintln("Switch to the app to read. Reading in ${o.delay} s.")
+        std.sys.Stdio.eprintln("Switch to the window to read. Reading in ${o.delay} s.")
         std.time.sleep(std.time.seconds(o.delay.to_i64()))
     }
     provide { Shim, Ax.Mac } {
-        let timer = std.time.Timer.start()
-        let seen = see(o.pid, Limits {}) catch {
-            e => { std.sys.Stdio.eprintln(explain(e)); return 1 }
+        defer Ax.restore()
+        let took: Vec<f64> = []
+        let first = ""
+        let changed: u64 = 0
+        for i in 0..o.times {
+            let timer = std.time.Timer.start()
+            let look = see(o.pid, Limits {}) catch {
+                e => { std.sys.Stdio.eprintln(explain(e)); return 1 }
+            }
+            let list = render(look, describe(look))
+            took.push(timer.elapsed_ns().to_f64() / 1.0e6)
+            if i == 0 { std.sys.Stdio.write_out(list)?; first = list } else if list != first { changed += 1 }
         }
-        let ms = timer.elapsed_ms()
-        std.sys.Stdio.write_out(render(seen))?
-        std.sys.Stdio.eprintln("${seen.elements.len()} elements in $ms ms")
+        std.sys.Stdio.eprintln(report(took, changed))
     }
     0
+}
+
+/// The first look is slower: the app and macOS are still warming up. So it's kept apart.
+/// Times say little if the window changed in between, so `changed` looks are mentioned.
+priv fn report(took: Vec<f64>, changed: u64) -> str {
+    let first = "first look ${plain(took[0])} ms"
+    if took.len() == 1 { return first }
+    let rest = took[1..].to_vec()
+    rest.sort()
+    let note = if changed > 0 { " ($changed unlike the first)" } else { "" }
+    "$first, then ${rest.len()} more$note: median ${plain(at(rest, 0.5))}, p95 ${plain(at(rest, 0.95))}, slowest ${plain(at(rest, 1.0))} ms"
+}
+
+/// The value that `share` of a sorted list doesn't exceed.
+priv fn at(sorted: Vec<f64>, share: f64) -> f64 {
+    sorted[(share * (sorted.len() - 1).to_f64()).ceil().to_u64()]
 }

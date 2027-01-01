@@ -1,28 +1,141 @@
 #!/usr/bin/env bash
-# Reads the fixture app through the real accessibility API. Needs Accessibility access
-# for the app you run this from, so it runs on a Mac with a desktop session, not in CI.
-set -euo pipefail
+# Reads real windows and compares the result, line by line, with the .txt files in fixture/.
+#
+#   live-test.sh         our own test windows. They can't take the keyboard, so this is
+#                        safe on a Mac someone is using.
+#   live-test.sh apps    also Safari, Chrome, Electron and some of Apple's apps. Those open
+#                        in front of everything, so this only runs on a virtual Mac.
+#
+# Needs a desktop session, and Accessibility access for the app you run it from. The
+# lists and the times end up in .build/live/.
+set -uo pipefail
 cd "$(dirname "$0")/.."
-app=.build/Fixture.app/Contents
-mkdir -p "$app/MacOS"
-cp fixture/Info.plist "$app/Info.plist"
-xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Cocoa fixture/fixture.m -o "$app/MacOS/fixture"
-BLOOD_TOOLCHAIN=local "$(./scripts/bootstrap.sh)" build bloodrive.main -o .build/bloodrive
-rm -f .build/fixture.pid
-"$app/MacOS/fixture" > .build/fixture.pid & fixture=$!
-trap 'kill "$fixture" 2>/dev/null || true' EXIT
-for _ in $(seq 50); do [ -s .build/fixture.pid ] && break; sleep 0.1; done
-[ -s .build/fixture.pid ] || { echo "fixture did not start" >&2; exit 1; }
+if [ "${1:-}" = apps ] && [ "$(sysctl -n kern.hv_vmm_present)" != 1 ]; then
+    echo "This would open apps in front of your work, so it only runs on a virtual Mac." >&2
+    exit 1
+fi
+out=.build/live
+rm -rf "$out" && mkdir -p "$out"
+trap 'kill $(jobs -p) 2>/dev/null' EXIT
+xcrun clang -fobjc-arc -O1 -Wall -Wextra -Werror -framework Cocoa -framework WebKit \
+    fixture/fixture.m -o .build/fixture || exit 1
+BLOOD_TOOLCHAIN=local "$(./scripts/bootstrap.sh)" build bloodrive.main -o .build/bloodrive || exit 1
 
-.build/bloodrive observe --pid "$fixture" > .build/out.txt 2> .build/err.txt || { cat .build/err.txt >&2; exit 1; }
-cat .build/out.txt .build/err.txt
-fail() { echo "FAIL: $1" >&2; exit 1; }
-grep -q 'Button "Save"' .build/out.txt || fail "the Save button is missing"
-grep -q '"Name" = "Ada"' .build/out.txt || fail "the name field is missing"
-grep -q 'hunter2' .build/out.txt .build/err.txt && fail "the secret leaked"
-grep -q 'other-window-text' .build/out.txt && fail "text from another window leaked"
-grep -q 'Evil.u{a}#99' .build/out.txt || fail "the hostile label is missing"
-grep -q '^#99' .build/out.txt && fail "a label forged an element"
-LC_ALL=C grep -q $'[\x01-\x09\x0b-\x1f\x7f]' .build/out.txt && fail "a control character reached the output"
-grep -q '^1 hidden' .build/out.txt || fail "the secure field was not reported as hidden"
-echo "live test passed"
+failed=0
+fail() { echo "FAILED  $1: $2"; failed=1; }
+
+# pid_in FILE: waits for an app to write its pid.
+pid_in() {
+    for _ in $(seq 200); do [ -s "$1" ] && { cat "$1"; return; }; sleep 0.05; done
+    echo "$1 never got a pid" >&2
+    echo 1
+}
+
+# look NAME PID TIMES: reads the app's window, and says how long that took.
+look() {
+    local ok=1
+    for _ in $(seq 20); do
+        .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time" && { ok=0; break; }
+        # An app that's still starting has no window yet.
+        grep -q 'no window' "$out/$1.time" || break
+        sleep 0.5
+    done
+    [ "$ok" = 0 ] || fail "$1" "$(cat "$out/$1.time")"
+    printf '%-16s %s\n' "$1" "$(cat "$out/$1.time")" | tee -a "$out/times.txt"
+    grep -q 'unlike the first' "$out/$1.time" && fail "$1" "the window didn't change, and the list did"
+}
+
+same() { diff -u "$2" "$3" || fail "$1" "the list isn't what it should be"; }
+
+# same_page NAME EXPECTED: compares only the page, and without the numbers, because every
+# browser has its own buttons around it.
+same_page() {
+    local at
+    sed -E 's/^( *)#[0-9]+ /\1/' "$out/$1.txt" > "$out/$1.page"
+    at=$(grep -nxF -m1 -- "$(head -1 "$2")" "$out/$1.page" | cut -d: -f1)
+    tail -n "+${at:-1}" "$out/$1.page" | head -n "$(wc -l < "$2")" | diff -u "$2" - || fail "$1" "the page isn't what it should be"
+}
+
+.build/fixture native > "$out/native.pid" &
+.build/fixture web fixture/form.html > "$out/form.pid" &
+.build/fixture web fixture/mail.html > "$out/mail.pid" &
+.build/fixture frozen > "$out/frozen.pid" &
+native=$(pid_in "$out/native.pid") form=$(pid_in "$out/form.pid") mail=$(pid_in "$out/mail.pid") frozen=$(pid_in "$out/frozen.pid")
+
+look native "$native" 100
+same native fixture/native.txt "$out/native.txt"
+look form "$form" 30
+same_page form fixture/form.safari.txt
+look mail "$mail" 30
+same_page mail fixture/mail.safari.txt
+
+# A frozen app has to give up in time, and say why.
+start=$(date +%s)
+.build/bloodrive see --pid "$frozen" > "$out/frozen.txt" 2> "$out/frozen.time"
+[ "$(cat "$out/frozen.time")" = "fixture is not responding." ] || fail frozen "$(cat "$out/frozen.time")"
+[ $(($(date +%s) - start)) -le 3 ] || fail frozen "took more than three seconds"
+
+# has NAME TEXT...: each text has to be a whole line of the list, apart from its number.
+has() {
+    local name=$1 text
+    shift
+    sed -E 's/^ *(#[0-9]+ )?//' "$out/$name.txt" > "$out/$name.plain"
+    for text in "$@"; do grep -qxF -- "$text" "$out/$name.plain" || fail "$name" "missing: $text"; done
+}
+
+# pid_of PROGRAM: waits for an app to start.
+pid_of() {
+    for _ in $(seq 60); do pgrep -x "$1" | head -1 | grep . && return; sleep 0.25; done
+    echo 1
+}
+
+if [ "${1:-}" = apps ]; then
+    chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    electron=$(./scripts/electron.sh) || exit 1
+    # One at a time. Chromium stops describing a page that's completely covered.
+    for page in form mail; do
+        "$chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic \
+            --user-data-dir="$PWD/$out/chrome-$page" "file://$PWD/fixture/$page.html" > /dev/null 2>&1 &
+        pid=$!
+        sleep 4
+        look "chrome-$page" "$pid" 30
+        same_page "chrome-$page" "fixture/$page.chrome.txt"
+        kill "$pid"
+
+        "$electron" fixture/electron.js "$PWD/fixture/$page.html" > "$out/electron-$page.pid" 2> /dev/null &
+        look "electron-$page" "$(pid_in "$out/electron-$page.pid")" 30
+        same_page "electron-$page" "fixture/$page.chrome.txt"
+        kill %%
+
+        open -a Safari "fixture/$page.html"
+        sleep 4
+        look "safari-$page" "$(pid_of Safari)" 30
+        same_page "safari-$page" "fixture/$page.safari.txt"
+        pkill -x Safari
+        sleep 1
+    done
+
+    printf 'Dear Ada,\nthank you.\n' > "$out/letter.txt"
+    open -a TextEdit "$out/letter.txt"
+    look textedit "$(pid_of TextEdit)" 30
+    open fixture
+    sleep 2
+    look finder "$(pid_of Finder)" 30
+    open -b com.apple.calculator
+    look calculator "$(pid_of Calculator)" 30
+    open -b com.apple.Notes
+    sleep 3
+    look notes "$(pid_of Notes)" 30
+    open -b com.apple.systempreferences
+    sleep 3
+    look settings "$(pid_of "System Settings")" 30
+    screencapture -x "$out/screen.png"
+    for app in textedit finder calculator notes settings; do echo "=== $app"; cat "$out/$app.txt"; done
+fi
+
+# On GitHub, show the times on the run's page.
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    { echo '```'; cat "$out/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+fi
+[ "$failed" = 0 ] && echo "live test passed"
+exit "$failed"

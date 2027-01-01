@@ -1,0 +1,347 @@
+namespace bloodrive
+
+/// One line of the list. Lines about the list itself, such as "more below", stand for no
+/// element and get no number.
+pub struct Line {
+    handle: Option<u32> = .None, depth: u64, kind: str, name: str = ""
+    value: Option<str> = .None
+    states: Vec<str> = []
+}
+
+/// Longest name and longest value shown, in characters.
+priv const MOST_NAME: u64 = 120
+priv const MOST_TEXT: u64 = 500
+
+priv enum Role {
+    /// Something a person uses. The text inside it is its name.
+    Control(str)
+    /// A row takes in the text of its cells. Its buttons go below it.
+    Row
+    Text
+    /// Something worth mentioning if it has a name. What's inside goes below it.
+    Holder(str)
+    Image
+    /// Only there for layout.
+    Plain
+}
+
+/// The word a person would use for what macOS calls `AXPopUpButton`.
+priv fn role_of(n: Node, parent: Node) -> Role {
+    match n.subrole {
+        "AXSecureTextField" => return .Control("password field")
+        "AXSearchField" => return .Control("search field")
+        "AXSwitch" => return .Control("switch")
+        "AXToggle" | "AXToggleButton" => return .Control("toggle")
+        "AXTabButton" => return .Control("tab")
+        "AXSortButton" => return .Control("column")
+        "AXApplicationDialog" | "AXApplicationAlertDialog" => return .Holder("dialog")
+        _ => {}
+    }
+    match n.role {
+        "AXButton" => .Control("button")
+        "AXLink" => .Control("link")
+        "AXCheckBox" => .Control("checkbox")
+        "AXRadioButton" => .Control(if parent.role == "AXTabGroup" { "tab" } else { "radio button" })
+        "AXPopUpButton" => .Control("popup")
+        "AXMenuButton" => .Control("menu button")
+        "AXMenuItem" => .Control("menu item")
+        "AXTextField" => .Control("field")
+        "AXTextArea" => .Control("text box")
+        "AXComboBox" => .Control("combo box")
+        "AXSlider" => .Control("slider")
+        "AXIncrementor" => .Control("stepper")
+        "AXColorWell" => .Control("color")
+        "AXDateTimeArea" => .Control("date")
+        "AXDisclosureTriangle" => .Control("disclosure triangle")
+        "AXProgressIndicator" | "AXBusyIndicator" => .Control("progress")
+        "AXLevelIndicator" => .Control("level")
+        "AXImage" => .Image
+        "AXHeading" => .Control("heading")
+        "AXRow" => .Row
+        // In a list to choose from, each choice is a text. A list that's only there to be
+        // read has a subrole.
+        "AXStaticText" => if parent.role == "AXList" && parent.subrole.is_empty() { .Control("option") } else { .Text }
+        "AXListMarker" => .Text
+        "AXTable" => .Holder("table")
+        "AXOutline" => .Holder("outline")
+        "AXBrowser" => .Holder("columns")
+        "AXList" => .Holder("list")
+        "AXSheet" => .Holder("sheet")
+        "AXPopover" => .Holder("popover")
+        "AXMenu" => .Holder("menu")
+        "AXGroup" | "AXRadioGroup" | "AXTabGroup" | "AXToolbar" => .Holder("group")
+        _ => .Plain
+    }
+}
+
+/// What something is called. macOS leaves window buttons and some icons without a name.
+priv fn name_of(s: Seen) -> str {
+    let n = s.node
+    match n.subrole {
+        "AXCloseButton" => return "close window"
+        "AXMinimizeButton" => return "minimize window"
+        "AXZoomButton" | "AXFullScreenButton" => return "zoom window"
+        _ => {}
+    }
+    if n.role == "AXStaticText" { tidy(text_of(s)) } else { tidy(label(n)) }
+}
+
+priv fn label(n: Node) -> view str {
+    if says_something(n.title) { return n.title }
+    if says_something(n.description) { return n.description }
+    if says_something(n.placeholder) { return n.placeholder }
+    n.help
+}
+
+priv fn says_something(s: str) -> bool { !std.text.trim_view(s).is_empty() }
+
+priv fn text_of(s: Seen) -> str {
+    let out = match s.value {
+        .Text { text, .. } => text.clone()
+        .Number(n) => plain(n)
+        .None => ""
+    }
+    // Safari keeps the text of a choice in its title.
+    if out.is_empty() && s.node.role == "AXStaticText" { out.push(label(s.node)) }
+    out
+}
+
+/// A date without its time if that's midnight, and a time without its date if there's none.
+priv fn date_of(text: str) -> str {
+    if text.starts_with("1970-01-01 ") { return text["1970-01-01 ".len()..].clone() }
+    if text.ends_with(" 00:00") { text[0..text.len() - " 00:00".len()].clone() } else { text.clone() }
+}
+
+priv fn quoted(s: str, most: u64) -> str { "\"${inert(s, most)}\"" }
+
+/// The value of a control, ready to print.
+priv fn value_of_control(s: Seen, kind: str) -> Option<str> {
+    match kind {
+        "date" => .Some(quoted(date_of(text_of(s)), MOST_TEXT))
+        "field" | "search field" | "text box" | "combo box" | "popup" => {
+            let text = text_of(s)
+            if text.is_empty() { .None } else { .Some(quoted(text, if kind == "text box" { LONG } else { MOST_TEXT })) }
+        }
+        "slider" | "stepper" | "progress" | "level" => {
+            if s.value is .Number(n) { .Some(plain(n)) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// How a control is, in words.
+priv fn states_of(s: Seen, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = s.node
+    match kind {
+        "checkbox" | "switch" | "toggle" | "radio button" => {
+            out.push(if s.value is .Number(v) { if v == 0.0 { "off" } else if v == 1.0 { "on" } else { "mixed" } } else { "state unknown" })
+        }
+        "menu item" => if s.value is .Number(v) { out.push(if v == 0.0 { "off" } else { "on" }) }
+        "tab" => if s.value is .Number(v) { if v == 1.0 { out.push("selected") } }
+        "disclosure triangle" => if s.value is .Number(v) { out.push(if v == 0.0 { "closed" } else { "open" }) }
+        "password field" => if s.value is .Text { text, spoken } {
+            out.push(if text.is_empty() && spoken.is_empty() { "empty" } else { "filled in" })
+        }
+        "field" | "search field" | "text box" => {
+            if n.characters.to_u64() > LONG { out.push("${grouped(n.characters.to_u64())} characters") }
+            else if s.value is .Text { text, .. } { if text.is_empty() { out.push("empty") } }
+        }
+        "slider" => {
+            if !(s.value is .Number(_)) { out.push("value unknown") }
+            else if s.range is .Some(r) { if r.low < r.high { out.push("${plain(r.low)} to ${plain(r.high)}") } }
+        }
+        _ => {}
+    }
+    if n.open && kind != "disclosure triangle" { out.push("open") }
+    if s.closed { out.push("closed") }
+    if n.selected && kind != "tab" { out.push("selected") }
+    if n.disabled { out.push("disabled") }
+    if n.focused { out.push("focused") }
+    out
+}
+
+/// Where the text found inside an element goes.
+@derive(Copy, Eq)
+priv enum Loose {
+    /// On a line of its own.
+    Line
+    /// Into the name of line `i`.
+    Join(u64)
+    /// Nowhere. Something around it already says it.
+    Drop
+}
+
+/// What's around an element: how deep it is in the list, the line of the group it's in, and
+/// how many rows it's inside of.
+@derive(Copy)
+priv struct Around { depth: u64 = 0, loose: Loose = .Line, holder: Option<u64> = .None, rows: u64 = 0 }
+
+/// The list while it's being written. `run` is the text that the last line ends with, as
+/// long as the sentence can go on.
+priv struct Draft { lines: Vec<Line> = [], run: Option<Run> = .None }
+
+priv struct Run { text: str, parent: u64 }
+
+/// Turns what was found into lines: gives things names, leaves out what's said twice, and
+/// puts a row's buttons below the row.
+pub fn describe(look: Look) -> Vec<Line> {
+    let d = Draft {}
+    let i: u64 = 1
+    while i < look.seen.len() { i = tell(mut d, look, i, Around {}) }
+    without_repeats(d.lines)
+}
+
+priv fn add(mut d: Draft, move line: Line) -> u64 {
+    d.run = .None
+    d.lines.push(line)
+    d.lines.len() - 1
+}
+
+/// Describes element `i` and everything inside it. Returns the place of what comes next.
+priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
+    let s = look.seen[i]
+    let inner = around
+    match role_of(s.node, look.seen[s.parent].node) {
+        .Plain => {}
+        .Text => say(mut d, look, s, text_of(s), around)
+        .Image => say(mut d, look, s, name_of(s), around)
+        .Control(kind) => {
+            let name = name_of(s)
+            let titles_group = if around.holder is .Some(h) { kind == "heading" && d.lines[h].name == name } else { false }
+            if titles_group { inner.loose = .Drop }
+            else if kind != "column" || !name.is_empty() {
+                let states = states_of(s, kind)
+                let value = value_of_control(s, kind)
+                let named = !name.is_empty()
+                let l = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name, value, states })
+                inner = Around { depth: around.depth + 1, loose: if named { .Drop } else { .Join(l) }, rows: around.rows }
+            }
+        }
+        .Row => {
+            let states = states_of(s, "row")
+            // Most outlines give all their rows at once, each with its level. Chromium puts
+            // rows inside rows as well, so those are this deep already.
+            let level = s.node.level.to_u64()
+            let depth = around.depth + level - std.num.min(level, around.rows)
+            let l = add(mut d, Line { handle: .Some(s.handle), depth, kind: "row", states })
+            inner = Around { depth: depth + 1, loose: .Join(l), rows: around.rows + 1 }
+        }
+        .Holder(kind) => {
+            let name = name_of(s)
+            // Electron puts everything in a group named after the window.
+            if s.rows.is_some() || (!name.is_empty() && name != tidy(look.window)) {
+                let states: Vec<str> = []
+                if s.rows is .Some(r) {
+                    if r.shown < r.total { states.push("rows ${grouped(r.first)}–${grouped(r.first + r.shown - 1)} of ${grouped(r.total)}") }
+                }
+                let l = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name, states })
+                inner = Around { depth: around.depth + 1, holder: .Some(l), rows: around.rows }
+            }
+        }
+    }
+    let next = i + 1
+    // A table says which rows it shows, and a text box how long its text is.
+    let more = if next < look.seen.len() && look.seen[next].node.role is "AXTable" | "AXOutline" | "AXTextArea" { More {} } else { s.more }
+    if more.above { let _ = add(mut d, Line { depth: inner.depth, kind: "more above" }) }
+    while next < look.seen.len() && look.seen[next].parent == i { next = tell(mut d, look, next, inner) }
+    if more.below { let _ = add(mut d, Line { depth: inner.depth, kind: "more below" }) }
+    next
+}
+
+/// Puts text where it belongs.
+priv fn say(mut d: Draft, look: Look, s: Seen, text: str, around: Around) {
+    let said = tidy(text)
+    // The title bar repeats the window's title.
+    if text.is_empty() || (s.parent == 0 && said == tidy(look.window)) { return }
+    let image = s.node.role == "AXImage"
+    if around.loose == .Line && !image {
+        if d.run is .Some(run) {
+            if flows(run.text, text, run.parent == s.parent) {
+                let all = "${run.text}$text"
+                let last = d.lines.len() - 1
+                d.lines[last].name = tidy(all)
+                d.run = .Some(Run { text: all, parent: s.parent })
+                return
+            }
+        }
+    }
+    // A bullet on its own isn't worth a line.
+    if !has_words(said) { return }
+    match around.loose {
+        .Drop => {}
+        .Join(l) => {
+            if !d.lines[l].name.is_empty() { d.lines[l].name.push(" · ") }
+            d.lines[l].name.push(said)
+        }
+        .Line => {
+            if around.holder is .Some(h) { if d.lines[h].name == said { return } }
+            let kind = if image { "image" } else { "text" }
+            let _ = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name: said })
+            if !image { d.run = .Some(Run { text: text.clone(), parent: s.parent }) }
+        }
+    }
+}
+
+/// Whether `b` continues the sentence in `a`. Web pages split text wherever its style
+/// changes, and leave the space in between. Separate labels have none.
+priv fn flows(a: str, b: str, same_parent: bool) -> bool {
+    let next = b.byte(0)
+    is_space(a.byte(a.len() - 1)) || is_space(next) || (same_parent && std.bytes.of_str(".,;:!?)").contains(next))
+}
+
+priv fn is_space(b: u8) -> bool { b == 0x20 || (b >= 0x09 && b <= 0x0d) }
+
+priv fn has_words(s: str) -> bool {
+    for c in s.chars() { if std.text.is_alphanumeric(c) { return true } }
+    false
+}
+
+/// Leaves out a text that is the name of the control next to it, a heading that's only a
+/// link, and a second "more below".
+priv fn without_repeats(lines: Vec<Line>) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.kind == "text" && ((i > 0 && labels(l, lines[i - 1])) || (i + 1 < lines.len() && labels(l, lines[i + 1]))) { continue }
+        if l.kind == "heading" && i + 1 < lines.len() && lines[i + 1].depth > l.depth && lines[i + 1].name == l.name { continue }
+        if l.handle.is_none() && i > 0 && lines[i - 1].kind == l.kind { continue }
+        let line = l.clone()
+        if i > 0 && lines[i - 1].kind == "heading" && l.depth > lines[i - 1].depth && lines[i - 1].name == l.name { line.depth -= 1 }
+        out.push(line)
+    }
+    out
+}
+
+priv fn labels(text: Line, control: Line) -> bool {
+    control.kind != "text" && control.handle.is_some() && control.depth == text.depth
+        && (text.name == control.name || text.name == "${control.name}:")
+}
+
+/// The list as it's printed and as a model gets it.
+pub fn render(look: Look, lines: Vec<Line>) -> str {
+    let out = "${inert(look.app.name, MOST_NAME)} · window ${quoted(look.window, MOST_NAME)} · ${said(look.extent)}"
+    if look.unreadable > 0 { out.push(" · ${look.unreadable} unreadable") }
+    out.push("\n")
+    let number: u64 = 0
+    for l in lines {
+        for _ in 0..l.depth { out.push("  ") }
+        if l.handle.is_some() { number += 1; out.push("#$number ") }
+        out.push(l.kind)
+        if !l.name.is_empty() { out.push(" ${quoted(l.name, if l.kind == "text" || l.kind == "row" { MOST_TEXT } else { MOST_NAME })}") }
+        else if l.handle.is_some() && l.kind != "row" && l.kind != "table" && l.kind != "outline" { out.push(" with no name") }
+        if l.value is .Some(v) { out.push(" = $v") }
+        for s in l.states { out.push(" · $s") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn said(e: Extent) -> str {
+    match e {
+        .Everything => "everything visible"
+        .CutShort => "cut short"
+        .Loading => "still loading"
+        .NotYet => "page not ready"
+    }
+}
