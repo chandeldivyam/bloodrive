@@ -9,6 +9,7 @@
 #include <mach/mach_time.h>
 #include <os/lock.h>
 #include <pthread.h>
+#include <termios.h>
 
 // Why a call can't go out. Matches `Stop` in src/mac.blood.
 enum { OPEN = 0, STOP_KEY = 1, STOP_CLICK = 2, STOP_SCROLL = 3, STOP_MOVE = 4, STOP_SILENCE = 5, STOP_ENDED = 6 };
@@ -347,3 +348,6 @@ void bd_call(uint32_t number, BDCall *out) {
     if (out->state == CALL_RETURNED) out->returned_ago = (double)(now_ns() - c->returned) / 1e6;
     os_unfair_lock_unlock(&g_calls_lock);
 }
+
+// Throws away what has been typed into our own terminal and not been read yet.
+void bd_forget_typed(void) { tcflush(0, TCIFLUSH); }

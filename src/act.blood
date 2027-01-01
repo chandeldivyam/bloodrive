@@ -81,6 +81,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let h = l.handle ?? 0
     let target = look.seen.find_index({ s => s.handle == h }) ?? fail Refused { why: "There's no $label in the list." }
     let s = look.seen[target]
+    if s.node.disabled { fail Refused { why: "$label is disabled." } }
     let in_page = page_around(look, target).is_some()
     let state = state_of(s, l.kind)
     let way: Way = .Press
@@ -229,14 +230,14 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec
     let changed: Option<u64> = .None
     loop {
         Ax.budget(Limits {}.ms)
-        let reached = is_reached(p, shown.seen[p.target].handle)
+        let state = reached(p, shown.seen[p.target].handle)
         let seen: Option<str> = .None
-        if reached && c.expect.is_none() { seen = .Some("${p.told()}.") }
+        if c.expect.is_none() { if state is .Some(s) { seen = .Some("$s.") } }
         if !before.is_empty() {
             if look_once(shown, .None) is .Some(l) {
                 if c.expect is .Some(e) {
                     seen = proven(before, l, e)
-                    if seen.is_none() { seen = seen_with(p, reached, l, e) }
+                    if seen.is_none() { seen = seen_with(state, l, e) }
                 }
                 let now = phrases(l)
                 if now != list { list = now; changed = .Some(timer.elapsed_ms()) }
@@ -260,30 +261,30 @@ priv fn since(call: u32) -> str needs { Hands } {
     match Hands.call(call) { .Sent { ago } | .Returned { ago } => "${ago.round().to_i64()}", _ => "0" }
 }
 
-/// Whether the target says that it worked.
-priv fn is_reached(p: Plan, h: u32) -> bool needs { Ax } {
-    if p.goal is .Nothing { return false }
-    let now = ask_again(h) catch { _ => return false }
-    match p.goal {
+/// What the target says once it says that it worked.
+priv fn reached(p: Plan, h: u32) -> Option<str> needs { Ax } {
+    if p.goal is .Nothing { return .None }
+    let now = ask_again(h) ?? return .None
+    let there = match p.goal {
         .Nothing => false
         .State(wanted) => state_of(now, p.kind) == .Some(wanted.clone())
         .NotState(old) => if state_of(now, p.kind) is .Some(s) { s != old } else { false }
         .Text(text) => {
-            if text.len() <= LONG { return text_of(now) == text }
+            if text.len() <= LONG { text_of(now) == text }
             // Of a long text, we otherwise only take the part that's in sight.
-            if (try Ax.value(h)) is .Ok(.Text { text: all, .. }) { all == text } else { false }
+            else if (try Ax.value(h)) is .Ok(.Text { text: all, .. }) { all == text } else { false }
         }
     }
+    if there { .Some(p.says(now)) } else { .None }
 }
 
-/// What the target says now that it has worked, as in "#3 is on".
-priv fn Plan.told(p: Plan) -> str {
-    match p.goal {
-        .Nothing => p.label.clone()
-        .State(s) => "${p.label} is $s"
-        .NotState(old) => "${p.label} is ${match old { "on" => "off", "off" | "mixed" => "on", "open" => "closed", "closed" => "open", "selected" => "not selected", _ => "selected" }}"
-        .Text(text) => "${p.label} says ${quoted(text, MOST_NAME)}"
+/// What the target says about itself, as in "#3 is on".
+priv fn Plan.says(p: Plan, now: Seen) -> str {
+    if p.goal is .Text(_) {
+        let text = text_of(now)
+        return if text.is_empty() { "${p.label} is empty" } else { "${p.label} says ${quoted(text, MOST_NAME)}" }
     }
+    "${p.label} ${if state_of(now, p.kind) is .Some(state) { "is $state" } else { "doesn't say how it is" }}"
 }
 
 /// How we know that what was expected has happened. `before` is what was in front and the
@@ -310,9 +311,10 @@ priv fn told(x: Proof, text: str, gone: bool) -> str {
 }
 
 /// If the target says that it worked, the text only has to be there, or be gone.
-priv fn seen_with(p: Plan, reached: bool, after: Look, e: Expect) -> Option<str> {
-    if !reached || mentions(after, e.text) == e.gone { return .None }
-    .Some("${p.told()}, and ${quoted(e.text, MOST_NAME)} ${if e.gone { "isn't there" } else { "is there" }}.")
+priv fn seen_with(state: Option<str>, after: Look, e: Expect) -> Option<str> {
+    let says = state ?? return .None
+    if mentions(after, e.text) == e.gone { return .None }
+    .Some("$says, and ${quoted(e.text, MOST_NAME)} ${if e.gone { "isn't there" } else { "is there" }}.")
 }
 
 /// Whether any line of the list has this text.
@@ -324,20 +326,21 @@ priv fn mentions(l: Look, text: str) -> bool {
 /// What we know if we didn't see that it worked.
 priv fn so_far(shown: Look, p: Plan, c: Command, before: Vec<Look>, after: Option<Look>) -> str needs { Ax } {
     let out = "`${c.short()}` was sent"
-    let now = try ask_again(shown.seen[p.target].handle)
-    match p.goal {
-        .Nothing => if c.expect.is_none() {
-            out.push(if p.kind == "password field" { ". A password field doesn't say what's in it." } else { ". You didn't say what to expect, so I can't tell whether it worked." })
+    let h = shown.seen[p.target].handle
+    let missed = false
+    if !(p.goal is .Nothing) {
+        if reached(p, h) is .Some(says) { out.push(", and $says") }
+        else {
+            missed = true
+            out.push(", but ${if (try ask_again(h)) is .Ok(now) { p.says(now) } else { "${p.label} is gone" }}")
         }
-        .Text(_) => out.push(if now is .Ok(s) { ", but ${p.label} says ${quoted(text_of(s), MOST_NAME)}." } else { ", but ${p.label} is gone." })
-        _ => out.push(match now {
-            .Ok(s) => ", but ${p.label} ${if state_of(s, p.kind) is .Some(w) { "is $w" } else { "doesn't say how it is" }}."
-            .Err(_) => ", but ${p.label} is gone."
-        })
     }
+    else if p.kind == "password field" { out.push(". A password field doesn't say what's in it") }
+    else if c.expect.is_none() { out.push(". You didn't say what to expect, so I can't tell whether it worked") }
     if c.expect is .Some(e) {
-        out.push("${if p.goal is .Nothing { ", but" } else { " And" }} ${quoted(e.text, MOST_NAME)} ${if e.gone { "isn't gone" } else { "hasn't turned up" }}, as far as I can tell.")
+        out.push("${if missed { ", and" } else { ", but" }} ${quoted(e.text, MOST_NAME)} ${if e.gone { "isn't gone" } else { "hasn't turned up" }}, as far as I can tell")
     }
+    out.push(".")
     if before.is_empty() { return out }
     let .Some(last) = after else { out.push(" There's no window to read any more."); return out }
     if !before[0].is_complete() || !last.is_complete() { out.push(" I can't read all of the window.") }

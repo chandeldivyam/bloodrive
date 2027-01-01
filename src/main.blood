@@ -67,7 +67,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
         std.sys.Stdio.eprintln("Switch to the window to ${if o.acts { "use" } else { "read" }}. Reading in ${o.delay} s.")
         std.time.sleep(std.time.seconds(o.delay.to_i64()))
     }
-    provide { Shim, Ax.Mac, Gate, Hands.Mac, Libc, Terminal.Mac } {
+    provide { Shim, Ax.Mac, Gate, Hands.Mac, Terminal.Mac } {
         defer put_back()
         if o.acts {
             if !Hands.listen() {

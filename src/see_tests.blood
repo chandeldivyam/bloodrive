@@ -32,6 +32,8 @@ priv struct Fake {
     apart: bool = false
     /// Its windows on screen, from front to back.
     shown: Vec<OnScreen> = []
+    /// When its process began.
+    started: u64 = 1
 }
 
 priv fn Fake.is_frozen(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.frozen * 1_000_000 }
@@ -55,6 +57,8 @@ priv struct El {
     minimized: bool = false
     /// Where the page is from.
     address: str = ""
+    /// It's not there at all, and neither is what's inside it.
+    gone: bool = false
     /// What the app won't tell about it, and for how many milliseconds: names of attributes.
     secret: Vec<str> = [], secret_for: u64 = 60_000
 }
@@ -65,18 +69,18 @@ priv fn Fake.tell(f: Fake, h: u32, name: str) needs { std.sys.Clock } fails { Ax
     if e.secret.contains(name) && std.sys.Clock.now() < e.secret_for * 1_000_000 { fail .Busy }
 }
 
-priv fn Fake.add(mut f: Fake, within: u32, move node: Node) -> u32 {
+pub fn Fake.add(mut f: Fake, within: u32, move node: Node) -> u32 {
     let h = f.els.len()
     if node.frame.is_none() { node.frame = .Some(Rect { x: 10.0, y: h.to_f64() % 50.0 * 10.0, width: 80.0, height: 10.0 }) }
     f.els.push(El { within, node })
     h.to_u32()
 }
 
-priv fn Fake.titled(mut f: Fake, within: u32, role: str, title: str) -> u32 {
+pub fn Fake.titled(mut f: Fake, within: u32, role: str, title: str) -> u32 {
     f.add(within, Node { role: role.clone(), title: title.clone() })
 }
 
-priv fn Fake.text(mut f: Fake, within: u32, text: str) -> u32 {
+pub fn Fake.text(mut f: Fake, within: u32, text: str) -> u32 {
     let h = f.add(within, Node { role: "AXStaticText" })
     f.els[h.to_u64()].value = .Text { text: text.clone(), spoken: "" }
     h
@@ -90,22 +94,30 @@ priv fn app_with(title: str) -> Fake {
     f
 }
 
+/// Whether an element is there. It isn't if what's around it has gone.
+priv fn Fake.has(f: Fake, h: u32) -> bool {
+    let at = h
+    while at > 0 { if f.els[at.to_u64()].gone { return false }; at = f.els[at.to_u64()].within }
+    true
+}
+
 priv fn Fake.list(f: Fake, h: u32, name: str) -> Vec<u32> {
-    let all = [i.to_u32() for i in 1..f.els.len() if f.els[i].within == h]
+    let all = [i.to_u32() for i in 1..f.els.len() if f.els[i].within == h && !f.els[i].gone]
     if f.twice { all.append_move(all.clone()) }
     match name {
         "AXWindows" => [i for i in all if f.els[i.to_u64()].node.role == "AXWindow"]
         "AXChildren" => if f.apart { [i for i in all if f.els[i.to_u64()].node.role != "AXRow"] } else { all }
         "AXRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow"]
         "AXVisibleRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow" && !f.els[i.to_u64()].away]
+        "AXSelectedRows" | "AXSelectedChildren" => [i for i in all if f.els[i.to_u64()].node.selected]
         _ => []
     }
 }
 
-priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
+pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn trusted() -> bool { f.trusted }
     fn front() -> i32 { 7 }
-    fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: 1, name: "Notes" }) } else { .None } }
+    fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: f.started, name: "Notes" }) } else { .None } }
     fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
     fn budget(_ms: u64) {}
     fn late() -> bool { f.is_frozen() || f.is_stuck() }
@@ -154,6 +166,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         let found: Option<u32> = .None
         for i in 1..f.els.len() {
             let r = f.els[i].node.frame ?? continue
+            if !f.has(i.to_u32()) { continue }
             if x >= r.x && x < r.x + r.width && y >= r.y && y < r.bottom() { found = .Some(i.to_u32()) }
         }
         found
@@ -172,7 +185,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         if !f.searches { fail .Unsupported }
         let hits = [h]
         for i in h.to_u64() + 1..f.els.len() {
-            let there = !f.els[i].away && std.sys.Clock.now() >= f.els[i].after * 1_000_000
+            let there = !f.els[i].away && !f.els[i].gone && std.sys.Clock.now() >= f.els[i].after * 1_000_000
             if there && hits.contains(f.els[i].within) && hits.len() < most { hits.push(i.to_u32()) }
         }
         hits
@@ -180,7 +193,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn read(h: u32) -> Node fails { AxError } {
         if f.is_frozen() { fail .Late }
         let e = f.els[h.to_u64()]
-        if std.sys.Clock.now() < e.after * 1_000_000 { fail .Gone }
+        if std.sys.Clock.now() < e.after * 1_000_000 || !f.has(h) { fail .Gone }
         if e.node.role == "AXWebArea" && std.sys.Clock.now() < f.page_after * 1_000_000 { fail .Busy }
         let n = e.node.clone()
         n.focused = false
@@ -190,6 +203,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn value(h: u32) -> Value fails { AxError } {
         let e = f.els[h.to_u64()]
         f.tell(h, "AXValue")?
+        if !f.has(h) { fail .Gone }
         if e.node.role == "AXCheckBox" && std.sys.Clock.now() < f.states_after * 1_000_000 { .None } else { e.value.clone() }
     }
     fn address(h: u32) -> str fails { AxError } { f.els[h.to_u64()].address.clone() }
@@ -240,7 +254,7 @@ test "a button is called by its title, its text, or its tooltip" {
     }
 }
 
-priv fn Fake.valued(mut f: Fake, within: u32, role: str, title: str, move value: Value) -> u32 {
+pub fn Fake.valued(mut f: Fake, within: u32, role: str, title: str, move value: Value) -> u32 {
     let h = f.titled(within, role, title)
     f.els[h.to_u64()].value = value
     h

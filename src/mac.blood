@@ -53,14 +53,10 @@ priv extern service Gate {
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: i32) -> u32 = "bd_set_flag"
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: [u8]) -> u32 = "bd_set_text"
     fn call(number: u32, mut out: CallFacts) = "bd_call"
+    fn forget() = "bd_forget_typed"
 }
 
-priv extern service Libc { fn tcflush(fd: i32, queue: i32) -> i32 = "tcflush" }
-
-layer Terminal.Mac: Terminal needs { Libc } {
-    // 1 is TCIFLUSH, the input.
-    fn forget() { let _ = Libc.tcflush(0, 1) }
-}
+layer Terminal.Mac: Terminal needs { Gate } { fn forget() { Gate.forget() } }
 
 /// How far the pointer may move before that ends a run, in points.
 priv const REACH: f64 = 20.0

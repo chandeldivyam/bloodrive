@@ -1,0 +1,391 @@
+namespace bloodrive
+
+/// What the app does, this many milliseconds after something is done to element `to`. `what`
+/// is the action, or the attribute that's set.
+priv struct Reaction { to: u32, what: str, after: u64, then: Vec<Change> }
+
+priv enum Change {
+    Show(u32), Hide(u32), Disable(u32)
+    /// It's called this, or says this, now.
+    Say(u32, str)
+    /// It's on or off now.
+    Turn(u32, f64)
+    Select(u32), Deselect(u32), Focus(u32)
+    /// It's inside another element now.
+    Move(u32, u32)
+    /// It shows another page now.
+    Visit(u32, str)
+    /// A window with this number comes up, at this layer, or goes away.
+    Window(u32, i32), Close(u32)
+    Restart
+}
+
+/// How the app and the person behave while someone uses the app.
+priv struct Script {
+    does: Vec<Reaction> = []
+    /// How long the app takes to answer a call.
+    slow: u64 = 0
+    /// The person holds a key down until then, and touches something at that time.
+    held: u64 = 0, touch: Option<(u64, Stop)> = .None
+}
+
+/// The app while it's being used. `log` is what reached it.
+priv struct Running {
+    f: Fake, script: Script, log: Vec<str> = []
+    due: Vec<Due> = [], sent: Vec<Made> = [], runs: u32 = 0, over: bool = true
+}
+
+priv struct Due { at: u64, change: Change }
+
+/// A call, and when it went out. Or what had closed the gate.
+@derive(Copy)
+priv struct Made { at: u64, refused: Option<Stop> }
+
+priv fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn Running.settle(mut r: Running, now: u64) {
+    for d in r.due.clone() { if d.at <= now { r.apply(d.change) } }
+    r.due.retain({ d => d.at > now })
+}
+
+priv fn Running.apply(mut r: Running, c: Change) {
+    match c {
+        .Show(h) => r.f.els[h.to_u64()].gone = false
+        .Hide(h) => r.f.els[h.to_u64()].gone = true
+        .Disable(h) => r.f.els[h.to_u64()].node.disabled = true
+        .Say(h, text) => r.f.say(h, text)
+        .Turn(h, n) => r.f.els[h.to_u64()].value = .Number(n)
+        .Select(h) => r.f.els[h.to_u64()].node.selected = true
+        .Deselect(h) => r.f.els[h.to_u64()].node.selected = false
+        .Focus(h) => r.f.focus(h)
+        .Move(h, to) => r.f.els[h.to_u64()].within = to
+        .Visit(h, address) => r.f.els[h.to_u64()].address = address.clone()
+        .Window(number, layer) => r.f.shown.push(OnScreen { number, layer, frame: Rect { width: 300.0, height: 200.0 } })
+        .Close(number) => r.f.shown.retain({ w => w.number != number })
+        .Restart => r.f.started += 1
+    }
+}
+
+priv fn Fake.focus(mut f: Fake, h: u32) { for i in 0..f.els.len() { f.els[i].node.focused = i == h.to_u64() } }
+
+priv fn Fake.say(mut f: Fake, h: u32, text: str) {
+    let e = f.els[h.to_u64()]
+    if e.value is .Text { .. } { f.els[h.to_u64()].value = words(text) } else { f.els[h.to_u64()].node.title = text.clone() }
+}
+
+/// Lets a call reach the app, unless the person has touched something.
+priv fn Running.call(mut r: Running, run: u32, h: u32, what: str, said: str, now: u64) -> u32 {
+    let why = r.gate(run, now)
+    r.sent.push(Made { at: now, refused: why })
+    if why.is_some() { return (r.sent.len() - 1).to_u32() }
+    let e = r.f.els[h.to_u64()]
+    let name = if e.node.title.is_empty() { if e.value is .Text { text, .. } { text.clone() } else { "" } } else { e.node.title.clone() }
+    r.log.push(if what == "AXValue" { "$what $name = $said" } else { "$what $name" })
+    match what {
+        "AXFocused" => r.f.focus(h)
+        "AXSelected" => {
+            for i in 0..r.f.els.len() { if r.f.els[i].within == r.f.els[h.to_u64()].within { r.f.els[i].node.selected = i == h.to_u64() } }
+        }
+        "AXValue" => r.f.els[h.to_u64()].value = words(said)
+        _ => {}
+    }
+    for x in r.script.does.clone() {
+        if x.to == h && x.what == what { for c in x.then { r.due.push(Due { at: now + x.after, change: c.clone() }) } }
+    }
+    (r.sent.len() - 1).to_u32()
+}
+
+priv fn Running.gate(r: Running, run: u32, now: u64) -> Option<Stop> {
+    if r.over || run != r.runs { return .Some(.Ended) }
+    if r.script.touch is .Some(t) { if now >= t.0 { return .Some(t.1) } }
+    .None
+}
+
+priv fn started(f: Fake, script: Script) -> std.sync.Shared<std.sync.Mutex<Running>> {
+    std.sync.Shared.new_mutex<Running>(Running { f: f.clone(), script: script.clone() })
+}
+
+/// How the app is right now.
+priv fn now_in(state: std.sync.Shared<std.sync.Mutex<Running>>) -> Fake needs { std.sys.Clock } {
+    let now = ms()
+    std.sync.Shared.with_mutex<Running, Fake>(state, { mut r => { r.settle(now); r.f.clone() } })
+}
+
+priv fn send_in(state: std.sync.Shared<std.sync.Mutex<Running>>, run: u32, h: u32, what: str, said: str) -> u32 needs { std.sys.Clock } {
+    let now = ms()
+    std.sync.Shared.with_mutex<Running, u32>(state, { mut r => { r.settle(now); r.call(run, h, what, said, now) } })
+}
+
+/// For tests to see what reached the app, and to change it.
+priv service Stage {
+    fn log() -> Vec<str>
+    fn change(c: Change)
+}
+
+priv layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<Running>> = started(f, script)
+    fn log() -> Vec<str> { std.sync.Shared.with_mutex<Running, Vec<str>>(state, { mut r => r.log.clone() }) }
+    fn change(c: Change) { std.sync.Shared.with_mutex<Running, ()>(state, { mut r => r.apply(c) }) }
+    fn forget() {}
+    fn listen() -> bool { true }
+    fn begin(wait_ms: u64) -> Option<u32> {
+        let now = ms()
+        let held = std.sync.Shared.with_mutex<Running, u64>(state, { mut r => r.script.held })
+        if held > now + wait_ms { return .None }
+        if held > now { std.time.sleep(std.time.millis((held - now).to_i64())) }
+        .Some(std.sync.Shared.with_mutex<Running, u32>(state, { mut r => { r.runs += 1; r.over = false; r.runs } }))
+    }
+    fn end() { std.sync.Shared.with_mutex<Running, ()>(state, { mut r => r.over = true }) }
+    fn gate(run: u32) -> Option<Stop> {
+        let now = ms()
+        std.sync.Shared.with_mutex<Running, Option<Stop>>(state, { mut r => r.gate(run, now) })
+    }
+    fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 { send_in(state, run, h, action.to_str() ?? "", "") }
+    fn set_flag(run: u32, h: u32, name: std.ffi.CStr, _on: bool) -> u32 { send_in(state, run, h, name.to_str() ?? "", "") }
+    fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: str) -> u32 { send_in(state, run, h, name.to_str() ?? "", text) }
+    fn call(number: u32) -> Call {
+        let now = ms()
+        std.sync.Shared.with_mutex<Running, Call>(state, { mut r => {
+            let c = r.sent[number.to_u64()]
+            if c.refused is .Some(why) { return .Refused(why) }
+            let ago = (now - c.at).to_f64()
+            if now >= c.at + r.script.slow { .Returned { ago } } else { .Sent { ago } }
+        } })
+    }
+
+    fn trusted() -> bool { true }
+    fn front() -> i32 { 7 }
+    fn app(pid: i32) -> Option<App> { let f = now_in(state); provide { Ax.Fake(f) } { Ax.app(pid) } }
+    fn has(pid: i32, pattern: std.ffi.CStr) -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.has(pid, pattern) } }
+    fn budget(_ms: u64) {}
+    fn late() -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.late() } }
+    fn turn_on(name: std.ffi.CStr) -> Option<u64> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.turn_on(name)? } }
+    fn restore() -> Vec<i32> { [] }
+    fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.get(h, name)? } }
+    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.number(h, name)? } }
+    fn offers(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.offers(h, name)? } }
+    fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.can(h, action)? } }
+    fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.settable(h, name)? } }
+    fn at(x: f64, y: f64) -> Option<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.at(x, y)? } }
+    fn windows() -> Vec<OnScreen> { let f = now_in(state); provide { Ax.Fake(f) } { Ax.windows() } }
+    fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.last(h, role)? } }
+    fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.count(h, name)? } }
+    fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
+        let f = now_in(state)
+        provide { Ax.Fake(f) } { Ax.list(h, name, from, most)? }
+    }
+    fn search(h: u32, most: u64) -> Vec<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.search(h, most)? } }
+    fn read(h: u32) -> Node fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.read(h)? } }
+    fn value(h: u32) -> Value fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.value(h)? } }
+    fn address(h: u32) -> str fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.address(h)? } }
+    fn visible(h: u32) -> Option<Span> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.visible(h)? } }
+    fn text(h: u32, s: Span) -> str fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.text(h, s)? } }
+}
+
+/// Someone at the terminal, without the terminal.
+priv struct Person { numbers: Numbers = Numbers {}, doubts: Doubts = Doubts {}, shown: Option<Shown> = .None }
+
+/// Looks at the window.
+priv fn Person.look(mut p: Person) needs { Ax, std.sys.Clock } fails { SeeError } {
+    let look = see(7, Limits {})?
+    let lines = describe(look)
+    p.numbers.give(mut lines)
+    p.shown = .Some(Shown { look, lines })
+}
+
+/// Gives a command about what was last seen, with names in place of numbers: `press {Save}`.
+/// Of several with the same name, `{Save 2}` is the second.
+priv fn Person.tell(mut p: Person, line: str, yes: bool) -> str needs { Ax, Hands, std.sys.Clock } fails { Misread } {
+    let shown = p.shown ?? return "nothing was seen"
+    let from = std.text.find_from(line, "{", 0) ?? 0
+    let to = std.text.find_from(line, "}", from) ?? 0
+    let wanted = line[from + 1..to].clone()
+    let nth: u64 = 1
+    for n in 2..10u64 { if (try std.text.strip_suffix(wanted, " $n")) is .Ok(w) { nth = n; wanted = w.clone(); break } }
+    let number: u64 = 0
+    for l in shown.lines { if l.name == wanted { nth -= 1; if nth == 0 { number = l.number; break } } }
+    let command = parse_command("${line[..from]}#$number${line[to + 1..]}")?
+    let times = Times {}
+    // The time depends on when we look.
+    let said = act(shown, command, yes, mut p.doubts, mut times).told()
+    let end = std.text.find_from(said, " (", 0) ?? said.len()
+    if said.ends_with(" ms)") { said[..end].clone() } else { said }
+}
+
+/// Looks, and then gives a command.
+priv fn Person.say(mut p: Person, line: str) -> str needs { Ax, Hands, std.sys.Clock } fails { SeeError, Misread } {
+    p.look()?
+    p.tell(line, false)?
+}
+
+/// Something that can be pressed.
+priv fn Fake.pressable(mut f: Fake, within: u32, role: str, title: str) -> u32 {
+    let h = f.titled(within, role, title)
+    f.els[h.to_u64()].can.push("AXPress")
+    h
+}
+
+/// A field that can be filled in.
+priv fn Fake.field(mut f: Fake, within: u32, title: str, text: str) -> u32 {
+    let h = f.valued(within, "AXTextField", title, words(text))
+    f.els[h.to_u64()].can = ["AXFocused", "AXValue"]
+    h
+}
+
+priv fn Fake.hide(mut f: Fake, h: u32) -> u32 { f.els[h.to_u64()].gone = true; h }
+
+priv fn on(to: u32, what: str, after: u64, move then: Vec<Change>) -> Reaction { Reaction { to, what: what.clone(), after, then } }
+
+/// A window on screen, which every app needs to notice another one.
+priv fn using(title: str) -> Fake { Fake { shown: [OnScreen { number: 1, frame: Rect { width: 800.0, height: 600.0 } }], ..app_with(title) } }
+
+test "a press has worked once what it should bring up has come" {
+    let f = using("Projects")
+    let new = f.pressable(1, "AXButton", "New")
+    let save = f.pressable(1, "AXButton", "Save")
+    let status = f.text(1, "Draft")
+    let sheet = f.hide(f.add(1, Node { role: "AXSheet", frame: .Some(Rect { width: 300.0, height: 200.0 }) }))
+    f.text(sheet, "New project")
+    let create = f.pressable(sheet, "AXButton", "Create")
+    let list = f.titled(1, "AXTable", "Projects")
+    let row = f.hide(f.titled(list, "AXRow", ""))
+    f.text(row, "Atlas")
+    let script = Script { does: [
+        on(new, "AXPress", 120, [.Show(sheet), .Window(2, 0)])
+        on(save, "AXPress", 40, [.Say(status, "Saved")])
+        on(create, "AXPress", 80, [.Hide(sheet), .Close(2), .Show(row)])
+    ] }
+    provide { std.sys.Clock.Test, Live(f, script) } {
+        let p = Person {}
+        assert p.say("press {Save} expect \"Saved\"")? == "Worked: \"Saved\" appeared."
+        assert p.say("press {New} expect \"new project\"")? == "Worked: a sheet opened, \"new project\"."
+        // The row turns up in the window behind the sheet.
+        assert p.say("press {Create} expect \"Atlas\"")? == "Worked: \"Atlas\" appeared."
+        assert Stage.log() == ["AXPress Save", "AXPress New", "AXPress Create"]
+    }
+}
+
+test "what says how it is needs no expectation" {
+    let f = using("Settings")
+    let dark = f.valued(1, "AXCheckBox", "Dark mode", .Number(0.0))
+    let sound = f.valued(1, "AXCheckBox", "Sound", .Number(1.0))
+    let shy = f.titled(1, "AXCheckBox", "Shy")
+    let slow = f.valued(1, "AXCheckBox", "Slow", .Number(0.0))
+    for h in [dark, sound, shy, slow] { f.els[h.to_u64()].can.push("AXPress") }
+    let list = f.titled(1, "AXTable", "Notes")
+    for name in ["Ada", "Bob"] {
+        let row = f.titled(list, "AXRow", "")
+        f.els[row.to_u64()].can.push("AXSelected")
+        f.text(row, name)
+    }
+    let script = Script { does: [on(dark, "AXPress", 30, [.Turn(dark, 1.0)]), on(sound, "AXPress", 30, [.Turn(sound, 0.0)])] }
+    provide { std.sys.Clock.Test, Live(f, script) } {
+        let p = Person {}
+        assert p.say("set {Dark mode} on")? == "Worked: #1 is on."
+        assert p.say("set {Dark mode} on")? == "Not sent: #1 is already on."
+        assert p.say("press {Sound}")? == "Worked: #2 is off."
+        assert p.say("press {Bob}")? == "Worked: #7 is selected."
+        assert p.say("press {Bob}")? == "Not sent: #7 is already selected."
+        assert p.say("set {Shy} on")? == "Not sent: #3 doesn't say whether it's on."
+        assert p.say("set {Bob} on")? == "Not sent: #7 can't be on or off. It's a row."
+        assert p.say("set {Slow} on")? == "Unclear: `set #4 on` was sent, but #4 is off."
+        assert Stage.log() == ["AXPress Dark mode", "AXPress Sound", "AXSelected ", "AXPress Slow"]
+    }
+}
+
+test "a field gets the focus first, and has to hold exactly that text" {
+    let f = using("Contact")
+    let name = f.field(1, "Name", "Ada")
+    let amount = f.field(1, "Amount", "1")
+    let fixed = f.valued(1, "AXTextField", "Fixed", words("x"))
+    let secret = f.add(1, Node { role: "AXTextField", subrole: "AXSecureTextField", title: "Password" })
+    f.els[secret.to_u64()].can = ["AXFocused", "AXValue"]
+    let script = Script { does: [on(amount, "AXValue", 0, [.Say(amount, "5.00")])] }
+    provide { std.sys.Clock.Test, Live(f, script) } {
+        let p = Person {}
+        assert p.say("set {Name} \"Ada Lovelace\"")? == "Worked: #1 says \"Ada Lovelace\"."
+        assert p.say("set {Name} \"Ada Lovelace\"")? == "Not sent: #1 already says that."
+        assert p.say("set {Name} \"\"")? == "Worked: #1 is empty."
+        assert p.say("set {Amount} \"5\"")? == "Unclear: `set #2 \"5\"` was sent, but #2 says \"5.00\"."
+        assert p.say("set {Fixed} \"y\"")? == "Not sent: #3 can only be typed into, and I can't type yet."
+        let secret_said = p.say("set {Password} \"secret\"")?
+        assert secret_said.starts_with("Unclear: `set #4 \"secret\"` was sent. A password field doesn't say what's in it. ")
+        assert secret_said.ends_with("New since then: password field \"Password\" · filled in. Gone: password field \"Password\".")
+        assert Stage.log() == [
+            "AXFocused Name", "AXValue Name = Ada Lovelace", "AXFocused Name", "AXValue Name = ", "AXFocused Amount", "AXValue Amount = 5"
+            "AXFocused Password", "AXValue Password = secret"
+        ]
+    }
+}
+
+/// A contact with two notes, a web page, and something that can cover it all.
+priv fn contacts() -> Fake {
+    let f = using("Contacts")
+    f.text(1, "Ada Lovelace")
+    f.pressable(1, "AXButton", "Call")
+    let list = f.titled(1, "AXTable", "Notes")
+    for who in ["First", "Second"] {
+        let row = f.titled(list, "AXRow", "")
+        f.text(row, who)
+        f.pressable(row, "AXButton", "Delete")
+    }
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { y: 110.0, width: 800.0, height: 400.0 }) })
+    f.els[page.to_u64()].address = "https://a.example"
+    f.pressable(page, "AXButton", "Buy")
+    f.hide(f.add(1, Node { role: "AXGroup", title: "Cover", frame: .Some(Rect { width: 800.0, height: 600.0 }) }))
+    f
+}
+
+priv const NAME: u32 = 2
+priv const CALL: u32 = 3
+priv const FIRST: u32 = 5
+priv const FIRST_NOTE: u32 = 6
+priv const DELETE: u32 = 7
+priv const SECOND: u32 = 8
+priv const SECOND_NOTE: u32 = 9
+priv const PAGE_AROUND: u32 = 11
+priv const COVER: u32 = 13
+
+test "nothing is sent if anything that tells whose it is has changed" {
+    let cases: Vec<(Change, str, str)> = [
+        // The thing itself.
+        (.Hide(CALL), "press {Call}", "#2 is gone.")
+        (.Say(CALL, "Delete"), "press {Call}", "#2 is called \"Delete\" now.")
+        (.Disable(CALL), "press {Call}", "#2 is disabled.")
+        (.Show(COVER), "press {Call}", "#2 is out of sight, or something lies over it.")
+        // What's around it.
+        (.Say(NAME, "Bob"), "press {Call}", "\"Ada Lovelace\" says \"Bob\" now.")
+        (.Hide(NAME), "press {Call}", "\"Ada Lovelace\" is gone.")
+        (.Say(1, "Other"), "press {Call}", "The window is called \"Other\" now.")
+        (.Visit(PAGE_AROUND, "https://b.example"), "press {Buy}", "The window shows another page now.")
+        (.Window(9, 0), "press {Call}", "Notes has opened another window.")
+        (.Restart, "press {Call}", "Notes has been restarted.")
+        (.Select(SECOND), "press {Call}", "Something else is selected in the list now.")
+        // The row it's in shows something else, or the button has moved to another row.
+        (.Say(FIRST_NOTE, "Third"), "press {Delete}", "\"First\" says \"Third\" now.")
+        (.Move(DELETE, SECOND), "press {Delete}", "#5 isn't in the same row any more.")
+    ]
+    for c in cases {
+        provide { std.sys.Clock.Test, Live(contacts(), Script {}) } {
+            let p = Person {}
+            p.look()?
+            Stage.change(c.0)
+            assert p.tell(c.1, false)? == "Not sent: ${c.2}"
+            assert Stage.log().is_empty()
+        }
+    }
+    // Other rows may change or go away, and something else may have the focus.
+    let harmless: Vec<(Change, str)> = [
+        (.Say(SECOND_NOTE, "Third"), "press {Delete}"), (.Hide(SECOND), "press {Call}"), (.Hide(FIRST), "press {Call}")
+        (.Focus(CALL), "press {Buy}")
+    ]
+    for c in harmless {
+        provide { std.sys.Clock.Test, Live(contacts(), Script {}) } {
+            let p = Person {}
+            p.look()?
+            Stage.change(c.0)
+            assert p.tell(c.1, false)?.starts_with("Unclear: ")
+            assert Stage.log().len() == 1
+        }
+    }
+}
