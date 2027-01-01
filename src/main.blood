@@ -82,8 +82,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
 /// Leaves other apps the way they were, and says so if one may not be.
 priv fn put_back() needs { Ax, std.sys.Stdio } {
     for pid in Ax.restore() {
-        let .Some(app) = Ax.app(pid) else { continue }
-        std.sys.Stdio.eprintln("${inert(app.name, 80)} may still be in screen reader mode, which makes it slower. Restarting it puts that right.")
+        let name = if Ax.app(pid) is .Some(app) { inert(app.name, 80) } else { "An app" }
+        std.sys.Stdio.eprintln("$name may still be in screen reader mode, which makes it slower. Restarting it puts that right.")
     }
 }
 

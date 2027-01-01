@@ -40,6 +40,9 @@ pid_in() {
     echo 1
 }
 
+# How the program reports later looks. Only what matches this gets printed.
+later='[0-9]+ more( \([0-9a-z, ]+\))?: median [0-9.]+, p95 [0-9.]+, slowest [0-9.]+ ms'
+
 # look NAME PID TIMES: reads the app's window as soon as there is one (NAME.first.txt), and
 # then TIMES more (NAME.txt) to see how long that takes. No look may be incomplete.
 look() {
@@ -52,10 +55,10 @@ look() {
         sleep 0.5
     done
     .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time" || { fail "$1" "couldn't be read"; show "$out/$1.time"; }
-    ! grep -q incomplete "$out/$1.time" || fail "$1" "a later look was incomplete"
+    { head -1 "$out/$1.txt" | grep -q '· everything visible$' && ! grep -q incomplete "$out/$1.time"; } || fail "$1" "a later look was incomplete"
     printf '%-14s first %7.1f ms (try %d), then %s\n' "$1" \
         "$(grep -oE '[0-9.]+ ms' "$out/$1.first.time" | head -1 | tr -d ' ms')" "$tries" \
-        "$(sed 's/.*, then //' "$out/$1.time")" | tee -a "$out/times.txt"
+        "$(grep -oE "$later" "$out/$1.time")" | tee -a "$out/times.txt"
 }
 
 # steady NAME: nothing changes in our own windows, so every look has to give the same list.

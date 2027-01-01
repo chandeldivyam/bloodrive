@@ -118,6 +118,8 @@ pub struct Look {
     app: App, window: str, seen: Vec<Seen>, extent: Extent
     /// How many questions about the window weren't answered.
     unreadable: u64
+    /// Something was gone by the time we got to it. Whatever took its place may be missing.
+    moved: bool
 }
 
 /// Whether nothing visible is missing, as far as anyone can tell.
@@ -136,6 +138,8 @@ pub struct Limits {
     empty_ms: u64 = 2000
     /// To wait for an app to say which boxes are ticked, once it's been asked to.
     states_ms: u64 = 5000
+    /// To look again at a window that changes while we read it, or that has just closed.
+    settle_ms: u64 = 500
     /// For all waiting together. Only a look that has already started can go over it.
     wait_ms: u64 = 10_000
     elements: u64 = 800
@@ -156,23 +160,33 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
     // Someone may switch apps while we wait. One look stays with one app.
     let target = if pid > 0 { pid } else { Ax.front() }
     let empty_since: Option<u64> = .None
+    let moved_since: Option<u64> = .None
     loop {
         let .Some(app) = Ax.app(target) else { fail .NoApp }
-        let found = look(move app, limits)?
+        let result = try look(move app, limits)
         let now = timer.elapsed_ms()
         // Whether another look in a moment should show more.
-        let again = match found.extent {
-            .NotYet => now < limits.page_ms
-            .Empty => {
-                let since = empty_since ?? now
-                empty_since = .Some(since)
-                now - since < limits.empty_ms
+        let again = match result {
+            .Ok(found) => match found.extent {
+                .NotYet => now < limits.page_ms
+                .Empty => is_within(mut empty_since, now, limits.empty_ms)
+                _ => (found.moved && is_within(mut moved_since, now, limits.settle_ms))
+                    || (has_unknowns(found) && will_tell(found.app, limits))
             }
-            _ => has_unknowns(found) && will_tell(found.app, limits)
+            // When a window closes, it takes a moment until the one behind it has its place.
+            .Err(.NoWindow { .. }) => is_within(mut moved_since, now, limits.settle_ms)
+            .Err(_) => false
         }
-        if !again || now >= limits.wait_ms { return found }
+        if !again || now >= limits.wait_ms { return result? }
         std.time.sleep(std.time.millis(50))
     }
+}
+
+/// Whether less than `most` milliseconds have passed since this was first asked.
+priv fn is_within(mut since: Option<u64>, now: u64, most: u64) -> bool {
+    let start = since ?? now
+    since = .Some(start)
+    now - start < most
 }
 
 /// Whether there's a box that doesn't say if it's ticked, or a slider that doesn't say
@@ -206,13 +220,13 @@ priv fn look(move app: App, limits: Limits) -> Look needs { Ax } fails { SeeErro
     let w = Walk { limits }
     if (try start(mut w)) is .Err(_) { w.extent = .CutShort }
     if w.seen.is_empty() {
-        if Ax.late() || w.unreadable > 0 { fail .NotResponding { app: app.name } }
+        if Ax.late() || (w.unreadable > 0 && !w.moved) { fail .NotResponding { app: app.name } }
         fail .NoWindow { app: app.name }
     }
     let root = w.seen[0].node
     let window = if root.title.is_empty() { root.description.clone() } else { root.title.clone() }
     let extent = judge(w, app)
-    Look { app, window, seen: w.seen, extent, unreadable: w.unreadable }
+    Look { app, window, seen: w.seen, extent, unreadable: w.unreadable, moved: w.moved }
 }
 
 priv fn start(mut w: Walk) needs { Ax } fails { Full } {
@@ -271,8 +285,10 @@ priv struct Walk {
     seen: Vec<Seen> = []
     extent: Extent = .Everything
     unreadable: u64 = 0
-    /// Something in the window didn't answer, or was gone by the time we got to it.
+    /// Something in the window couldn't be read.
     missed: bool = false
+    /// Something was gone by the time we got to it.
+    moved: bool = false
     focused: Option<u32> = .None
     /// What we've been to. An app can list something twice, like a cell that spans several
     /// columns.
@@ -281,7 +297,7 @@ priv struct Walk {
 
 /// Where an element was found, and the part of the screen it can show up in.
 @derive(Copy)
-priv struct At { parent: u64, clip: Rect, depth: u64 }
+priv struct At { parent: u64, clip: Rect, depth: u64, in_page: bool = false }
 
 priv const EVERYWHERE: Rect = Rect { x: -1.0e9, y: -1.0e9, width: 2.0e9, height: 2.0e9 }
 
@@ -358,7 +374,7 @@ priv fn visit(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
     let me = w.seen.len()
     keep(mut w, h, at.parent, move node)?
     if at.depth >= w.limits.depth { w.extent = .CutShort; return }
-    let next = At { parent: me, clip, depth: at.depth + 1 }
+    let next = At { parent: me, clip, depth: at.depth + 1, in_page: at.in_page }
     match inside {
         .Nothing => {}
         .Children => { for c in children(mut w, h)? { visit(mut w, c, next)? } }
@@ -374,31 +390,25 @@ priv fn read(mut w: Walk, h: u32) -> Option<Node> needs { Ax } fails { Full } {
     .Some(n)
 }
 
-/// Takes note of an element that didn't answer, so that it can't pass for an empty one.
+/// Takes note of an element that couldn't be read, so that it can't pass for an empty one.
 priv fn miss(mut w: Walk, e: AxError) fails { Full } {
     w.missed = true
-    match e {
-        .Late => fail Full {}
-        // Things go away while we look.
-        .Gone => {}
-        .Busy => w.extent = .NotYet
-        .Unsupported | .Failed => w.unreadable += 1
-    }
+    if e == .Busy { w.extent = .NotYet } else { unanswered(mut w, e)? }
 }
 
-/// An answer about something that's already in the list. Not getting one is noted, because
-/// "we don't know" mustn't look like "there's nothing".
+/// Counts a question that got no answer, because "we don't know" mustn't look like "there's
+/// nothing".
+priv fn unanswered(mut w: Walk, e: AxError) fails { Full } {
+    if e == .Late { fail Full {} }
+    if e == .Gone { w.moved = true }
+    w.unreadable += 1
+}
+
+/// An answer about something that's already in the list, or a note that there was none.
 priv fn noted<T>(mut w: Walk, move answer: Result<T, AxError>) -> Option<T> fails { Full } {
     match answer {
         .Ok(v) => .Some(v)
-        .Err(e) => {
-            match e {
-                .Late => fail Full {}
-                .Gone => {}
-                _ => w.unreadable += 1
-            }
-            .None
-        }
+        .Err(e) => { unanswered(mut w, e)?; .None }
     }
 }
 
@@ -425,11 +435,14 @@ priv fn value_of(h: u32, n: Node) -> Value needs { Ax } fails { AxError } {
         | "AXRadioButton" | "AXSlider" | "AXIncrementor" | "AXProgressIndicator" | "AXLevelIndicator"
         | "AXDisclosureTriangle" | "AXDateTimeArea" | "AXMenuButton" | "AXMenuItem" | "AXColorWell" => {
             if n.characters is .Some(length) { if length > LONG { return long_text(h)? } }
-            // A document that doesn't say how long it is could be endless. Asking for a part
-            // fails if the whole is shorter than that.
+            // A document that doesn't say how long it is could be endless, so we ask for a part.
             else if n.role == "AXTextArea" {
-                let start = Ax.text(h, Span { from: 0, count: LONG + 1 }) ?? ""
-                if !start.is_empty() { return .Text { text: start, spoken: "" } }
+                match try Ax.text(h, Span { from: 0, count: LONG + 1 }) {
+                    .Ok(start) => if !start.is_empty() { return .Text { text: start.clone(), spoken: "" } }
+                    // The whole is shorter than that.
+                    .Err(.Failed) | .Err(.Unsupported) => {}
+                    .Err(e) => fail e
+                }
             }
             Ax.value(h)?
         }
@@ -511,7 +524,8 @@ priv fn scrolled(mut w: Walk, h: u32, bar: Node, area: u64) needs { Ax } fails {
 }
 
 /// Reads the visible part of a web page.
-priv fn page(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
+priv fn page(mut w: Walk, h: u32, outside: At) needs { Ax } fails { Full } {
+    let at = At { in_page: true, ..outside }
     let from = w.seen.len()
     let most = w.limits.elements - from
     match try Ax.search(h, most) {
@@ -523,9 +537,14 @@ priv fn page(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
         .Err(.Unsupported) | .Err(.Failed) => { for c in children(mut w, h)? { visit(mut w, c, at)? } }
         .Err(e) => miss(mut w, e)?
     }
-    if noted(mut w, try Ax.number(h, c"AXLoaded"))? == .Some(.Some(0.0)) {
-        w.extent = if w.seen.len() == from { .NotYet } else { .Loading }
-    }
+    // A page inside another one can take forever, as some ads do. So we don't wait for that.
+    still_loading(mut w, h, if outside.in_page || w.seen.len() > from { .Loading } else { .NotYet })?
+}
+
+/// Notes it if a page says that it hasn't finished loading.
+priv fn still_loading(mut w: Walk, page: u32, extent: Extent) needs { Ax } fails { Full } {
+    let loading = noted(mut w, try Ax.number(page, c"AXLoaded"))? == .Some(.Some(0.0))
+    if loading && w.extent != .NotYet { w.extent = extent }
 }
 
 /// Puts what a page listed for us, in reading order, back into each other.
@@ -539,6 +558,7 @@ priv fn arrange(mut w: Walk, h: u32, hits: Vec<u32>, at: At) needs { Ax } fails 
             if node.parent is .Some(p) { around = places.get(p) ?? around }
             if hit != h && shows(node, at.clip) && !is_whole(w.seen[around].node) {
                 let me = w.seen.len()
+                if node.role == "AXWebArea" { still_loading(mut w, hit, .Loading)? }
                 keep(mut w, hit, around, move node)?
                 around = me
             }

@@ -36,6 +36,8 @@ priv struct El {
     can_open: bool = false
     /// It can be read only after this many milliseconds.
     after: u64 = 0
+    /// It's a page that hasn't finished loading.
+    loading: bool = false
     /// What the app won't tell about it: the names of attributes.
     secret: Vec<str> = []
 }
@@ -107,7 +109,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         match what {
             "AXMinValue" => .Some(0.0)
             "AXMaxValue" => .Some(10.0)
-            "AXLoaded" => .Some(if f.loaded { 1.0 } else { 0.0 })
+            "AXLoaded" => .Some(if f.loaded && !f.els[h.to_u64()].loading { 1.0 } else { 0.0 })
             "AXIndex" => {
                 let rows = f.list(f.els[h.to_u64()].within, "AXRows")
                 for i in 0..rows.len() { if rows[i] == h { return .Some(i.to_f64()) } }
@@ -152,6 +154,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     }
     fn visible(_h: u32) -> Option<Span> fails { AxError } { .Some(Span { from: 5, count: 6 }) }
     fn text(h: u32, s: Span) -> str fails { AxError } {
+        f.tell(h, "AXStringForRange")?
         let .Text { text, .. } = f.els[h.to_u64()].value else { fail .Unsupported }
         // Like AppKit, which refuses a range that goes past the end.
         if s.from + s.count > text.len() { fail .Failed }
@@ -722,9 +725,13 @@ test "a row without text is still told apart from the next one" {
 test "of a document that doesn't say how long it is, only a part is read" {
     let f = app_with("Main")
     f.valued(1, "AXTextArea", "Short", words("Dear Ada"))
-    f.valued(1, "AXTextArea", "Endless", words("x".repeat(90_000)))
-    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+    let endless = f.valued(1, "AXTextArea", "Endless", words("x".repeat(90_000)))
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
         assert listed()? == "#1 text box \"Short\" = \"Dear Ada\"\n#2 text box \"Endless\" = \"${"x".repeat(2000)}…\"\n"
+    }
+    f.els[endless.to_u64()].secret = ["AXStringForRange"]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == "Notes · window \"Main\" · 1 unreadable\n#1 text box \"Short\" = \"Dear Ada\"\n#2 text box \"Endless\" · value unknown\n"
     }
 }
 
@@ -770,5 +777,101 @@ test "something an app lists twice is listed once" {
     f.text(f.titled(1, "AXGroup", "Total"), "12 KB")
     f.twice = true
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 group \"Total\"\n  #2 text \"12 KB\"\n" }
+}
+
+test "what's gone by the time we get to it is looked for again, and missed if it stays away" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "People")
+    for name in ["Ada", "Bob"] { f.text(f.titled(table, "AXRow", ""), name) }
+    let save = f.titled(1, "AXButton", "Save")
+    // Row Bob is element 5.
+    for gone in [5u64, save.to_u64()] {
+        let g = f.clone()
+        g.els[gone].after = 300
+        provide { std.sys.Clock.Test, Ax.Fake(g.clone()) } {
+            assert listed()? == "#1 table \"People\"\n  #2 row \"Ada\"\n  #3 row \"Bob\"\n#4 button \"Save\"\n"
+            assert std.sys.Clock.now() == 300_000_000
+        }
+        g.els[gone].after = 60_000
+        provide { std.sys.Clock.Test, Ax.Fake(g) } {
+            assert printed(Limits {})?.starts_with("Notes · window \"Main\" · 1 unreadable\n")
+            assert std.sys.Clock.now() == 500_000_000
+        }
+    }
+}
+
+test "a window that has just closed makes way for the next one" {
+    let f = app_with("Main")
+    f.titled(1, "AXButton", "Save")
+    f.els[1].after = 200
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } { assert listed()? == "#1 button \"Save\"\n" }
+    f.els[1].after = 60_000
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
+        assert std.sys.Clock.now() == 500_000_000
+    }
+}
+
+test "a page inside a page that's still loading says so" {
+    for searches in [true, false] {
+        let f = Fake { searches, ..page_app() }
+        let inner = f.titled(3, "AXWebArea", "Payment")
+        f.els[inner.to_u64()].loading = true
+        // With nothing in it yet, there's nothing to wait for either.
+        provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+            assert printed(Limits {})?.starts_with("Notes · window \"Main\" · still loading\n")
+            assert std.sys.Clock.now() == 0
+        }
+        f.titled(inner, "AXButton", "Buy")
+        provide { std.sys.Clock.Test, Ax.Fake(f) } {
+            let out = printed(Limits {})?
+            assert out.starts_with("Notes · window \"Main\" · still loading\n") && out.contains("button \"Buy\"")
+        }
+    }
+}
+
+test "a row keeps what tells it apart, whatever is written in it" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "People")
+    let head = f.titled(table, "AXGroup", "")
+    for title in ["Name", "Status"] { f.add(head, Node { role: "AXButton", subrole: "AXSortButton", title: title.clone() }) }
+    f.header = .Some(head)
+    let rows: Vec<(str, Vec<str>)> = [
+        ("Ada", ["Status"])
+        ("Bob", ["Status"])
+        ("Ada", ["Ada", "Bob"])
+        ("Bob", ["Ada", "Bob"])
+        ("Ada Lovelace online", ["Ada Lovelace", "online"])
+        ("unread, Ada Lovelace, Status, 3:45 PM", ["Ada Lovelace", "3:45 PM"])
+        ("", ["Name", "Status"])
+    ]
+    for r in rows {
+        let row = f.titled(table, "AXRow", r.0)
+        for c in r.1 { f.text(f.titled(row, "AXCell", ""), c) }
+        f.titled(row, "AXButton", "Delete")
+    }
+    let day = f.titled(table, "AXRow", "")
+    f.text(f.titled(day, "AXCell", "Friday, January 1"), "1")
+    f.text(f.titled(day, "AXCell", "Free"), "2")
+    // Chromium names rows and cells after everything inside them, also what's in its controls.
+    let all = f.titled(table, "AXRow", "Select Ada medium Lunch?")
+    f.titled(f.titled(all, "AXCell", "Select"), "AXButton", "Select")
+    f.text(f.titled(all, "AXCell", "Ada"), "Ada")
+    f.valued(f.titled(all, "AXCell", "medium"), "AXPopUpButton", "", words("medium"))
+    f.titled(f.titled(all, "AXCell", "Lunch?"), "AXLink", "Lunch?")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        let said = [l.trim().clone() for l in listed()?.split("\n") if l.contains(" row")]
+        assert std.text.join(said, "\n") == """
+            #4 row "Ada · Status"
+            #6 row "Bob · Status"
+            #8 row "Ada · Bob"
+            #10 row "Bob · Ada · Bob"
+            #12 row "Ada Lovelace · online"
+            #14 row "unread, Ada Lovelace, Status, 3:45 PM"
+            #16 row "Name · Status"
+            #18 row "Friday, January 1 · Free · 2"
+            #19 row "Ada"
+            """
+    }
 }
 

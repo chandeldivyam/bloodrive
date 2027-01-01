@@ -128,8 +128,10 @@ static int32_t get(uint32_t h, const char *name, id *value) {
     return status(error);
 }
 
-// When the process began, in microseconds. 0 if there's no such process.
+// When the process began, in microseconds. 0 if that can't be told, and then `errno` says
+// whether that's because there's no such process.
 static uint64_t started_at(pid_t pid, struct proc_bsdinfo *info) {
+    errno = 0;
     if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, info, sizeof *info) != sizeof *info) return 0;
     return info->pbi_start_tvsec * 1000000 + info->pbi_start_tvusec;
 }
@@ -187,13 +189,24 @@ void bd_budget(double ms) {
 
 int32_t bd_late(void) { return now_ms() >= g_deadline; }
 
-// Flips a switch in an app, and tells whether the app confirms it. Electron says that it
-// worked and still reads as off afterwards. Chrome says that it failed, and reads as on.
-static BOOL flip(id app, NSString *name, BOOL on) {
+// Flips a switch in an app.
+static AXError flip(id app, NSString *name, BOOL on) {
     AXUIElementRef e = (__bridge AXUIElementRef)app;
     AXUIElementSetMessagingTimeout(e, 0.5);
-    AXError error = AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, on ? kCFBooleanTrue : kCFBooleanFalse);
-    return error == kAXErrorSuccess || [copy(e, name, &error) isEqual:@(on)];
+    return AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, on ? kCFBooleanTrue : kCFBooleanFalse);
+}
+
+// Turns a switch off, and tells whether it's certain to be off.
+static BOOL is_off(Switch *s) {
+    struct proc_bsdinfo info;
+    uint64_t started = started_at(s->pid, &info);
+    // An app that has quit since then has nothing left to turn off.
+    if (started ? started != s->started : errno == ESRCH) return YES;
+    // Electron always reads as off, so it also has to say that it did it. Chrome says that
+    // it can't, does it anyway, and reads as it is.
+    AXError error = flip(s->app, s->name, NO);
+    if (error != kAXErrorSuccess && error != kAXErrorNotImplemented) return NO;
+    return [copy((__bridge AXUIElementRef)s->app, s->name, &error) isEqual:@NO];
 }
 
 // Turns everything back off that we turned on. Writes the pids of the apps that don't
@@ -204,9 +217,7 @@ static uint32_t turn_off(int32_t *unsure, size_t most) {
         BOOL off = NO;
         for (int tries = 0; tries < 3 && !off; tries++) {
             if (tries) usleep(100000);
-            struct proc_bsdinfo info;
-            // An app that has quit since then has nothing left to turn off.
-            off = started_at(s->pid, &info) != s->started || flip(s->app, s->name, NO);
+            off = is_off(s);
         }
         if (off) continue;
         if (n < most) unsure[n] = s->pid;
@@ -266,7 +277,7 @@ static double turn_on(NSString *name) {
         g_switches = [NSMutableArray array];
         for (NSNumber *stop in @[@SIGHUP, @SIGINT, @SIGPIPE, @SIGTERM]) restore_when_stopped(stop.intValue);
     }
-    // Noted first: even if the app doesn't confirm it, it may be on.
+    // Noted first: whatever the app answers, it may be on.
     [g_switches addObject:s];
     flip(s->app, name, YES);
     return 0;

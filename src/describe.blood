@@ -209,8 +209,9 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
     let s = look.seen[i]
     let inner = around
     match role_of(s.node, look.seen[s.parent].node) {
-        // A cell can have a name that isn't written anywhere in it.
-        .Plain => if s.node.role == "AXCell" && !has_text(look, i) { say(mut d, look, s, label(s.node).to_owned(), around) }
+        .Plain => if s.node.role == "AXCell" && around.loose == .Line && !has_text(look, i) {
+            say(mut d, look, s, label(s.node).to_owned(), around)
+        }
         .Text => say(mut d, look, s, text_of(s), around)
         .Image => say(mut d, look, s, name_of(s), around)
         .Control(kind) => {
@@ -233,10 +234,8 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             // rows inside rows as well, so those are this deep already.
             let level = s.node.level.to_u64()
             let depth = around.depth + level - std.num.min(level, around.rows)
-            let heads = is_header(d, look, i, around.holder)
-            let name = if has_text(look, i) { "" } else { tidy(label(s.node)) }
-            let l = add(mut d, Line { handle: .Some(s.handle), depth, kind: "row", name, states })
-            inner = Around { depth: depth + 1, loose: if heads { .Drop } else { .Join(l) }, rows: around.rows + 1 }
+            let l = add(mut d, Line { handle: .Some(s.handle), depth, kind: "row", states })
+            inner = Around { depth: depth + 1, loose: .Join(l), rows: around.rows + 1 }
         }
         .Holder(kind) => {
             // A tooltip explains a group, and isn't what it's called.
@@ -255,13 +254,70 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             }
         }
     }
+    // The line of the row that this is, or that this is a cell of, and its name so far.
+    let row: Option<u64> = .None
+    let before = ""
+    if s.node.role is "AXRow" | "AXCell" { if inner.loose is .Join(l) {
+        row = .Some(l)
+        before = d.lines[l].name.clone()
+        d.lines[l].name = ""
+    } }
     let next = i + 1
     // A table says which rows it shows, and a text box how long its text is.
     let more = if next < look.seen.len() && look.seen[next].node.role is "AXTable" | "AXOutline" | "AXTextArea" { More {} } else { s.more }
     if more.above { let _ = add(mut d, Line { depth: inner.depth, kind: "more above" }) }
     while next < look.seen.len() && look.seen[next].parent == i { next = tell(mut d, look, next, inner) }
     if more.below { let _ = add(mut d, Line { depth: inner.depth, kind: "more below" }) }
+    if row is .Some(l) {
+        let heads = s.node.role == "AXRow" && is_header(d, look, i, around.holder)
+        let name = called(look, i, if heads { "" } else { d.lines[l].name })
+        d.lines[l].name = if before.is_empty() || name.is_empty() { "$before$name" } else { "$before · $name" }
+    }
     next
+}
+
+/// What to call a row or a cell with this text in it. An app can have a name for it that
+/// isn't written anywhere, and that may be all that tells it apart from the next one.
+priv fn called(look: Look, i: u64, text: str) -> str {
+    let name = tidy(label(look.seen[i].node))
+    let wanted = words_of(name)
+    if wanted.is_empty() { return text.clone() }
+    // The text starts with it.
+    let start: Vec<str> = []
+    for part in text.split(" · ") {
+        start.append_move(words_of(part))
+        if start == wanted { return text.clone() }
+    }
+    if !has_all(wanted, words_of(text)) { return "$name · $text" }
+    // Chromium makes the name of a row out of everything inside it. That's all listed
+    // already. But a row without any text still needs a name.
+    if text.is_empty() && look.seen[i].node.role == "AXRow" { return name }
+    let inside: Vec<str> = []
+    for j in i + 1..look.seen.len() {
+        let s = look.seen[j]
+        if s.parent < i { break }
+        inside.append_move(words_of(name_of(s)))
+        if s.node.role != "AXStaticText" { inside.append_move(words_of(text_of(s))) }
+    }
+    if has_all(inside, wanted) { text.clone() } else { name }
+}
+
+/// Whether all of `some` is in `all`, in the same order.
+priv fn has_all(all: Vec<str>, some: Vec<str>) -> bool {
+    let found: u64 = 0
+    for w in all { if found < some.len() && some[found] == w { found += 1 } }
+    found == some.len()
+}
+
+/// The words of a text, without what's between them.
+priv fn words_of(s: str) -> Vec<str> {
+    let out = [""]
+    for c in s.chars() {
+        if std.text.is_alphanumeric(c) { out[out.len() - 1].push_char(c) }
+        else if !out[out.len() - 1].is_empty() { out.push("") }
+    }
+    if out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+    out
 }
 
 /// Whether there's text anywhere inside element `i`.
@@ -274,18 +330,24 @@ priv fn has_text(look: Look, i: u64) -> bool {
     false
 }
 
-/// Whether all that a row says is what the columns above it are called. The Finder shows
-/// its column titles in a row, too.
+/// Whether a row only repeats the titles of the columns, and the rows it groups follow. The
+/// Finder has one of those.
 priv fn is_header(d: Draft, look: Look, i: u64, holder: Option<u64>) -> bool {
     let .Some(table) = holder else { return false }
     let titles = [l.name.clone() for l in d.lines[table..] if l.kind == "column"]
-    if titles.is_empty() || !has_text(look, i) { return false }
+    let written: Vec<str> = []
     for j in i + 1..look.seen.len() {
         let s = look.seen[j]
-        if s.parent < i { break }
-        if s.node.role == "AXStaticText" && !titles.contains(tidy(text_of(s))) { return false }
+        if s.parent < i {
+            return !titles.is_empty() && written == titles && s.node.role == "AXRow" && s.node.level > look.seen[i].node.level
+        }
+        match role_of(s.node, look.seen[s.parent].node) {
+            .Text => written.push(tidy(text_of(s)))
+            .Plain | .Image => {}
+            _ => return false
+        }
     }
-    true
+    false
 }
 
 /// Whether loose text goes into the name of a row.
