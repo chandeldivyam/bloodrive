@@ -8,4 +8,6 @@ export BLOOD_TOOLCHAIN=local
 "$blood" test
 "$blood" lint
 mkdir -p .build
+xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Cocoa -framework ApplicationServices mac/ax_test.m -o .build/ax_test
+.build/ax_test
 "$blood" build bloodrive.main -o .build/bloodrive

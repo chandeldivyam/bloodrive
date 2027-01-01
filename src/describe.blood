@@ -70,8 +70,22 @@ priv fn role_of(n: Node, parent: Node) -> Role {
         "AXPopover" => .Holder("popover")
         "AXMenu" => .Holder("menu")
         "AXGroup" | "AXRadioGroup" | "AXTabGroup" | "AXToolbar" => .Holder("group")
-        _ => .Plain
+        "AXWindow" | "AXScrollArea" | "AXSplitGroup" | "AXWebArea" | "AXCell" => .Plain
+        // There are more kinds than we know. If one has a name, it's listed as what macOS
+        // calls it: "AXLayoutItem" is a layout item.
+        _ => .Holder(unknown_kind(n.role))
     }
+}
+
+/// "AXLayoutItem" as "layout item". It comes from another app, so only its letters are taken.
+priv fn unknown_kind(role: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(std.text.strip_prefix(role, "AX") ?? role) {
+        if !std.text.is_ascii_alpha(b) || out.len() > 40 { continue }
+        if std.text.is_ascii_upper(b) && !out.is_empty() { out.push(" ") }
+        out.push_byte(std.text.ascii_lower(b) & 127)
+    }
+    if out.is_empty() { "element" } else { out }
 }
 
 /// What something is called. macOS leaves window buttons and some icons without a name.
@@ -185,9 +199,12 @@ priv struct Around { depth: u64 = 0, loose: Loose = .Line, holder: Option<u64> =
 
 /// The list while it's being written. `run` is the text that the last line ends with, as
 /// long as the sentence can go on.
-priv struct Draft { lines: Vec<Line> = [], run: Option<Run> = .None }
+priv struct Draft { lines: Vec<Line> = [], run: Option<Run> = .None, part: Option<Part> = .None }
 
 priv struct Run { text: str, parent: u64 }
+
+/// What was last added to the name of a line.
+priv struct Part { text: str, line: u64, image: bool }
 
 /// Turns what was found into lines: gives things names, leaves out what's said twice, and
 /// puts a row's buttons below the row.
@@ -208,10 +225,9 @@ priv fn add(mut d: Draft, move line: Line) -> u64 {
 priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
     let s = look.seen[i]
     let inner = around
-    match role_of(s.node, look.seen[s.parent].node) {
-        .Plain => if s.node.role == "AXCell" && around.loose == .Line && !has_text(look, i) {
-            say(mut d, look, s, label(s.node).to_owned(), around)
-        }
+    let alone = s.node.role == "AXCell" && around.loose == .Line
+    match if alone { Role.Holder("cell") } else { role_of(s.node, look.seen[s.parent].node) } {
+        .Plain => {}
         .Text => say(mut d, look, s, text_of(s), around)
         .Image => say(mut d, look, s, name_of(s), around)
         .Control(kind) => {
@@ -280,15 +296,15 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
 /// isn't written anywhere, and that may be all that tells it apart from the next one.
 priv fn called(look: Look, i: u64, text: str) -> str {
     let name = tidy(label(look.seen[i].node))
+    if name.is_empty() { return text.clone() }
     let wanted = words_of(name)
-    if wanted.is_empty() { return text.clone() }
-    // The text starts with it.
-    let start: Vec<str> = []
+    let written: Vec<str> = []
     for part in text.split(" · ") {
-        start.append_move(words_of(part))
-        if start == wanted { return text.clone() }
+        written.append_move(words_of(part))
+        // The text starts with it.
+        if written == wanted { return text.clone() }
     }
-    if !has_all(wanted, words_of(text)) { return "$name · $text" }
+    if !has_all(wanted, written) { return "$name · $text" }
     // Chromium makes the name of a row out of everything inside it. That's all listed
     // already. But a row without any text still needs a name.
     if text.is_empty() && look.seen[i].node.role == "AXRow" { return name }
@@ -309,25 +325,15 @@ priv fn has_all(all: Vec<str>, some: Vec<str>) -> bool {
     found == some.len()
 }
 
-/// The words of a text, without what's between them.
+/// The words of a text, to compare it with another. Everything in them counts, because a
+/// currency or an emoji can be all that differs. Only the commas of a list don't.
 priv fn words_of(s: str) -> Vec<str> {
-    let out = [""]
-    for c in s.chars() {
-        if std.text.is_alphanumeric(c) { out[out.len() - 1].push_char(c) }
-        else if !out[out.len() - 1].is_empty() { out.push("") }
+    let out: Vec<str> = []
+    for w in std.text.split_whitespace(s) {
+        let bare = std.text.trim_matches(w, ",")
+        out.push(if bare.is_empty() { w.clone() } else { bare })
     }
-    if out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
     out
-}
-
-/// Whether there's text anywhere inside element `i`.
-priv fn has_text(look: Look, i: u64) -> bool {
-    for j in i + 1..look.seen.len() {
-        let s = look.seen[j]
-        if s.parent < i { break }
-        if s.node.role == "AXStaticText" && says_something(text_of(s)) { return true }
-    }
-    false
 }
 
 /// Whether a row only repeats the titles of the columns, and the rows it groups follow. The
@@ -372,14 +378,15 @@ priv fn say(mut d: Draft, look: Look, s: Seen, text: str, around: Around) {
             }
         }
     }
-    // A bullet on its own isn't worth a line.
-    if !has_words(said) { return }
+    if is_decoration(said) { return }
     match around.loose {
         .Drop => {}
         .Join(l) => {
-            if d.lines[l].name == said { return }
+            // An icon is often called what's written next to it.
+            if d.part is .Some(p) { if p.line == l && p.text == said && (p.image || image) { return } }
             if !d.lines[l].name.is_empty() { d.lines[l].name.push(" · ") }
             d.lines[l].name.push(said)
+            d.part = .Some(Part { text: said, line: l, image })
         }
         .Line => {
             if around.holder is .Some(h) { if d.lines[h].name == said { return } }
@@ -399,9 +406,16 @@ priv fn flows(a: str, b: str, same_parent: bool) -> bool {
 
 priv fn is_space(b: u8) -> bool { b == 0x20 || (b >= 0x09 && b <= 0x0d) }
 
-priv fn has_words(s: str) -> bool {
-    for c in s.chars() { if std.text.is_alphanumeric(c) { return true } }
-    false
+/// Whether a text only separates others, like a bullet, or is a sign from an icon font,
+/// which means nothing without that font.
+priv fn is_decoration(s: str) -> bool {
+    for c in s.chars() {
+        let sign = ""
+        sign.push_char(c)
+        let from_a_font = (c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000
+        if !from_a_font && !"•·‣▪◦|/›»–—-,.:;".contains(sign) { return false }
+    }
+    true
 }
 
 /// Leaves out a text that is the name of the control next to it, a heading that's only a

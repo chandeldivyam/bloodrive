@@ -118,8 +118,9 @@ pub struct Look {
     app: App, window: str, seen: Vec<Seen>, extent: Extent
     /// How many questions about the window weren't answered.
     unreadable: u64
-    /// Something was gone by the time we got to it. Whatever took its place may be missing.
-    moved: bool
+    /// Something was gone by the time we got to it, or too busy to answer. Another look may
+    /// well get it.
+    unsettled: bool
 }
 
 /// Whether nothing visible is missing, as far as anyone can tell.
@@ -160,7 +161,7 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
     // Someone may switch apps while we wait. One look stays with one app.
     let target = if pid > 0 { pid } else { Ax.front() }
     let empty_since: Option<u64> = .None
-    let moved_since: Option<u64> = .None
+    let unsettled_since: Option<u64> = .None
     loop {
         let .Some(app) = Ax.app(target) else { fail .NoApp }
         let result = try look(move app, limits)
@@ -170,11 +171,11 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
             .Ok(found) => match found.extent {
                 .NotYet => now < limits.page_ms
                 .Empty => is_within(mut empty_since, now, limits.empty_ms)
-                _ => (found.moved && is_within(mut moved_since, now, limits.settle_ms))
+                _ => (found.unsettled && is_within(mut unsettled_since, now, limits.settle_ms))
                     || (has_unknowns(found) && will_tell(found.app, limits))
             }
             // When a window closes, it takes a moment until the one behind it has its place.
-            .Err(.NoWindow { .. }) => is_within(mut moved_since, now, limits.settle_ms)
+            .Err(.NoWindow { .. }) => is_within(mut unsettled_since, now, limits.settle_ms)
             .Err(_) => false
         }
         if !again || now >= limits.wait_ms { return result? }
@@ -220,13 +221,13 @@ priv fn look(move app: App, limits: Limits) -> Look needs { Ax } fails { SeeErro
     let w = Walk { limits }
     if (try start(mut w)) is .Err(_) { w.extent = .CutShort }
     if w.seen.is_empty() {
-        if Ax.late() || (w.unreadable > 0 && !w.moved) { fail .NotResponding { app: app.name } }
+        if Ax.late() || (w.unreadable > 0 && !w.gone) { fail .NotResponding { app: app.name } }
         fail .NoWindow { app: app.name }
     }
     let root = w.seen[0].node
     let window = if root.title.is_empty() { root.description.clone() } else { root.title.clone() }
     let extent = judge(w, app)
-    Look { app, window, seen: w.seen, extent, unreadable: w.unreadable, moved: w.moved }
+    Look { app, window, seen: w.seen, extent, unreadable: w.unreadable, unsettled: w.gone || w.busy }
 }
 
 priv fn start(mut w: Walk) needs { Ax } fails { Full } {
@@ -287,8 +288,9 @@ priv struct Walk {
     unreadable: u64 = 0
     /// Something in the window couldn't be read.
     missed: bool = false
-    /// Something was gone by the time we got to it.
-    moved: bool = false
+    /// Something was gone by the time we got to it, or too busy to answer.
+    gone: bool = false
+    busy: bool = false
     focused: Option<u32> = .None
     /// What we've been to. An app can list something twice, like a cell that spans several
     /// columns.
@@ -399,8 +401,12 @@ priv fn miss(mut w: Walk, e: AxError) fails { Full } {
 /// Counts a question that got no answer, because "we don't know" mustn't look like "there's
 /// nothing".
 priv fn unanswered(mut w: Walk, e: AxError) fails { Full } {
-    if e == .Late { fail Full {} }
-    if e == .Gone { w.moved = true }
+    match e {
+        .Late => fail Full {}
+        .Gone => w.gone = true
+        .Busy => w.busy = true
+        .Unsupported | .Failed => {}
+    }
     w.unreadable += 1
 }
 
@@ -460,7 +466,7 @@ priv fn children(mut w: Walk, h: u32) -> Vec<u32> needs { Ax } fails { Full } {
     // One more than we take tells whether there are more.
     let all = Ax.list(h, c"AXChildren", 0, PAGE + 1) catch { e => { miss(mut w, e)?; return [] } }
     if all.len() <= PAGE { return all }
-    let visible = Ax.list(h, c"AXVisibleChildren", 0, PAGE + 1) ?? []
+    let visible = noted(mut w, try Ax.list(h, c"AXVisibleChildren", 0, PAGE + 1))? ?? []
     if !visible.is_empty() { all = visible }
     shorten(mut w, mut all)
     all
@@ -475,7 +481,7 @@ priv fn shorten(mut w: Walk, mut list: Vec<u32>) {
 /// Reads a table or an outline. It tells which rows are on screen, so the others cost nothing.
 priv fn table(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
     if noted(mut w, try Ax.get(h, c"AXHeader"))? is .Some(.Some(header)) { visit(mut w, header, at)? }
-    let rows = Ax.list(h, c"AXVisibleRows", 0, PAGE + 1) ?? []
+    let rows = noted(mut w, try Ax.list(h, c"AXVisibleRows", 0, PAGE + 1))? ?? []
     if rows.is_empty() {
         for c in children(mut w, h)? { visit(mut w, c, at)? }
         return
