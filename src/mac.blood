@@ -35,6 +35,7 @@ priv extern service Shim {
     fn search(h: u32, mut out: [u32], mut count: u32) -> i32 = "bd_search"
     fn read(h: u32, mut facts: Facts, mut text: [u8]) -> i32 = "bd_read"
     fn value(h: u32, mut kind: u32, mut number: f64, mut text: [u8], mut spoken: u32, mut end: u32) -> i32 = "bd_value"
+    fn address(h: u32, mut text: [u8], mut end: u32) -> i32 = "bd_address"
     fn visible(h: u32, mut from: u64, mut count: u64) -> i32 = "bd_visible"
     fn text(h: u32, from: u64, count: u64, mut text: [u8], mut end: u32) -> i32 = "bd_text"
 }
@@ -179,6 +180,12 @@ layer Ax.Mac: Ax needs { Shim } {
         let code = Shim.value(h, mut kind, mut number, mut text.items.slice_mut(0, ROOM), mut spoken, mut end)
         if !has_answer(code)? { return .None }
         if kind == 1 { .Number(number) } else { .Text { text: text_at(text, 0, spoken), spoken: text_at(text, spoken, end) } }
+    }
+
+    fn address(h: u32) -> str fails { AxError } {
+        let text = Vec.filled<u8>(ROOM, 0)
+        let end: u32 = 0
+        if has_answer(Shim.address(h, mut text.items.slice_mut(0, ROOM), mut end))? { text_at(text, 0, end) } else { "" }
     }
 
     fn visible(h: u32) -> Option<Span> fails { AxError } {

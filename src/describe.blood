@@ -294,7 +294,8 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
     let listed = d.lines.len()
     let outer = d.row.clone()
     let stray = s.node.role == "AXCell" && around.loose == .Line
-    match if stray { Role.Holder("cell") } else { role_of(s.node, look.seen[s.parent].node) } {
+    let role = if stray { Role.Holder("cell") } else { role_of(s.node, look.seen[s.parent].node) }
+    match if s.hollow { Role.Plain } else { role } {
         .Plain => {}
         .Text => say(mut d, look, s, text_of(s), around)
         .Image => say(mut d, look, s, name_of(s), around)

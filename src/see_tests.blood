@@ -53,6 +53,8 @@ priv struct El {
     modal: bool = false
     /// It's a window that's in the Dock.
     minimized: bool = false
+    /// Where the page is from.
+    address: str = ""
     /// What the app won't tell about it, and for how many milliseconds: names of attributes.
     secret: Vec<str> = [], secret_for: u64 = 60_000
 }
@@ -190,6 +192,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         f.tell(h, "AXValue")?
         if e.node.role == "AXCheckBox" && std.sys.Clock.now() < f.states_after * 1_000_000 { .None } else { e.value.clone() }
     }
+    fn address(h: u32) -> str fails { AxError } { f.els[h.to_u64()].address.clone() }
     fn visible(_h: u32) -> Option<Span> fails { AxError } { .Some(Span { from: 5, count: 6 }) }
     fn text(h: u32, s: Span) -> str fails { AxError } {
         f.tell(h, "AXStringForRange")?

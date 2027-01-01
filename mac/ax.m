@@ -594,6 +594,18 @@ int32_t bd_value(uint32_t h, uint32_t *kind, double *number, uint8_t *text, size
     }
 }
 
+// Where a web page is from.
+int32_t bd_address(uint32_t h, uint8_t *text, size_t cap, uint32_t *end) {
+    @autoreleasepool {
+        id url;
+        int32_t code = get(h, "AXURL", &url);
+        if (code != READ_OK) return code;
+        if (![url isKindOfClass:NSURL.class]) return READ_NOTHING;
+        *end = put([url absoluteString], text, cap, 0, cap);
+        return READ_OK;
+    }
+}
+
 // Which characters of a text box are on screen.
 int32_t bd_visible(uint32_t h, uint64_t *from, uint64_t *count) {
     @autoreleasepool {
