@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [look]
+        part: [fill]
     runs-on: macos-26
     timeout-minutes: 5
     steps:

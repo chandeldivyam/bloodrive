@@ -30,6 +30,17 @@ look)
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/chrome-look "file://$F" >/dev/null 2>&1 &
   P=$!; sleep 6; echo "== Chrome, left alone"; limit 25 bin/search "$P"; echo "== Chrome, asked to wake"; limit 15 bin/search "$P" wake | head -4; screencapture -x out/chrome.png; kill -9 $P
   open -a Safari "$F"; P=$(pid_of Safari); sleep 6; echo "== Safari"; limit 30 bin/search "$P"; screencapture -x out/safari.png ;;
+fill)
+  # What wakes a browser's page, and what a page that isn't there yet looks like.
+  build fill; F="$PWD/web/form.html"; B=(--no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic)
+  C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  "$C" "${B[@]}" --user-data-dir=/tmp/c1 "file://$F" >/dev/null 2>&1 & P=$!; sleep 5
+  echo "== Chrome, left alone"; limit 10 bin/fill $P 4; echo "== Chrome, role asked"; limit 10 bin/fill $P 5 role; kill -9 $P
+  echo "== Chrome, role asked as it starts"; "$C" "${B[@]}" --user-data-dir=/tmp/c2 "file://$F" >/dev/null 2>&1 & P=$!; sleep 0.5; limit 12 bin/fill $P 8 role; kill -9 $P
+  echo "== Safari, from launch"; open -a Safari "$F"; limit 15 bin/fill "$(pid_of Safari)" 10 role; screencapture -x out/safari.png
+  echo "== Safari, next page"; open -a Safari "$PAGE"; limit 8 bin/fill "$(pid_of Safari)" 4; pkill -9 -x Safari; sleep 1
+  echo "== Safari, no page"; open -a Safari; limit 8 bin/fill "$(pid_of Safari)" 5; screencapture -x out/safari-empty.png
+  ls -d /Applications/Firefox.app && { echo "== Firefox"; open -a Firefox "$F"; limit 15 bin/fill "$(pid_of firefox)" 10 role; screencapture -x out/firefox.png; } ;;
 wake)
   git fetch -q --depth 1 origin step-1-see && git show FETCH_HEAD:scripts/bootstrap.sh > /tmp/b.sh && mkdir -p scripts && cp /tmp/b.sh scripts/bootstrap.sh && chmod +x scripts/bootstrap.sh
   B=$(scripts/bootstrap.sh | tail -1); cd wake; $B build wake.main -o ../bin/wake 2>&1 | grep -v 'ld: warning' | tail -5; cd ..
