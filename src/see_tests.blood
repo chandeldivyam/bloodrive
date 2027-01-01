@@ -1062,6 +1062,34 @@ test "what's written in something is listed, if it isn't called that" {
     }
 }
 
+test "a sign on a button is listed if it tells the button apart" {
+    let f = app_with("Main")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    for sign in ["$", "€", "£"] { f.text(f.titled(page, "AXLink", "Select currency"), sign) }
+    // These two do the same, and this one's name says it all.
+    for _ in 0..2 { f.text(f.titled(page, "AXButton", "Close"), "×") }
+    f.text(f.titled(page, "AXButton", "Menu"), "☰")
+    f.text(f.titled(page, "AXButton", "Amount"), "+")
+    f.titled(page, "AXButton", "Amount")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 link "Select currency"
+              #2 text "$"
+            #3 link "Select currency"
+              #4 text "€"
+            #5 link "Select currency"
+              #6 text "£"
+            #7 button "Close"
+            #8 button "Close"
+            #9 button "Menu"
+            #10 button "Amount"
+              #11 text "+"
+            #12 button "Amount"
+
+            """
+    }
+}
+
 test "a table that can't say which rows are visible isn't an empty one" {
     let f = app_with("Main")
     f.apart = true
@@ -1197,9 +1225,11 @@ test "a minimized window isn't the one to read" {
 
             """
     }
-    // Not even if the app still calls it its main window.
-    f.shown = []
+    // Not even if the app still calls it its main window, or if it's an alert.
     f.main = .Some(1)
+    f.els[1].modal = true
+    f.shown = in_front(0, frame)
+    f.els[menu.to_u64()].node.role = "AXGroup"
     f.add(0, Node { role: "AXWindow", title: "Open", frame: .Some(Rect { width: 300.0, height: 200.0 }) })
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == "Notes · window \"Open\" · everything visible\n" }
 }

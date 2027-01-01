@@ -311,7 +311,7 @@ priv fn front_window(mut w: Walk, shown: Vec<OnScreen>) -> Option<u32> needs { A
     let windows = noted(mut w, try Ax.list(0, c"AXWindows", 0, 16))? ?? []
     // Until an alert is closed, the app's other windows can't be used.
     if shown.len() > 1 {
-        for h in windows { if noted(mut w, try Ax.number(h, c"AXModal"))? == .Some(.Some(1.0)) { return .Some(h) } }
+        for h in windows { if noted(mut w, try Ax.number(h, c"AXModal"))? == .Some(.Some(1.0)) && !in_dock(mut w, h)? { return .Some(h) } }
     }
     if noted(mut w, try Ax.get(0, c"AXMainWindow"))? is .Some(.Some(h)) { if !in_dock(mut w, h)? { return .Some(h) } }
     for h in windows { if !in_dock(mut w, h)? { return .Some(h) } }

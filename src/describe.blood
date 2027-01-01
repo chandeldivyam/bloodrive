@@ -204,11 +204,15 @@ priv struct Around { depth: u64 = 0, loose: Loose = .Line, holder: Option<u64> =
 
 /// The list while it's being written. `run` is the text that the last line ends with, as
 /// long as the sentence can go on. `sign` is what we left out of a cell, like a dash, in case
-/// that's all there is in it.
+/// that's all there is in it. `signs` are the lines that only have a sign on a control.
 priv struct Draft {
     lines: Vec<Line> = [], run: Option<Run> = .None, part: Option<Part> = .None
-    row: Cells = Cells {}, sign: Option<str> = .None
+    row: Cells = Cells {}, sign: Option<str> = .None, signs: Vec<Sign> = []
 }
+
+/// Line `i` is on the control in line `on`.
+@derive(Copy)
+priv struct Sign { i: u64, on: u64 }
 
 priv struct Run { text: str, parent: u64 }
 
@@ -246,8 +250,21 @@ pub fn describe(look: Look) -> Vec<Line> {
     let d = Draft {}
     let i: u64 = 1
     while i < look.seen.len() { i = tell(mut d, look, i, Around {}) }
-    without_repeats(d.lines)
+    without_repeats(d.lines, [s.i for s in d.signs if !tells_apart(d, s)])
 }
+
+/// Whether there's another control that's called the same and has other signs on it. If not,
+/// the name says it all.
+priv fn tells_apart(d: Draft, s: Sign) -> bool {
+    let signs = signs_on(d, s.on)
+    for j in 0..d.lines.len() {
+        let same = j != s.on && d.lines[j].kind == d.lines[s.on].kind && d.lines[j].name == d.lines[s.on].name
+        if same && signs_on(d, j) != signs { return true }
+    }
+    false
+}
+
+priv fn signs_on(d: Draft, on: u64) -> Vec<str> { [d.lines[s.i].name.clone() for s in d.signs if s.on == on] }
 
 priv fn add(mut d: Draft, move line: Line) -> u64 {
     d.run = .None
@@ -495,9 +512,11 @@ priv fn say(mut d: Draft, look: Look, s: Seen, text: str, around: Around) {
         }
         .Line | .Below(_) => {
             if around.holder is .Some(h) { if d.lines[h].name == said { return } }
-            // A card can be a link called "Open", whatever is written on it. But the sign on
-            // a button is what its name explains.
-            if around.loose is .Below(l) { if !has_words(said) || has_part(d.lines[l].name, said) { return } }
+            // A card can be a link called "Open", whatever is written on it.
+            if around.loose is .Below(l) {
+                if has_part(d.lines[l].name, said) { return }
+                if !has_words(said) { d.signs.push(Sign { i: d.lines.len(), on: l }) }
+            }
             let kind = if image { "image" } else { "text" }
             let _ = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name: said })
             if !image { d.run = .Some(Run { text: text.clone(), parent: s.parent }) }
@@ -562,15 +581,16 @@ priv fn ends_in_word(s: str) -> bool {
 }
 
 /// Leaves out a text that is the name of the control next to it, a heading that's only a
-/// link, a row that only groups the ones below it, and a second "more below". What was
-/// inside moves up.
-priv fn without_repeats(lines: Vec<Line>) -> Vec<Line> {
+/// link, a row that only groups the ones below it, a second "more below", and `needless`
+/// lines. What was inside moves up.
+priv fn without_repeats(lines: Vec<Line>, needless: Vec<u64>) -> Vec<Line> {
     let out: Vec<Line> = []
     // How deep the lines around this one were.
     let around: Vec<u64> = []
     for i in 0..lines.len() {
         let l = lines[i]
         while !around.is_empty() && around[around.len() - 1] >= l.depth { around.truncate(around.len() - 1) }
+        if needless.contains(i) { continue }
         if l.kind == "text" && ((i > 0 && labels(l, lines[i - 1])) || (i + 1 < lines.len() && labels(l, lines[i + 1]))) { continue }
         if l.kind == "heading" && i + 1 < lines.len() && lines[i + 1].depth > l.depth && lines[i + 1].name == l.name { continue }
         if l.kind == "row" && l.name.is_empty() && l.states.is_empty() && i + 1 < lines.len()
