@@ -269,6 +269,17 @@ test "choices say which one is selected, whichever way their text is kept" {
     }
 }
 
+test "a text says what it means, if the app tells" {
+    let f = app_with("Main")
+    for meaning in ["Software Update Available, 1 new item", "Unread"] {
+        let h = f.add(1, Node { role: "AXStaticText", description: meaning.clone() })
+        f.els[h.to_u64()].value = words("1")
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 text \"Software Update Available, 1 new item\"\n#2 text \"Unread: 1\"\n"
+    }
+}
+
 test "a dialog is called a dialog, and its heading isn't repeated" {
     let f = app_with("Main")
     let dialog = f.add(1, Node { role: "AXGroup", subrole: "AXApplicationDialog", description: "Delete?" })

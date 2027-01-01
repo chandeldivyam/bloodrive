@@ -101,9 +101,13 @@ priv fn text_of(s: Seen) -> str {
         .Number(n) => plain(n)
         .None => ""
     }
+    if s.node.role != "AXStaticText" { return out }
     // Safari keeps the text of a choice in its title.
-    if out.is_empty() && s.node.role == "AXStaticText" { out.push(label(s.node)) }
-    out
+    if out.is_empty() { return label(s.node).to_owned() }
+    // An app can tell more about a text than it shows, such as what a lone number counts.
+    let meaning = s.node.description
+    if !says_something(meaning) || out.contains(meaning) { return out }
+    if meaning.contains(out) { meaning.clone() } else { "$meaning: $out" }
 }
 
 /// A date without its time if that's midnight, and a time without its date if there's none.
