@@ -70,7 +70,7 @@ priv fn text_at(buf: Vec<u8>, from: u32, to: u32) -> str {
     std.text.from_utf8_lossy(buf.view_of()[from.to_u64()..to.to_u64()])
 }
 
-priv fn check(code: i32) fails { AxError } {
+priv fn expect_ok(code: i32) fails { AxError } {
     match code {
         0 => {}
         1 => fail .Gone
@@ -84,7 +84,7 @@ priv fn check(code: i32) fails { AxError } {
 /// Whether there is an answer. 6 means that the element has no such thing.
 priv fn has_answer(code: i32) -> bool fails { AxError } {
     if code == 6 { return false }
-    check(code)?
+    expect_ok(code)?
     true
 }
 
@@ -150,14 +150,14 @@ layer Ax.Mac: Ax needs { Shim } {
 
     fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
         let out: u64 = 0
-        check(Shim.count(h, name, mut out))?
+        expect_ok(Shim.count(h, name, mut out))?
         out
     }
 
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
         let out = Vec.filled<u32>(most, 0)
         let count: u32 = 0
-        check(Shim.list(h, name, from, mut out.items.slice_mut(0, most), mut count))?
+        expect_ok(Shim.list(h, name, from, mut out.items.slice_mut(0, most), mut count))?
         out.truncate(count.to_u64())
         out
     }
@@ -165,7 +165,7 @@ layer Ax.Mac: Ax needs { Shim } {
     fn search(h: u32, most: u64) -> Vec<u32> fails { AxError } {
         let out = Vec.filled<u32>(most, 0)
         let count: u32 = 0
-        check(Shim.search(h, mut out.items.slice_mut(0, most), mut count))?
+        expect_ok(Shim.search(h, mut out.items.slice_mut(0, most), mut count))?
         out.truncate(count.to_u64())
         out
     }
@@ -173,7 +173,7 @@ layer Ax.Mac: Ax needs { Shim } {
     fn read(h: u32) -> Node fails { AxError } {
         let f = Facts {}
         let text = Vec.filled<u8>(ROOM, 0)
-        check(Shim.read(h, mut f, mut text.items.slice_mut(0, ROOM)))?
+        expect_ok(Shim.read(h, mut f, mut text.items.slice_mut(0, ROOM)))?
         Node {
             role: text_at(text, 0, f.end_role)
             subrole: text_at(text, f.end_role, f.end_subrole)
@@ -216,7 +216,7 @@ layer Ax.Mac: Ax needs { Shim } {
     fn text(h: u32, s: Span) -> str fails { AxError } {
         let text = Vec.filled<u8>(ROOM, 0)
         let end: u32 = 0
-        check(Shim.text(h, s.from, s.count, mut text.items.slice_mut(0, ROOM), mut end))?
+        expect_ok(Shim.text(h, s.from, s.count, mut text.items.slice_mut(0, ROOM), mut end))?
         text_at(text, 0, end)
     }
 }
