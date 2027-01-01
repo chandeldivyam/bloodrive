@@ -58,6 +58,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
         defer put_back()
         let took: Vec<f64> = []
         let first = ""
+        let numbers = Numbers {}
         let changed: u64 = 0
         let incomplete: u64 = 0
         for i in 0..o.times {
@@ -65,7 +66,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
             let look = see(o.pid, Limits {}) catch {
                 e => { std.sys.Stdio.eprintln(explain(e)); return 1 }
             }
-            let list = render(look, describe(look))
+            let lines = describe(look)
+            numbers.give(mut lines)
+            let list = render(look, lines)
             took.push(timer.elapsed_ns().to_f64() / 1.0e6)
             if i == 0 { std.sys.Stdio.write_out(list)?; first = list } else {
                 if list != first { changed += 1 }

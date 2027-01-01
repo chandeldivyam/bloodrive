@@ -84,6 +84,10 @@ look native "$(pid_in "$out/native.pid")" 100
 steady native
 same native fixture/native.txt "$out/native.first.txt"
 same native fixture/native.txt "$out/native.txt"
+.build/fixture sheet > "$out/sheet.pid" &
+look sheet "$(pid_in "$out/sheet.pid")" 30
+steady sheet
+same sheet fixture/sheet.txt "$out/sheet.txt"
 for page in form mail; do
     .build/fixture web "fixture/$page.html" > "$out/$page.pid" &
     look "$page" "$(pid_in "$out/$page.pid")" 30
@@ -184,6 +188,15 @@ if [ "${1:-}" = electron ]; then
 fi
 
 if [ "${1:-}" = apps ]; then
+    for front in alert menu; do
+        .build/fixture "$front" > "$out/$front.pid" &
+        pid=$(pid_in "$out/$front.pid")
+        sleep 1
+        look "$front" "$pid" 30
+        steady "$front"
+        same "$front" "fixture/$front.txt" "$out/$front.txt"
+        kill "$pid"
+    done
     chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     for page in form mail; do
         "$chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic \

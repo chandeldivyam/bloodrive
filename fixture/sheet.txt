@@ -1,0 +1,4 @@
+fixture · sheet on window "Projects" · everything visible
+#1 text "New project"
+#2 field "Project name" = "Untitled"
+#3 button "Create"

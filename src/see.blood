@@ -42,8 +42,13 @@ pub enum AxError {
     Failed
 }
 
+/// A window that's on screen. `number` is what macOS calls it. Menus have the layer `MENUS`.
+@derive(Copy)
+pub struct OnScreen { number: u32, layer: i32 = 0, frame: Rect }
+
 /// Read access to other apps. `Ax.Mac` is the real one, and tests use a made-up app.
-/// Elements are numbers. 0 is the app, and the others get theirs when they're first found.
+/// Elements are numbers. 0 is the app that's being read, and the others get theirs when
+/// they're first found. They keep it, and no other element ever gets it.
 /// An answer of `.None` means that the element has no such thing. Not getting an answer is
 /// an `AxError`, and the two must never be mixed up.
 pub service Ax {
@@ -53,7 +58,7 @@ pub service Ax {
     /// Whether the app comes with a file matching this pattern, which starts from the
     /// folder its program is in.
     fn has(pid: i32, pattern: std.ffi.CStr) -> bool
-    /// Starts a new time limit and forgets every element but the app.
+    /// Starts a new time limit.
     fn budget(ms: u64)
     fn late() -> bool
     /// Turns on something the app does only when asked, and says how many milliseconds ago
@@ -67,6 +72,14 @@ pub service Ax {
     /// Whether an element lists an attribute as its own. Web pages also answer for ones
     /// they don't have.
     fn offers(h: u32, name: std.ffi.CStr) -> bool fails { AxError }
+    /// Whether an element can be pressed, or take the focus.
+    fn usable(h: u32) -> bool fails { AxError }
+    /// What the app has at this place on the screen.
+    fn at(x: f64, y: f64) -> Option<u32> fails { AxError }
+    /// The app's windows on screen, from front to back. Sheets and menus have their own.
+    fn windows() -> Vec<OnScreen>
+    /// The last thing of this kind directly inside an element.
+    fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError }
     fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError }
     /// At most `most` elements of a list, such as the children, from place `from` on.
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError }
@@ -86,6 +99,8 @@ pub struct Seen {
     rows: Option<Rows> = .None, range: Option<Range> = .None, more: More = More {}
     /// A row in an outline that has more rows inside and isn't showing them.
     closed: bool = false
+    /// A cell that's used by itself, like a day in a calendar. In other tables, that's the row.
+    alone: bool = false
 }
 
 /// Which of a table's rows are on screen. `first` is there only if the others follow it
@@ -114,8 +129,13 @@ pub enum Extent {
     Empty
 }
 
+/// What the list is of. While a sheet or a menu is open, nothing behind it can be used.
+@derive(Copy, Eq, Show)
+pub enum Front { Window, Sheet, Menu }
+
 pub struct Look {
-    app: App, window: str, seen: Vec<Seen>, extent: Extent
+    /// `window` is the title of the window, also if `front` is something in front of it.
+    app: App, window: str, front: Front = .Window, seen: Vec<Seen>, extent: Extent
     /// How many questions about the window weren't answered.
     unreadable: u64
     /// Something was gone by the time we got to it, or too busy to answer. Another look may
@@ -224,27 +244,75 @@ priv fn look(move app: App, limits: Limits) -> Look needs { Ax } fails { SeeErro
         if Ax.late() || (w.unreadable > 0 && !w.gone) { fail .NotResponding { app: app.name } }
         fail .NoWindow { app: app.name }
     }
-    let root = w.seen[0].node
-    let window = if root.title.is_empty() { root.description.clone() } else { root.title.clone() }
+    let window = if w.behind is .Some(title) { title.clone() } else { title_of(w.seen[0].node) }
     let extent = judge(w, app)
-    Look { app, window, seen: w.seen, extent, unreadable: w.unreadable, unsettled: w.gone || w.busy }
+    Look { app, window, front: w.front, seen: w.seen, extent, unreadable: w.unreadable, unsettled: w.gone || w.busy }
 }
+
+priv fn title_of(window: Node) -> str { if window.title.is_empty() { window.description.clone() } else { window.title.clone() } }
 
 priv fn start(mut w: Walk) needs { Ax } fails { Full } {
     // Chrome and Electron prepare their web pages once someone asks for the app's own role.
     let _ = noted(mut w, try Ax.get(0, c"AXRole"))?
-    let .Some(window) = front_window(mut w)? else { return }
+    let windows = Ax.windows()
+    let window = front_window(mut w, windows)?
+    let front = window
+    // Sheets and menus are windows of their own. Most of the time, there's only one window.
+    if windows.len() > 1 {
+        for o in windows {
+            if o.layer != MENUS { continue }
+            if menu_in(mut w, o)? is .Some(menu) { front = .Some(menu); w.front = .Menu; break }
+        }
+        if w.front == .Window { front = sheet_on(mut w, window)? }
+    }
+    let .Some(root) = front else { return }
+    if w.front != .Window {
+        w.behind = .Some("")
+        if window is .Some(h) { if noted(mut w, try Ax.read(h))? is .Some(n) { w.behind = .Some(title_of(n)) } }
+    }
     // Table cells all claim to have the focus. What the app itself names is right.
     w.focused = noted(mut w, try Ax.get(0, c"AXFocusedUIElement"))? ?? .None
-    visit(mut w, window, At { parent: 0, clip: EVERYWHERE, depth: 0 })?
+    visit(mut w, root, At { parent: 0, clip: EVERYWHERE, depth: 0 })?
 }
 
-priv fn front_window(mut w: Walk) -> Option<u32> needs { Ax } fails { Full } {
-    // An app that isn't in front has no focused window, and sometimes no main one.
-    for name in [c"AXFocusedWindow", c"AXMainWindow"] {
-        if noted(mut w, try Ax.get(0, name))? is .Some(.Some(window)) { return .Some(window) }
+/// The menu in one of the app's windows. An app can put other things in such windows, too.
+priv fn menu_in(mut w: Walk, o: OnScreen) -> Option<u32> needs { Ax } fails { Full } {
+    for share in [0.5f64, 0.25, 0.75] {
+        let hit = noted(mut w, try Ax.at(o.frame.x + o.frame.width / 2.0, o.frame.y + o.frame.height * share))? ?? .None
+        // From a menu item to its menu. A submenu is inside an item of the menu before.
+        let menu: Option<u32> = .None
+        for _ in 0..20 {
+            let .Some(h) = hit else { break }
+            let .Some(n) = noted(mut w, try Ax.read(h))? else { break }
+            if n.role == "AXMenu" { menu = .Some(h) } else if n.role != "AXMenuItem" { break }
+            hit = noted(mut w, try Ax.get(h, c"AXParent"))? ?? .None
+        }
+        if menu is .Some(_) { return menu }
     }
-    let windows = noted(mut w, try Ax.list(0, c"AXWindows", 0, 1))? ?? []
+    .None
+}
+
+/// The sheet on a window, or else the window. A sheet can have a sheet of its own.
+priv fn sheet_on(mut w: Walk, window: Option<u32>) -> Option<u32> needs { Ax } fails { Full } {
+    let front = window
+    for _ in 0..4 {
+        let .Some(h) = front else { break }
+        let .Some(sheet) = noted(mut w, try Ax.last(h, c"AXSheet"))? ?? .None else { break }
+        front = .Some(sheet)
+        w.front = .Sheet
+    }
+    front
+}
+
+priv fn front_window(mut w: Walk, shown: Vec<OnScreen>) -> Option<u32> needs { Ax } fails { Full } {
+    // An app that isn't in front has no focused window, and sometimes no main one.
+    if noted(mut w, try Ax.get(0, c"AXFocusedWindow"))? is .Some(.Some(window)) { return .Some(window) }
+    let windows = noted(mut w, try Ax.list(0, c"AXWindows", 0, 16))? ?? []
+    // Until an alert is closed, the app's other windows can't be used.
+    if shown.len() > 1 {
+        for h in windows { if noted(mut w, try Ax.number(h, c"AXModal"))? == .Some(.Some(1.0)) { return .Some(h) } }
+    }
+    if noted(mut w, try Ax.get(0, c"AXMainWindow"))? is .Some(.Some(window)) { return .Some(window) }
     if windows.is_empty() { .None } else { .Some(windows[0]) }
 }
 
@@ -281,8 +349,14 @@ priv fn judge(w: Walk, app: App) -> Extent needs { Ax } {
     if late { .CutShort } else { .Everything }
 }
 
+/// The layer of menus, as macOS numbers them.
+priv const MENUS: i32 = 101
+
 priv struct Walk {
     limits: Limits
+    front: Front = .Window
+    /// The title of the window behind a sheet or a menu.
+    behind: Option<str> = .None
     seen: Vec<Seen> = []
     extent: Extent = .Everything
     unreadable: u64 = 0
@@ -374,7 +448,7 @@ priv fn visit(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
     if node.role == "AXScrollBar" { return scrolled(mut w, h, node, at.parent)? }
 
     let me = w.seen.len()
-    keep(mut w, h, at.parent, move node)?
+    keep(mut w, h, at, move node)?
     if at.depth >= w.limits.depth { w.extent = .CutShort; return }
     let next = At { parent: me, clip, depth: at.depth + 1, in_page: at.in_page }
     match inside {
@@ -419,7 +493,7 @@ priv fn noted<T>(mut w: Walk, move answer: Result<T, AxError>) -> Option<T> fail
 }
 
 /// Adds an element to the list, with its value if it's the kind that has one.
-priv fn keep(mut w: Walk, h: u32, parent: u64, move node: Node) needs { Ax } fails { Full } {
+priv fn keep(mut w: Walk, h: u32, at: At, move node: Node) needs { Ax } fails { Full } {
     if w.seen.len() >= w.limits.elements { fail Full {} }
     let value = noted(mut w, try value_of(h, node))? ?? .Unknown
     let range: Option<Range> = .None
@@ -432,7 +506,16 @@ priv fn keep(mut w: Walk, h: u32, parent: u64, move node: Node) needs { Ax } fai
     if node.subrole == "AXOutlineRow" && node.open == .Some(false) {
         closed = noted(mut w, try Ax.offers(h, c"AXExpanded"))? ?? false
     }
-    w.seen.push(Seen { handle: h, parent, node, value, range, closed })
+    let alone = node.role == "AXCell" && is_alone(mut w, h, at, node)?
+    w.seen.push(Seen { handle: h, parent: at.parent, node, value, range, closed, alone })
+}
+
+/// Whether a cell is used by itself. Cells in native tables aren't asked, because they can't
+/// be, and there can be hundreds.
+priv fn is_alone(mut w: Walk, h: u32, at: At, cell: Node) -> bool needs { Ax } fails { Full } {
+    // Selecting a row can select all of its cells as well.
+    if cell.selected && !w.seen[at.parent].node.selected { return true }
+    at.in_page && (noted(mut w, try Ax.usable(h))? ?? false)
 }
 
 priv fn value_of(h: u32, n: Node) -> Value needs { Ax } fails { AxError } {
@@ -565,7 +648,7 @@ priv fn arrange(mut w: Walk, h: u32, hits: Vec<u32>, at: At) needs { Ax } fails 
             if hit != h && shows(node, at.clip) && !is_whole(w.seen[around].node) {
                 let me = w.seen.len()
                 if node.role == "AXWebArea" { still_loading(mut w, hit, .Loading)? }
-                keep(mut w, hit, around, move node)?
+                keep(mut w, hit, At { parent: around, ..at }, move node)?
                 around = me
             }
         }

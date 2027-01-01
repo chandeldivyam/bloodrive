@@ -25,6 +25,10 @@ list "Contacts"
   option "Grace Hopper" · selected
 text "Overview"
 text "Activity"
+table "January"
+  row "1 · 2 · 3"
+    cell "1"
+    cell "2" · selected
 link "A heading that is a link"
 link "Blue bicycle $120 Save"
   button "Save"

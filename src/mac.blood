@@ -9,6 +9,10 @@ priv struct Facts {
     end_description: u32 = 0, end_placeholder: u32 = 0, end_help: u32 = 0
 }
 
+/// Matches `BDWindow` in `mac/ax.m`.
+@repr(C) @derive(Copy)
+priv struct Window { x: f64 = 0.0, y: f64 = 0.0, width: f64 = 0.0, height: f64 = 0.0, number: u32 = 0, layer: i32 = 0 }
+
 priv extern service Shim {
     fn trusted() -> i32 = "bd_trusted"
     fn front() -> i32 = "bd_front"
@@ -21,6 +25,10 @@ priv extern service Shim {
     fn get(h: u32, name: std.ffi.CStr, mut out: u32) -> i32 = "bd_get"
     fn number(h: u32, name: std.ffi.CStr, mut out: f64) -> i32 = "bd_number"
     fn offers(h: u32, name: std.ffi.CStr) -> i32 = "bd_offers"
+    fn usable(h: u32) -> i32 = "bd_usable"
+    fn at(x: f64, y: f64, mut out: u32) -> i32 = "bd_at"
+    fn windows(mut out: [Window]) -> u32 = "bd_windows"
+    fn last(h: u32, role: std.ffi.CStr, mut out: u32) -> i32 = "bd_last"
     fn count(h: u32, name: std.ffi.CStr, mut out: u64) -> i32 = "bd_count"
     fn list(h: u32, name: std.ffi.CStr, from: u64, mut out: [u32], mut count: u32) -> i32 = "bd_list"
     fn search(h: u32, mut out: [u32], mut count: u32) -> i32 = "bd_search"
@@ -98,6 +106,24 @@ layer Ax.Mac: Ax needs { Shim } {
     }
 
     fn offers(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { has_answer(Shim.offers(h, name))? }
+    fn usable(h: u32) -> bool fails { AxError } { has_answer(Shim.usable(h))? }
+
+    fn at(x: f64, y: f64) -> Option<u32> fails { AxError } {
+        let out: u32 = 0
+        if has_answer(Shim.at(x, y, mut out))? { .Some(out) } else { .None }
+    }
+
+    fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        let out: u32 = 0
+        if has_answer(Shim.last(h, role, mut out))? { .Some(out) } else { .None }
+    }
+
+    fn windows() -> Vec<OnScreen> {
+        let out = Vec.filled<Window>(64, Window {})
+        let n = Shim.windows(mut out.items.slice_mut(0, 64))
+        [OnScreen { number: w.number, layer: w.layer, frame: Rect { x: w.x, y: w.y, width: w.width, height: w.height } }
+            for w in out[..n.to_u64()]]
+    }
 
     fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
         let out: u64 = 0
