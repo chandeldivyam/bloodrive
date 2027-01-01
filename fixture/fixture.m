@@ -272,9 +272,6 @@ int main(int argc, char **argv) {
         [main orderBack:nil];
         [other orderBack:nil];
         if ([mode isEqual:@"sheet"]) openSheet(main);
-        // These two stay open, so nothing after them gets to run.
-        if ([mode isEqual:@"alert"]) after(200, ^{ openAlert(); });
-        if ([mode isEqual:@"menu"]) after(200, ^{ [popupIn(main.contentView) performClick:nil]; });
         // A page that stalls has to be looked at while it's loading.
         after(stalls ? 0 : 500, ^{
             // Stop rather than run while holding someone's keyboard.
@@ -282,6 +279,9 @@ int main(int argc, char **argv) {
             printf("%d\n", getpid());
             fflush(stdout);
             if ([mode isEqual:@"frozen"]) sleep(30);
+            // These two go on until they're closed.
+            if ([mode isEqual:@"alert"]) openAlert();
+            if ([mode isEqual:@"menu"]) [popupIn(main.contentView) performClick:nil];
             if (stalls) stall((WKWebView *)main.contentView, argc > 3 ? atoi(argv[3]) : 0);
         });
         after(120000, ^{ exit(0); });

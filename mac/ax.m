@@ -344,21 +344,29 @@ int32_t bd_offers(uint32_t h, const char *name) {
     }
 }
 
-// Whether an element can be used by itself: it offers a press, or it can take the focus.
-// READ_NOTHING means neither.
-int32_t bd_usable(uint32_t h) {
+// Whether an element offers an action, such as being pressed. READ_NOTHING means it doesn't.
+int32_t bd_can(uint32_t h, const char *action) {
     @autoreleasepool {
         AXUIElementRef e = ready(h);
         if (!e) return READ_LATE;
-        Boolean focus = false;
-        AXError error = AXUIElementIsAttributeSettable(e, kAXFocusedAttribute, &focus);
-        if (error != kAXErrorSuccess && !is_none(error)) return status(error);
-        if (error == kAXErrorSuccess && focus) return READ_OK;
         CFArrayRef names = NULL;
-        error = AXUIElementCopyActionNames(e, &names);
+        AXError error = AXUIElementCopyActionNames(e, &names);
         NSArray *all = CFBridgingRelease(names);
-        if (error != kAXErrorSuccess && !is_none(error)) return status(error);
-        return [all containsObject:(__bridge NSString *)kAXPressAction] ? READ_OK : READ_NOTHING;
+        if (is_none(error)) return READ_NOTHING;
+        if (error != kAXErrorSuccess) return status(error);
+        return [all containsObject:@(action)] ? READ_OK : READ_NOTHING;
+    }
+}
+
+// Whether others may change an attribute of an element. READ_NOTHING means they can't.
+int32_t bd_settable(uint32_t h, const char *name) {
+    @autoreleasepool {
+        AXUIElementRef e = ready(h);
+        if (!e) return READ_LATE;
+        Boolean can = false;
+        AXError error = AXUIElementIsAttributeSettable(e, (__bridge CFStringRef)@(name), &can);
+        if (is_none(error) || (error == kAXErrorSuccess && !can)) return READ_NOTHING;
+        return status(error);
     }
 }
 

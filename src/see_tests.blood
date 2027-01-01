@@ -43,8 +43,8 @@ priv struct El {
     after: u64 = 0
     /// It's a page that hasn't finished loading.
     loading: bool = false
-    /// It can take the focus or be pressed.
-    usable: bool = false
+    /// What can be done with it: names of actions, and of attributes that can be set.
+    can: Vec<str> = []
     /// It's an alert that has to be closed first.
     modal: bool = false
     /// What the app won't tell about it, and for how many milliseconds: names of attributes.
@@ -131,7 +131,8 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         }
     }
     fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can_open }
-    fn usable(h: u32) -> bool fails { AxError } { f.els[h.to_u64()].usable }
+    fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(action.to_str() ?? "") }
+    fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(name.to_str() ?? "") }
     fn windows() -> Vec<OnScreen> { f.shown.clone() }
     fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError } {
         let found: Option<u32> = .None
@@ -1177,7 +1178,7 @@ test "a day in a calendar has its own number, and a cell that's only part of a r
         for day in 0..2 {
             let cell = f.add(row, Node { role: "AXCell", selected: week + day == 1 && day == 1 })
             f.text(cell, "${week * 2 + day + 1}")
-            f.els[cell.to_u64()].usable = true
+            f.els[cell.to_u64()].can = [if week == 0 { "AXFocused" } else { "AXPress" }]
         }
     }
     // Here, only the first one can be used by itself.
@@ -1185,11 +1186,11 @@ test "a day in a calendar has its own number, and a cell that's only part of a r
     for text in ["5", "holiday", ""] {
         let cell = f.add(row, Node { role: "AXCell" })
         if !text.is_empty() { f.text(cell, text) }
-        f.els[cell.to_u64()].usable = text == "5"
+        if text == "5" { f.els[cell.to_u64()].can = ["AXFocused"] }
     }
     // And here there's nothing in them.
     let last = f.add(days, Node { role: "AXRow" })
-    for _ in 0..2 { f.els[f.add(last, Node { role: "AXCell" }).to_u64()].usable = true }
+    for _ in 0..2 { f.els[f.add(last, Node { role: "AXCell" }).to_u64()].can = ["AXFocused"] }
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         assert listed()? == """
             #1 table "January"
@@ -1216,12 +1217,17 @@ test "in a selected row, the cells aren't used by themselves" {
     f.text(f.add(first, Node { role: "AXCell", selected: true }), "Ada")
     let second = f.add(table, Node { role: "AXRow" })
     f.text(f.add(second, Node { role: "AXCell", selected: true }), "Grace")
+    // In a native table, we don't even ask. It would take too long.
+    let third = f.add(f.add(table, Node { role: "AXRow" }), Node { role: "AXCell" })
+    f.text(third, "Mary")
+    f.els[third.to_u64()].can = ["AXFocused"]
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         assert listed()? == """
             #1 table "Notes"
               #2 row "Ada" · selected
               #3 row
                 #4 cell "Grace" · selected
+              #5 row "Mary"
 
             """
     }

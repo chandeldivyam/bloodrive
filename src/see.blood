@@ -72,8 +72,10 @@ pub service Ax {
     /// Whether an element lists an attribute as its own. Web pages also answer for ones
     /// they don't have.
     fn offers(h: u32, name: std.ffi.CStr) -> bool fails { AxError }
-    /// Whether an element can be pressed, or take the focus.
-    fn usable(h: u32) -> bool fails { AxError }
+    /// Whether an element offers an action, such as being pressed.
+    fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError }
+    /// Whether others may change this attribute of an element, such as the focus.
+    fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError }
     /// What the app has at this place on the screen.
     fn at(x: f64, y: f64) -> Option<u32> fails { AxError }
     /// The app's windows on screen, from front to back. Sheets and menus have their own.
@@ -515,7 +517,8 @@ priv fn keep(mut w: Walk, h: u32, at: At, move node: Node) needs { Ax } fails { 
 priv fn is_alone(mut w: Walk, h: u32, at: At, cell: Node) -> bool needs { Ax } fails { Full } {
     // Selecting a row can select all of its cells as well.
     if cell.selected && !w.seen[at.parent].node.selected { return true }
-    at.in_page && (noted(mut w, try Ax.usable(h))? ?? false)
+    if !at.in_page { return false }
+    (noted(mut w, try Ax.settable(h, c"AXFocused"))? ?? false) || (noted(mut w, try Ax.can(h, c"AXPress"))? ?? false)
 }
 
 priv fn value_of(h: u32, n: Node) -> Value needs { Ax } fails { AxError } {
