@@ -61,6 +61,15 @@ rows)
   build rows
   echo "== System Settings"; open -b com.apple.systempreferences; sleep 6; limit 20 bin/rows "$(pgrep -x "System Settings" | head -1)" 8; screencapture -x out/settings.png
   echo "== Finder"; open web; sleep 2; limit 20 bin/rows "$(pgrep -x Finder | head -1)" 4 ;;
+keys)
+  # Keys behind a password field, and what an open popup menu looks like.
+  build secure_app; build hidden; build menu
+  limit 60 bin/hidden bin/secure_app
+  git fetch -q --depth 1 origin step-1-see && mkdir -p f && for x in fixture.m form.html electron.js; do git show FETCH_HEAD:fixture/$x > f/$x; done
+  clang -fobjc-arc -O1 -framework Cocoa -framework WebKit f/fixture.m -o bin/fixture
+  echo "== native"; bin/fixture native > out/n.pid & sleep 2; limit 12 bin/menu "$(cat out/n.pid)" Size Large; pkill -x fixture
+  echo "== Safari"; open -a Safari "$PWD/f/form.html"; sleep 6; limit 15 bin/menu "$(pid_of Safari)" Size Large; screencapture -x out/safari.png; pkill -x Safari
+  echo "== Chrome"; "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/c3 "file://$PWD/f/form.html" >/dev/null 2>&1 & P=$!; sleep 6; limit 15 bin/menu $P Size Large; screencapture -x out/chrome.png; kill -9 $P ;;
 esac
 pkill -9 -P $$ 2>/dev/null
 exit 0
