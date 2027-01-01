@@ -1,0 +1,13 @@
+Package {
+    name: "bloodrive"
+    version: "0.0.1"
+    entry: "bloodrive.main"
+    ffi: Ffi {
+        symbols: ["bd_*"]
+        macos: Link {
+            c_sources: ["mac/ax.m"]
+            c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["Cocoa", "ApplicationServices"]
+        }
+    }
+}

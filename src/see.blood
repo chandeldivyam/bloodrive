@@ -1,0 +1,95 @@
+namespace bloodrive
+
+/// The app an observation is bound to.
+pub struct App { id: str, name: str, launched_us: bool }
+
+/// What an element is, without any of its content.
+pub struct Kind { role: str, subrole: str, first: u32, count: u32, dropped: u32 }
+
+/// What an element says. Only requested after `is_readable` accepts its `Kind`.
+pub struct Content { title: str, description: str, value: str, enabled: bool }
+
+/// Read access to other apps. `Ax.Mac` is the real one; tests provide a fake tree.
+pub service Ax {
+    fn trusted() -> bool
+    fn bind_app(pid: i32) -> Option<App>
+    fn bind_window(allow_main: bool) -> bool
+    fn kind(h: u32) -> Option<Kind>
+    fn content(h: u32) -> Content
+}
+
+@derive(Eq, Show)
+pub enum SeeError { NotTrusted, NoApp, NoWindow, Refused { app: str } }
+
+pub struct Element { handle: u32, role: str, label: str, value: str, enabled: bool }
+
+pub struct Observation { app: str, elements: Vec<Element>, hidden: u64, cut_short: bool }
+
+@derive(Copy)
+pub struct Limits { elements: u64 = 400, visits: u64 = 4000, depth: u64 = 60, ms: u64 = 2000 }
+
+@derive(Copy)
+priv struct Visit { handle: u32, depth: u64 }
+
+/// Reads one window. `pid` 0 means the frontmost app; any other app must be named by pid.
+pub fn see(pid: i32, limits: Limits) -> Observation needs { Ax, std.sys.Clock } fails { SeeError } {
+    if !Ax.trusted() { fail .NotTrusted }
+    let .Some(app) = Ax.bind_app(pid) else { fail .NoApp }
+    if app.launched_us || is_refused_app(app.id) { fail .Refused { app: app.name.clone() } }
+    if !Ax.bind_window(pid != 0) { fail .NoWindow }
+
+    let seen = Observation { app: app.name.clone(), elements: [], hidden: 0, cut_short: false }
+    let timer = std.time.Timer.start()
+    let visits: u64 = 0
+    let stack: Vec<Visit> = [Visit { handle: 0, depth: 0 }]
+    while !stack.is_empty() {
+        if seen.elements.len() >= limits.elements || visits >= limits.visits
+            || timer.elapsed_ms() >= limits.ms {
+            seen.cut_short = true
+            break
+        }
+        let at = stack.pop() ?? break
+        visits += 1
+        let .Some(kind) = Ax.kind(at.handle) else { seen.hidden += 1; continue }
+        if !is_readable(kind) { seen.hidden += 1; continue }
+        if kind.dropped > 0 { seen.cut_short = true }
+        if is_listed(kind.role) {
+            let c = Ax.content(at.handle)
+            let label = if c.title.is_empty() { c.description.clone() } else { c.title.clone() }
+            if !label.is_empty() || !c.value.is_empty() || is_control(kind.role) {
+                seen.elements.push(Element {
+                    handle: at.handle, role: kind.role.clone(), label, value: c.value.clone(), enabled: c.enabled,
+                })
+            }
+        }
+        if at.depth >= limits.depth {
+            if kind.count > 0 { seen.cut_short = true }
+            continue
+        }
+        // Push in reverse so elements come out in reading order.
+        for i in 0..kind.count {
+            stack.push(Visit { handle: kind.first + (kind.count - 1 - i), depth: at.depth + 1 })
+        }
+    }
+    seen
+}
+
+/// One line per element, whatever the app put in its labels.
+pub fn render(o: Observation) -> str {
+    let out = "${inert(o.app)}\n"
+    for i in 0..o.elements.len() {
+        let e = o.elements.get_view(i) ?? break
+        out.push("#${i + 1} ${inert(short_role(e.role))}")
+        if !e.label.is_empty() { out.push(" \"${inert(e.label)}\"") }
+        if !e.value.is_empty() { out.push(" = \"${inert(e.value)}\"") }
+        if !e.enabled { out.push(" (disabled)") }
+        out.push("\n")
+    }
+    if o.hidden > 0 { out.push("${o.hidden} hidden: secure or unreadable\n") }
+    if o.cut_short { out.push("Cut short: this window has more than is shown\n") }
+    out
+}
+
+priv fn short_role(role: str) -> str {
+    if role.starts_with("AX") { role[2..role.len()].clone() } else { role.clone() }
+}

@@ -1,0 +1,43 @@
+namespace bloodrive
+
+priv extern service Shim {
+    fn trusted() -> i32 = "bd_ax_trusted"
+    fn app_bind(pid: i32) -> i32 = "bd_app_bind"
+    fn app_is_ancestor() -> i32 = "bd_app_is_ancestor"
+    fn window_bind(allow_main: i32) -> i32 = "bd_window_bind"
+    fn kind(h: u32, mut first: u32, mut count: u32, mut dropped: u32) -> i32 = "bd_ax_kind"
+    fn content(h: u32) -> i32 = "bd_ax_content"
+    fn text(which: i32, mut out: [u8]) -> u64 = "bd_text"
+}
+
+/// Longest label read from macOS, in bytes. Output is cut shorter still.
+priv const TEXT_CAP: u64 = 1024
+
+priv fn shim_text(which: i32) -> str needs { Shim } {
+    let buf = Vec.filled<u8>(TEXT_CAP, 0)
+    let n = Shim.text(which, mut buf.items.slice_mut(0, TEXT_CAP))
+    std.text.from_utf8(buf.slice(0, std.num.min(n, TEXT_CAP))) ?? ""
+}
+
+/// The real Mac, through `mac/ax.m`.
+layer Ax.Mac: Ax needs { Shim } {
+    fn trusted() -> bool { Shim.trusted() == 1 }
+    fn bind_app(pid: i32) -> Option<App> {
+        if Shim.app_bind(pid) != 0 { return .None }
+        .Some(App { id: shim_text(5), name: shim_text(6), launched_us: Shim.app_is_ancestor() == 1 })
+    }
+    fn bind_window(allow_main: bool) -> bool {
+        Shim.window_bind(if allow_main { 1 } else { 0 }) == 0
+    }
+    fn kind(h: u32) -> Option<Kind> {
+        let first: u32 = 0
+        let count: u32 = 0
+        let dropped: u32 = 0
+        if Shim.kind(h, mut first, mut count, mut dropped) != 0 { return .None }
+        .Some(Kind { role: shim_text(0), subrole: shim_text(1), first, count, dropped })
+    }
+    fn content(h: u32) -> Content {
+        let enabled = Shim.content(h) == 1
+        Content { title: shim_text(2), description: shim_text(3), value: shim_text(4), enabled }
+    }
+}

@@ -1,0 +1,6 @@
+.build/
+.blood/
+.toolchain/
+.env
+.env.*
+!.env.example

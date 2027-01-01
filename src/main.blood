@@ -1,0 +1,65 @@
+namespace bloodrive
+
+priv const USAGE: str = """
+bloodrive: a native Mac agent (early work)
+
+  bloodrive observe [--delay SECONDS] [--pid PID]
+
+Prints the focused window of the frontmost app as numbered elements. Reads only.
+  --delay   seconds to switch to the app you want to read (default 3, at most 60)
+  --pid     read this app instead, without bringing it to the front
+"""
+
+@derive(Copy, Eq, Show)
+pub struct Options { delay: u64 = 3, pid: i32 = 0 }
+
+/// Parses what follows the program name. `.None` means show the usage text.
+pub fn parse_args(args: [str]) -> Option<Options> {
+    if args.len() == 0 || args[0] != "observe" { return .None }
+    let o = Options {}
+    let delay_set = false
+    let i: u64 = 1
+    while i < args.len() {
+        if i + 1 >= args.len() { return .None }
+        let n = std.num.parse_u64(args[i + 1]) ?? return .None
+        match args[i] {
+            "--delay" => { if n > 60 { return .None }; o.delay = n; delay_set = true }
+            "--pid" => { if n == 0 || n > 0x7fff_ffff { return .None }; o.pid = n.to_i32() }
+            _ => return .None
+        }
+        i += 2
+    }
+    if o.pid != 0 && !delay_set { o.delay = 0 }
+    .Some(o)
+}
+
+priv fn explain(e: SeeError) -> str {
+    match e {
+        .NotTrusted => "Accessibility access is off. Turn it on for the app you launched this from in\nSystem Settings > Privacy & Security > Accessibility, then run this again."
+        .NoApp => "No app to read."
+        .NoWindow => "That app has no focused window to read."
+        .Refused { app } => "${inert(app)} is not read: it is a terminal, a password manager or the app that launched this."
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let .Some(o) = parse_args(args) else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    if o.delay > 0 {
+        std.sys.Stdio.eprintln("Switch to the app to read. Reading in ${o.delay} s.")
+        std.time.sleep(std.time.seconds(o.delay.to_i64()))
+    }
+    provide { Shim, Ax.Mac } {
+        let timer = std.time.Timer.start()
+        let seen = see(o.pid, Limits {}) catch {
+            e => { std.sys.Stdio.eprintln(explain(e)); return 1 }
+        }
+        let ms = timer.elapsed_ms()
+        std.sys.Stdio.write_out(render(seen))?
+        std.sys.Stdio.eprintln("${seen.elements.len()} elements in $ms ms")
+    }
+    0
+}
