@@ -90,6 +90,7 @@ pub fn check(look: Look, p: Pins, menu: Option<u32>) needs { Ax } fails { Refuse
     }
     for x in p.pins { check_one(look, p, x)? }
     for s in look.seen { check_selection(look, s)? }
+    check_entry(look, p)?
     check_place(look, p)?
 }
 
@@ -157,6 +158,17 @@ priv fn check_selection(look: Look, s: Seen) needs { Ax } fails { Refused } {
     }
 }
 
+/// The target has to be in the same row still. What's written there says whose it is.
+priv fn check_entry(look: Look, p: Pins) needs { Ax } fails { Refused } {
+    let e = look.entry(p.target) ?? return
+    let at = look.seen[p.target].handle
+    for _ in 0..30 {
+        if at == look.seen[e].handle { return }
+        at = (Ax.get(at, c"AXParent") catch { _ => break }) ?? break
+    }
+    fail Refused { why: "${p.label} isn't in the same row any more." }
+}
+
 /// Nothing may lie over the target, and it has to be in sight. So we ask what the app has at
 /// its place on the screen.
 priv fn check_place(look: Look, p: Pins) needs { Ax } fails { Refused } {
@@ -175,8 +187,9 @@ priv fn check_place(look: Look, p: Pins) needs { Ax } fails { Refused } {
     fail Refused { why: "${p.label} is out of sight, or something lies over it." }
 }
 
-/// Where to look for an element, as shares of its width and height. The middle comes first.
-priv const SPOTS: [(f64, f64); 5] = [(0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75)]
+/// Where to look for an element, as shares of its width and height. The middle comes first,
+/// and the edges last, for a row that's only partly in sight.
+priv const SPOTS: [(f64, f64); 7] = [(0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75), (0.5, 0.9), (0.5, 0.1)]
 
 /// Whether what the app has at some place is the target or part of it. Safari has the label
 /// there instead of the checkbox.
