@@ -103,7 +103,15 @@ pub struct Seen {
     closed: bool = false
     /// A cell that's used by itself, like a day in a calendar. In other tables, that's the row.
     alone: bool = false
+    /// What's directly inside, also out of sight. `.None` if we don't know.
+    order: Option<Order> = .None
+    /// Where a web page is from.
+    address: str = ""
 }
+
+/// The things inside an element, one after the other. Of a long list, we may only know a
+/// part. `from` is how many there are before that, and `total` counts them all.
+pub struct Order { handles: Vec<u32> = [], from: u64 = 0, total: u64 = 0 }
 
 /// Which of a table's rows are on screen. `first` is there only if the others follow it
 /// without a gap.
@@ -138,6 +146,8 @@ pub enum Front { Window, Sheet, Menu }
 pub struct Look {
     /// `window` is the title of the window, also if `front` is something in front of it.
     app: App, window: str, front: Front = .Window, seen: Vec<Seen>, extent: Extent
+    /// The app's windows and its open sheets and menus, whether they're listed or not.
+    open: Vec<u32> = []
     /// How many questions about the window weren't answered.
     unreadable: u64
     /// Something was gone by the time we got to it, or too busy to answer. Another look may

@@ -1,0 +1,158 @@
+namespace bloodrive
+
+/// A made-up look, written as an indented list. Each line has a handle, what it is, and what
+/// it says: `3 text Hi`. `4 ~` is something that's there and out of sight. A field is
+/// `5 field Name = value`, and a page has its address. `6 table 4 100` has 100 rows, and 4
+/// of them come before the first one that's listed.
+priv fn sketch(s: str) -> Look {
+    let seen: Vec<Seen> = []
+    // For each depth, the place of what's around there.
+    let around: Vec<u64> = []
+    for line in s.split("\n") {
+        let parts = std.text.split_whitespace(line)
+        if parts.is_empty() { continue }
+        let handle = (std.num.parse_u64(parts[0]) ?? 0).to_u32()
+        around.truncate((line.len() - std.text.trim_start(line).len()) / 2)
+        let parent: u64 = if around.is_empty() { 0 } else { around[around.len() - 1] }
+        if !seen.is_empty() {
+            let o = seen[parent].order.clone() ?? Order {}
+            o.handles.push(handle)
+            seen[parent].order = .Some(o)
+        }
+        if parts[1] == "~" { continue }
+        around.push(seen.len())
+        seen.push(made_of(handle, parent, parts[1], std.text.join(parts[2..].to_vec(), " ")))
+    }
+    for i in 0..seen.len() { if seen[i].order.clone() is .Some(o) { if o.total == 0 { seen[i].order = .Some(Order { total: o.handles.len(), ..o }) } } }
+    let front: Front = match seen[0].node.role { "AXSheet" => .Sheet, "AXMenu" => .Menu, _ => .Window }
+    Look {
+        app: App { pid: 7, started: 1, name: "Notes" }, window: seen[0].node.title.clone(), front, open: [seen[0].handle]
+        seen, extent: .Everything, unreadable: 0, unsettled: false
+    }
+}
+
+priv fn made_of(handle: u32, parent: u64, kind: str, words: str) -> Seen {
+    let role = match kind {
+        "window" => "AXWindow", "sheet" => "AXSheet", "menu" => "AXMenu", "item" => "AXMenuItem", "page" => "AXWebArea"
+        "table" => "AXTable", "row" => "AXRow", "cell" => "AXCell", "list" => "AXList", "text" => "AXStaticText"
+        "button" => "AXButton", "field" => "AXTextField", _ => "AXGroup"
+    }
+    let subrole = match kind { "dialog" => "AXApplicationDialog", "section" => "AXLandmarkRegion", _ => "" }
+    let s = Seen { handle, parent, node: Node { role, subrole }, order: .Some(Order {}) }
+    let parts = words.split(" = ")
+    match kind {
+        "text" => s.value = .Text { text: words.clone(), spoken: "" }
+        "page" => s.address = words.clone()
+        "field" => {
+            s.node.title = parts[0].clone()
+            s.value = .Text { text: if parts.len() > 1 { parts[1].clone() } else { "" }, spoken: "" }
+        }
+        "table" => {
+            let numbers = [std.num.parse_u64(n) ?? 0 for n in std.text.split_whitespace(words)]
+            if numbers.len() == 2 { s.order = .Some(Order { from: numbers[0], total: numbers[1] }) }
+        }
+        _ => s.node.title = words.clone()
+    }
+    s
+}
+
+priv fn came(before: str, after: str, text: str) -> Option<Proof> { appeared(sketch(before), sketch(after), text) }
+
+priv fn went(before: str, after: str, text: str) -> Option<Proof> { vanished(sketch(before), sketch(after), text) }
+
+priv const ITSELF: Option<Proof> = .Some(.Itself)
+
+test "a label that says something else now" {
+    let before = """
+        1 window Main
+          2 button Save
+          3 text Saving…
+          4 text 3 notes
+        """
+    let after = """
+        1 window Main
+          2 button Save
+          3 text Saved
+          4 text 3 notes
+        """
+    assert came(before, after, "Saved") == ITSELF
+    assert went(before, after, "Saving…") == ITSELF
+    // That was there all the time, and that isn't there.
+    assert came(before, after, "3 notes") == .None
+    assert came(before, after, "Sent") == .None
+    // Browsers make a new element for it.
+    assert came(before, std.text.replace(after, "3 text", "9 text"), "Saved") == ITSELF
+}
+
+test "a message shows up in an empty corner of the page" {
+    let before = """
+        1 window Mail
+          2 page a.example/inbox
+            3 button Send
+            4 section Notifications
+        """
+    let after = """
+        1 window Mail
+          2 page a.example/inbox
+            3 button Send
+            4 section Notifications
+              5 group
+                6 text Message sent
+        """
+    assert came(before, after, "message sent") == ITSELF
+    // It's part of a longer word.
+    assert came(before, after, "Mess") == .None
+    // The corner itself can be new as well.
+    assert came(std.text.replace(before, "4 section Notifications", ""), after, "Message sent") == ITSELF
+}
+
+priv const CHAT: str = """
+    1 window Chat
+      2 page a.example
+        3 group
+          10 ~
+          11 ~
+          12 text Hi
+          13 text Are you there?
+          14 text Yes
+        4 field Message = OK
+        5 button Send
+    """
+
+test "a sent message comes after the last one" {
+    let after = """
+        1 window Chat
+          2 page a.example
+            3 group
+              10 ~
+              11 ~
+              12 ~
+              13 text Are you there?
+              14 text Yes
+              15 text OK
+            4 field Message
+            5 button Send
+        """
+    assert came(CHAT, after, "OK") == ITSELF
+    // It was only typed, and nothing was sent.
+    assert came(std.text.replace(CHAT, " = OK", ""), CHAT, "OK") == ITSELF
+    assert came(CHAT, CHAT, "OK") == .None
+}
+
+test "an old message that comes into sight isn't a new one" {
+    let scrolled = """
+        1 window Chat
+          2 page a.example
+            3 group
+              10 text OK
+              11 text Hello
+              12 text Hi
+              13 ~
+              14 ~
+            4 field Message = OK
+            5 button Send
+        """
+    assert came(CHAT, scrolled, "OK") == .None
+    // Not even if an unrelated one has arrived at the same time.
+    assert came(CHAT, std.text.replace(scrolled, "          14 ~\n", "          14 ~\n          15 ~\n"), "OK") == .None
+}
