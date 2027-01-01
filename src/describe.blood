@@ -15,7 +15,7 @@ priv const MOST_ROW: u64 = 500
 priv enum Role {
     /// Something a person uses. The text inside it is its name.
     Control(str)
-    /// A row takes in the text of its cells. Its buttons go below it.
+    /// A row takes in the text of its cells, also from fields. Its controls go below it.
     Row
     Text
     /// Something worth mentioning if it has a name. What's inside goes below it.
@@ -218,6 +218,8 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             let titles_group = if around.holder is .Some(h) { kind == "heading" && d.lines[h].name == name } else { false }
             if titles_group { inner.loose = .Drop }
             else if kind != "column" || !name.is_empty() {
+                // The Finder keeps the name of a file in a field.
+                if kind == "field" && is_row(d, around.loose) { say(mut d, look, s, text_of(s), around) }
                 let states = states_of(s, kind)
                 let value = value_of_control(s, kind)
                 let named = !name.is_empty()
@@ -231,9 +233,10 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             // rows inside rows as well, so those are this deep already.
             let level = s.node.level.to_u64()
             let depth = around.depth + level - std.num.min(level, around.rows)
-            let name = if has_text(look, i) { "" } else { row_name(look, i) }
+            let heads = is_header(d, look, i, around.holder)
+            let name = if has_text(look, i) { "" } else { tidy(label(s.node)) }
             let l = add(mut d, Line { handle: .Some(s.handle), depth, kind: "row", name, states })
-            inner = Around { depth: depth + 1, loose: .Join(l), rows: around.rows + 1 }
+            inner = Around { depth: depth + 1, loose: if heads { .Drop } else { .Join(l) }, rows: around.rows + 1 }
         }
         .Holder(kind) => {
             // A tooltip explains a group, and isn't what it's called.
@@ -271,17 +274,23 @@ priv fn has_text(look: Look, i: u64) -> bool {
     false
 }
 
-/// What to call a row without text: by its own name, or else by what's in its first field,
-/// which is where the Finder keeps the name of a file.
-priv fn row_name(look: Look, i: u64) -> str {
-    let own = tidy(label(look.seen[i].node))
-    if !own.is_empty() { return own }
+/// Whether all that a row says is what the columns above it are called. The Finder shows
+/// its column titles in a row, too.
+priv fn is_header(d: Draft, look: Look, i: u64, holder: Option<u64>) -> bool {
+    let .Some(table) = holder else { return false }
+    let titles = [l.name.clone() for l in d.lines[table..] if l.kind == "column"]
+    if titles.is_empty() || !has_text(look, i) { return false }
     for j in i + 1..look.seen.len() {
         let s = look.seen[j]
         if s.parent < i { break }
-        if s.node.role == "AXTextField" && s.node.subrole != "AXSecureTextField" { return tidy(text_of(s)) }
+        if s.node.role == "AXStaticText" && !titles.contains(tidy(text_of(s))) { return false }
     }
-    ""
+    true
+}
+
+/// Whether loose text goes into the name of a row.
+priv fn is_row(d: Draft, loose: Loose) -> bool {
+    if loose is .Join(l) { d.lines[l].kind == "row" } else { false }
 }
 
 /// Puts text where it belongs.

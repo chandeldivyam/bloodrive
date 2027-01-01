@@ -21,6 +21,10 @@ priv struct Fake {
     stuck: u64 = 0
     /// The app is too busy to say whether it has a screen reader mode.
     shy: bool = false
+    /// The element that holds the titles of a table's columns.
+    header: Option<u32> = .None
+    /// The app lists everything that's inside something twice.
+    twice: bool = false
 }
 
 priv fn Fake.is_stuck(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.stuck * 1_000_000 }
@@ -68,6 +72,7 @@ priv fn app_with(title: str) -> Fake {
 
 priv fn Fake.list(f: Fake, h: u32, name: str) -> Vec<u32> {
     let all = [i.to_u32() for i in 1..f.els.len() if f.els[i].within == h]
+    if f.twice { all.append_move(all.clone()) }
     match name {
         "AXWindows" | "AXChildren" => all
         "AXRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow"]
@@ -91,6 +96,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } {
         let what = name.to_str() ?? ""
         f.tell(h, what)?
+        if what == "AXHeader" { return f.header }
         if what != "AXFocusedUIElement" { return .None }
         for i in 0..f.els.len() { if f.els[i].node.focused { return .Some(i.to_u32()) } }
         .None
@@ -694,7 +700,9 @@ test "a row without text is still told apart from the next one" {
     let table = f.titled(1, "AXTable", "People")
     for name in ["Ada", "Grace"] { f.titled(f.titled(f.titled(table, "AXRow", name), "AXCell", ""), "AXButton", "Delete") }
     f.titled(f.titled(f.titled(table, "AXRow", ""), "AXCell", "Alan"), "AXButton", "Delete")
-    f.valued(f.titled(f.titled(table, "AXRow", ""), "AXCell", ""), "AXTextField", "", words("notes.txt"))
+    let file = f.titled(table, "AXRow", "")
+    f.valued(f.titled(file, "AXCell", ""), "AXTextField", "", words("notes.txt"))
+    f.text(f.titled(file, "AXCell", ""), "4 KB")
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         assert listed()? == """
             #1 table "People"
@@ -704,7 +712,7 @@ test "a row without text is still told apart from the next one" {
                 #5 button "Delete"
               #6 row "Alan"
                 #7 button "Delete"
-              #8 row "notes.txt"
+              #8 row "notes.txt · 4 KB"
                 #9 field with no name = "notes.txt"
 
             """
@@ -734,3 +742,33 @@ test "waiting ends, whatever an app does" {
         assert std.sys.Clock.now() == 10_000_000_000
     }
 }
+
+test "column titles in a row of their own aren't repeated" {
+    let f = app_with("Main")
+    let list = f.titled(1, "AXOutline", "list view")
+    let head = f.titled(list, "AXGroup", "")
+    for title in ["Name", "Size"] { f.add(head, Node { role: "AXButton", subrole: "AXSortButton", title: title.clone() }) }
+    f.header = .Some(head)
+    for (level, texts) in [(0u32, ["Name", "Size"]), (1, ["notes.txt", "4 KB"]), (1, ["Name", "0 KB"])] {
+        let row = f.add(list, Node { role: "AXRow", subrole: "AXOutlineRow", level })
+        for t in texts { f.text(row, t) }
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 outline "list view"
+              #2 column "Name"
+              #3 column "Size"
+              #4 row "notes.txt · 4 KB"
+              #5 row "Name · 0 KB"
+
+            """
+    }
+}
+
+test "something an app lists twice is listed once" {
+    let f = app_with("Main")
+    f.text(f.titled(1, "AXGroup", "Total"), "12 KB")
+    f.twice = true
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 group \"Total\"\n  #2 text \"12 KB\"\n" }
+}
+

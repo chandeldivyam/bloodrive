@@ -274,6 +274,9 @@ priv struct Walk {
     /// Something in the window didn't answer, or was gone by the time we got to it.
     missed: bool = false
     focused: Option<u32> = .None
+    /// What we've been to. An app can list something twice, like a cell that spans several
+    /// columns.
+    visited: Map<u32, bool> = Map.new()
 }
 
 /// Where an element was found, and the part of the screen it can show up in.
@@ -332,6 +335,8 @@ priv fn is_whole(n: Node) -> bool {
 
 /// Reads one element, and then what's inside it.
 priv fn visit(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
+    if w.visited.contains(h) { return }
+    w.visited.insert(h, true)
     let .Some(node) = read(mut w, h)? else { return }
     let inside = contents(node)
     let clip = at.clip

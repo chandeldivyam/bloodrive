@@ -219,7 +219,10 @@ if [ "${1:-}" = apps ]; then
     open fixture
     sleep 2
     look finder-list "$(pid_of Finder)" 30
-    has finder-list 'Finder · window "fixture" · everything visible' 'radio button "list view" · on'
+    has finder-list 'Finder · window "fixture" · everything visible' 'radio button "list view" · on' \
+        'column "Name"' 'field with no name = "form.html"'
+    grep -q '^row "form.html · .* KB · HTML document"$' "$out/finder-list.plain" || fail finder-list "a row doesn't say which file it is"
+    ! grep -q '^row "Name' "$out/finder-list.plain" || fail finder-list "the column titles are listed as a row"
     open -b com.apple.calculator
     look calculator "$(pid_of Calculator)" 30
     has calculator 'Calculator · window "Calculator" · everything visible' 'text "0"' 'button "7"' 'button "Equals"'
