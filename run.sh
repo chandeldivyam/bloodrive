@@ -79,6 +79,16 @@ errs)
   done
   open -a TextEdit README.md; open web; open -b com.apple.calculator; open -b com.apple.Notes; open -b com.apple.systempreferences; open -b com.apple.iCal; open -b com.apple.ActivityMonitor; sleep 7
   for a in TextEdit Finder Calculator Notes "System Settings" Calendar "Activity Monitor"; do limit 15 bin/errs "$(pgrep -x "$a" | head -1)" "$a"; done ;;
+anykey)
+  # Can any key stop us while a password field hides the keyboard?
+  build secure_app; build anykey; limit 60 bin/anykey bin/secure_app plain; limit 60 bin/anykey bin/secure_app realtime ;;
+popup)
+  # How can a popup be set in each browser?
+  build popup; F="$PWD/web/select.html"
+  for way in value show press type; do
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/p$way "file://$F" >/dev/null 2>&1 & P=$!; sleep 4; echo "== Chrome"; limit 25 bin/popup $P $way; screencapture -x out/chrome-$way.png; kill -9 $P
+    open -a Safari "$F"; sleep 4; echo "== Safari"; limit 25 bin/popup "$(pid_of Safari)" $way; screencapture -x out/safari-$way.png; pkill -9 -x Safari; sleep 1
+  done ;;
 esac
 pkill -9 -P $$ 2>/dev/null
 exit 0

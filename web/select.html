@@ -1,0 +1,4 @@
+<!doctype html><title>start</title><meta charset="utf-8">
+<body style="font:16px sans-serif"><label>Size <select id="s"><option>Small<option selected>Medium<option>Large</select></label>
+<button id="b">After</button><p id="log">log</p>
+<script>const say=t=>{document.title+=' '+t;log.textContent=document.title};for(const e of ['input','change'])s.addEventListener(e,()=>say(e+'='+s.value));b.onclick=()=>say('button')</script>
