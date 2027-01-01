@@ -56,6 +56,11 @@ launch)
   for i in 1 2 3; do echo "== Safari, launch $i"; open -a Safari "$F"; limit 20 bin/chain "$(pid_of Safari)" 9000; [ $i = 1 ] && screencapture -x out/safari.png; pkill -x Safari; sleep 1; done
   echo "== System Settings"; open -b com.apple.systempreferences; sleep 5; limit 20 bin/rows "$(pgrep -x "System Settings" | head -1)" 7; screencapture -x out/settings.png
   echo "== Finder"; open web; sleep 2; limit 20 bin/rows "$(pgrep -x Finder | head -1)" 4 ;;
+rows)
+  # What System Settings' and Finder's sidebar rows are made of.
+  build rows
+  echo "== System Settings"; open -b com.apple.systempreferences; sleep 6; limit 20 bin/rows "$(pgrep -x "System Settings" | head -1)" 8; screencapture -x out/settings.png
+  echo "== Finder"; open web; sleep 2; limit 20 bin/rows "$(pgrep -x Finder | head -1)" 4 ;;
 esac
 pkill -9 -P $$ 2>/dev/null
 exit 0
