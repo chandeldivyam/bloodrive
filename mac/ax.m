@@ -96,6 +96,9 @@ static AXError error_in(id v) {
 
 static BOOL is_element(id v) { return v && CFGetTypeID((__bridge CFTypeRef)v) == AXUIElementGetTypeID(); }
 
+// The element with this number, for hands.m.
+id bd_element(uint32_t h) { return h < g_elements.count ? g_elements[h] : nil; }
+
 static uint32_t number_of(id element) {
     const void *h = NULL;
     if (!is_element(element) || !CFDictionaryGetValueIfPresent(g_numbers, (__bridge CFTypeRef)element, &h)) return NONE;
