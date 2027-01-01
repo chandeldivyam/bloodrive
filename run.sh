@@ -85,7 +85,7 @@ anykey)
 popup)
   # How can a popup be set in each browser?
   build popup; F="$PWD/web/select.html"
-  for way in value show press type; do
+  for way in value show press type click; do
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/p$way "file://$F" >/dev/null 2>&1 & P=$!; sleep 4; echo "== Chrome"; limit 25 bin/popup $P $way; screencapture -x out/chrome-$way.png; kill -9 $P
     open -a Safari "$F"; sleep 4; echo "== Safari"; limit 25 bin/popup "$(pid_of Safari)" $way; screencapture -x out/safari-$way.png; pkill -9 -x Safari; sleep 1
   done ;;
