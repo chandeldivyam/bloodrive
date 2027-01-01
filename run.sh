@@ -70,6 +70,15 @@ keys)
   echo "== native"; bin/fixture native > out/n.pid & sleep 2; limit 12 bin/menu "$(cat out/n.pid)" Size Large; pkill -x fixture
   echo "== Safari"; open -a Safari "$PWD/f/form.html"; sleep 6; limit 15 bin/menu "$(pid_of Safari)" Size Large; screencapture -x out/safari.png; pkill -x Safari
   echo "== Chrome"; "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/c3 "file://$PWD/f/form.html" >/dev/null 2>&1 & P=$!; sleep 6; limit 15 bin/menu $P Size Large; screencapture -x out/chrome.png; kill -9 $P ;;
+errs)
+  # Which single attributes fail inside an answer that succeeds?
+  build errs; git fetch -q --depth 1 origin step-1-see && mkdir -p f && for x in form.html mail.html; do git show FETCH_HEAD:fixture/$x > f/$x; done
+  for p in form mail; do
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/e$p "file://$PWD/f/$p.html" >/dev/null 2>&1 & P=$!; sleep 5; limit 20 bin/errs $P "Chrome, $p"; kill -9 $P
+    open -a Safari "$PWD/f/$p.html"; sleep 5; limit 20 bin/errs "$(pid_of Safari)" "Safari, $p"; pkill -x Safari; sleep 1
+  done
+  open -a TextEdit README.md; open web; open -b com.apple.calculator; open -b com.apple.Notes; open -b com.apple.systempreferences; open -b com.apple.iCal; open -b com.apple.ActivityMonitor; sleep 7
+  for a in TextEdit Finder Calculator Notes "System Settings" Calendar "Activity Monitor"; do limit 15 bin/errs "$(pgrep -x "$a" | head -1)" "$a"; done ;;
 esac
 pkill -9 -P $$ 2>/dev/null
 exit 0
