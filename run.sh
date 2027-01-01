@@ -15,7 +15,9 @@ webkit)
   build web; build webview
   bin/webview "$PAGE" >/dev/null 2>&1 & V=$!; sleep 3; limit 60 bin/web $V "WebKit view, no keyboard"; screencapture -x out/webkit.png; kill -9 $V ;;
 chrome)
-  build web; open -na "Google Chrome" --args --no-first-run --no-default-browser-check --user-data-dir=/tmp/chrome-probe "file://$PAGE"; P=$(pid_of "Google Chrome"); sleep 5; limit 90 bin/web "$P" "Chrome"; screencapture -x out/chrome.png ;;
+  build web; ls -d "/Applications/Google Chrome.app" && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/chrome-probe "file://$PAGE" >/dev/null 2>&1 &
+  P=$!; echo "chrome pid $P"; sleep 8; screencapture -x out/chrome.png; limit 100 bin/web "$P" "Chrome"; kill -9 $P ;;
 safari)
   build web; open -a Safari "$PAGE"; P=$(pid_of Safari); sleep 6; limit 90 bin/web "$P" "Safari"; screencapture -x out/safari.png ;;
 electron)

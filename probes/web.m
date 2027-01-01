@@ -12,7 +12,7 @@ static void walk(AXUIElementRef e, int d) { if (d > 60 || seen > 20000) return; 
   if ([a[4] isKindOfClass:NSArray.class]) for (id c in a[4]) walk((__bridge AXUIElementRef)c, d + 1); }
 static double scan(AXUIElementRef app) { seen = 0; webArea = nil; names = [NSMutableDictionary dictionary]; double t = now(); walk(app, 0); return now() - t; }
 static bool has(NSString *s) { for (NSString *k in names) if ([k hasSuffix:s]) return true; return false; }
-int main(int c, char **v) { @autoreleasepool { pid_t pid = atoi(v[1]); const char *name = v[2]; AXUIElementRef app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 3);
+int main(int c, char **v) { setvbuf(stdout, NULL, _IONBF, 0); @autoreleasepool { pid_t pid = atoi(v[1]); const char *name = v[2]; AXUIElementRef app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 3);
   double ms = scan(app); printf("%s: as launched %d elements in %.0f ms, page %s\n", name, seen, ms, has(@"Submit order") ? "readable" : "NOT readable");
   if (!has(@"Submit order")) { int e = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue); double t = now(); bool ok = false; while (now() - t < 5000) { scan(app); if (has(@"Submit order")) { ok = true; break; } usleep(50000); } printf("  AXManualAccessibility: result %d, %s after %.0f ms\n", e, ok ? "readable" : "still not readable", now() - t);
     if (!ok) { e = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue); t = now(); while (now() - t < 5000) { scan(app); if (has(@"Submit order")) { ok = true; break; } usleep(50000); } printf("  AXEnhancedUserInterface: result %d, %s after %.0f ms\n", e, ok ? "readable" : "still not readable", now() - t); } }
