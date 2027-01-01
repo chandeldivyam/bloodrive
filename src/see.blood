@@ -578,6 +578,8 @@ priv fn arrange(mut w: Walk, h: u32, hits: Vec<u32>, at: At) needs { Ax } fails 
 priv fn shows(n: Node, clip: Rect) -> bool {
     // The page says it's visible. Without a place, there's nothing that speaks against it.
     let .Some(frame) = n.frame else { return true }
+    // An empty cell may have no size at all. Without it, the next one would take its place.
+    if n.role == "AXCell" { frame = Rect { width: std.num.max(frame.width, 2.0), height: std.num.max(frame.height, 2.0), ..frame } }
     let f = frame.within(clip)
     f.width > 1.0 && f.height > 1.0
 }

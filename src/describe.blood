@@ -188,23 +188,53 @@ priv enum Loose {
     Line
     /// Into the name of line `i`.
     Join(u64)
-    /// Nowhere. Something around it already says it.
+    /// Below line `i`, unless its name already says it.
+    Below(u64)
+    /// Nowhere. It's the value of something, or the title of the group around it.
     Drop
 }
 
-/// What's around an element: how deep it is in the list, the line of the group it's in, and
-/// how many rows it's inside of.
+/// What's around an element: how deep it is in the list, the line of the group it's in, how
+/// many rows it's inside of, and whether it's in a cell.
 @derive(Copy)
-priv struct Around { depth: u64 = 0, loose: Loose = .Line, holder: Option<u64> = .None, rows: u64 = 0 }
+priv struct Around { depth: u64 = 0, loose: Loose = .Line, holder: Option<u64> = .None, rows: u64 = 0, in_cell: bool = false }
 
 /// The list while it's being written. `run` is the text that the last line ends with, as
-/// long as the sentence can go on.
-priv struct Draft { lines: Vec<Line> = [], run: Option<Run> = .None, part: Option<Part> = .None }
+/// long as the sentence can go on. `sign` is what we left out of a cell, like a dash, in case
+/// that's all there is in it.
+priv struct Draft {
+    lines: Vec<Line> = [], run: Option<Run> = .None, part: Option<Part> = .None
+    row: Cells = Cells {}, sign: Option<str> = .None
+}
 
 priv struct Run { text: str, parent: u64 }
 
 /// What was last added to the name of a line.
 priv struct Part { text: str, line: u64, image: bool }
+
+/// The cells of the row that's being written. Every cell keeps its place in `shown`, because
+/// "100" alone could be in any column. `text` is only what's written in them. Up to `end`,
+/// there's something in them that isn't listed below the row.
+priv struct Cells { shown: str = "", text: str = "", end: u64 = 0 }
+
+@derive(Copy, Eq)
+priv enum Filling {
+    Text
+    /// A picture, or a sign like a dash.
+    Sign
+    /// Nothing, or something that has a line of its own.
+    Nothing
+}
+
+priv fn Cells.add(mut c: Cells, s: str, filling: Filling) {
+    if !c.shown.is_empty() { c.shown.push(" · ") }
+    c.shown.push(s)
+    if filling != .Nothing { c.end = c.shown.len() }
+    if filling == .Text {
+        if !c.text.is_empty() { c.text.push(" · ") }
+        c.text.push(s)
+    }
+}
 
 /// Turns what was found into lines: gives things names, leaves out what's said twice, and
 /// puts a row's buttons below the row.
@@ -225,6 +255,17 @@ priv fn add(mut d: Draft, move line: Line) -> u64 {
 priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
     let s = look.seen[i]
     let inner = around
+    // In old tables, the cells of a row are just texts.
+    let cell: Option<u64> = .None
+    if s.node.role == "AXCell" || (s.node.role == "AXStaticText" && look.seen[s.parent].node.role == "AXRow") {
+        if around.loose is .Join(l) { if is_row(d, around.loose) && !around.in_cell {
+            end_cell(mut d, l)
+            cell = .Some(l)
+            inner.in_cell = true
+        } }
+    }
+    let listed = d.lines.len()
+    let outer = d.row.clone()
     let alone = s.node.role == "AXCell" && around.loose == .Line
     match if alone { Role.Holder("cell") } else { role_of(s.node, look.seen[s.parent].node) } {
         .Plain => {}
@@ -234,14 +275,15 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             let name = name_of(s)
             let titles_group = if around.holder is .Some(h) { kind == "heading" && d.lines[h].name == name } else { false }
             if titles_group { inner.loose = .Drop }
-            else if kind != "column" || !name.is_empty() {
+            else {
                 // The Finder keeps the name of a file in a field.
                 if kind == "field" && is_row(d, around.loose) { say(mut d, look, s, text_of(s), around) }
                 let states = states_of(s, kind)
                 let value = value_of_control(s, kind)
-                let named = !name.is_empty()
-                let l = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name, value, states })
-                inner = Around { depth: around.depth + 1, loose: if named { .Drop } else { .Join(l) }, rows: around.rows }
+                let l = d.lines.len()
+                let loose: Loose = if name.is_empty() { .Join(l) } else if holds_text(kind) { .Drop } else { .Below(l) }
+                inner = Around { depth: around.depth + 1, loose, rows: around.rows }
+                let _ = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name, value, states })
             }
         }
         .Row => {
@@ -252,6 +294,7 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             let depth = around.depth + level - std.num.min(level, around.rows)
             let l = add(mut d, Line { handle: .Some(s.handle), depth, kind: "row", states })
             inner = Around { depth: depth + 1, loose: .Join(l), rows: around.rows + 1 }
+            d.row = Cells {}
         }
         .Holder(kind) => {
             // A tooltip explains a group, and isn't what it's called.
@@ -270,44 +313,70 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             }
         }
     }
-    // The line of the row that this is, or that this is a cell of, and its name so far.
-    let row: Option<u64> = .None
-    let before = ""
-    if s.node.role is "AXRow" | "AXCell" { if inner.loose is .Join(l) {
-        row = .Some(l)
-        before = d.lines[l].name.clone()
-        d.lines[l].name = ""
-    } }
     let next = i + 1
     // A table says which rows it shows, and a text box how long its text is.
     let more = if next < look.seen.len() && look.seen[next].node.role is "AXTable" | "AXOutline" | "AXTextArea" { More {} } else { s.more }
     if more.above { let _ = add(mut d, Line { depth: inner.depth, kind: "more above" }) }
     while next < look.seen.len() && look.seen[next].parent == i { next = tell(mut d, look, next, inner) }
     if more.below { let _ = add(mut d, Line { depth: inner.depth, kind: "more below" }) }
-    if row is .Some(l) {
-        let heads = s.node.role == "AXRow" && is_header(d, look, i, around.holder)
-        let name = called(look, i, if heads { "" } else { d.lines[l].name })
-        d.lines[l].name = if before.is_empty() || name.is_empty() { "$before$name" } else { "$before · $name" }
+    // A sentence doesn't go on outside of the button it's on.
+    if inner.loose is .Below(_) && inner.loose != around.loose { d.run = .None }
+    if cell is .Some(l) {
+        let text = d.lines[l].name.clone()
+        if s.node.role == "AXCell" { text = called(look, i, Cells { shown: text.clone(), text }) }
+        d.lines[l].name = ""
+        if !text.is_empty() { d.row.add(text, .Text) }
+        else if d.lines.len() > listed { d.row.add(place_of(d.lines[listed]), .Nothing) }
+        else if d.sign is .Some(sign) { d.row.add(sign, .Sign) }
+        else { d.row.add("–", .Nothing) }
+        end_cell(mut d, l)
     }
+    if s.node.role == "AXRow" { if inner.loose is .Join(l) {
+        end_cell(mut d, l)
+        let cells = if is_header(d, look, i, around.holder) { Cells {} } else { d.row.clone() }
+        cells.shown = cells.shown[0..cells.end].clone()
+        d.lines[l].name = called(look, i, cells)
+        d.row = outer
+    } }
     next
 }
 
-/// What to call a row or a cell with this text in it. An app can have a name for it that
-/// isn't written anywhere, and that may be all that tells it apart from the next one.
-priv fn called(look: Look, i: u64, text: str) -> str {
+/// Takes what's been written into the name of a row's line so far, and makes it a cell.
+priv fn end_cell(mut d: Draft, l: u64) {
+    let text = d.lines[l].name.clone()
+    if !text.is_empty() { d.row.add(text, .Text) }
+    d.lines[l].name = ""
+    d.part = .None
+    d.sign = .None
+}
+
+/// What stands for a cell if all that's in it has a line of its own. This is the first one.
+priv fn place_of(l: Line) -> str { if l.kind == "link" && !l.name.is_empty() { l.name.clone() } else { l.kind.clone() } }
+
+/// Whether the text inside a control is what it holds, and not what it's called.
+priv fn holds_text(kind: str) -> bool {
+    kind is "field" | "search field" | "password field" | "text box" | "combo box" | "popup" | "date"
+}
+
+/// What to call a row or a cell with this in it. An app can have a name for it that isn't
+/// written anywhere, and that may be all that tells it apart from the next one.
+priv fn called(look: Look, i: u64, cells: Cells) -> str {
     let name = tidy(label(look.seen[i].node))
-    if name.is_empty() { return text.clone() }
+    let text = cells.text
+    let shown = cells.shown
+    if name.is_empty() { return shown.clone() }
     let wanted = words_of(name)
     let written: Vec<str> = []
     for part in text.split(" · ") {
         written.append_move(words_of(part))
         // The text starts with it.
-        if written == wanted { return text.clone() }
+        if written == wanted { return shown.clone() }
     }
-    if !has_all(wanted, written) { return "$name · $text" }
+    if !has_all(wanted, written) { return "$name · $shown" }
+    let full = if shown == text { name.clone() } else { "$name · $shown" }
     // Chromium makes the name of a row out of everything inside it. That's all listed
     // already. But a row without any text still needs a name.
-    if text.is_empty() && look.seen[i].node.role == "AXRow" { return name }
+    if text.is_empty() && look.seen[i].node.role == "AXRow" { return full }
     let inside: Vec<str> = []
     for j in i + 1..look.seen.len() {
         let s = look.seen[j]
@@ -315,7 +384,7 @@ priv fn called(look: Look, i: u64, text: str) -> str {
         inside.append_move(words_of(name_of(s)))
         if s.node.role != "AXStaticText" { inside.append_move(words_of(text_of(s))) }
     }
-    if has_all(inside, wanted) { text.clone() } else { name }
+    if has_all(inside, wanted) { shown.clone() } else { full }
 }
 
 /// Whether all of `some` is in `all`, in the same order.
@@ -340,7 +409,7 @@ priv fn words_of(s: str) -> Vec<str> {
 /// Finder has one of those.
 priv fn is_header(d: Draft, look: Look, i: u64, holder: Option<u64>) -> bool {
     let .Some(table) = holder else { return false }
-    let titles = [l.name.clone() for l in d.lines[table..] if l.kind == "column"]
+    let titles = [l.name.clone() for l in d.lines[table..] if l.kind == "column" && !l.name.is_empty()]
     let written: Vec<str> = []
     for j in i + 1..look.seen.len() {
         let s = look.seen[j]
@@ -364,10 +433,11 @@ priv fn is_row(d: Draft, loose: Loose) -> bool {
 /// Puts text where it belongs.
 priv fn say(mut d: Draft, look: Look, s: Seen, text: str, around: Around) {
     let said = tidy(text)
+    let image = s.node.role == "AXImage"
+    if image && said.is_empty() && d.sign.is_none() { d.sign = .Some("image") }
     // The title bar repeats the window's title.
     if text.is_empty() || (s.parent == 0 && said == tidy(look.window)) { return }
-    let image = s.node.role == "AXImage"
-    if around.loose == .Line && !image {
+    if !(around.loose is .Join(_) | .Drop) && !image {
         if d.run is .Some(run) {
             if flows(run.text, text, run.parent == s.parent) {
                 let all = "${run.text}$text"
@@ -378,18 +448,24 @@ priv fn say(mut d: Draft, look: Look, s: Seen, text: str, around: Around) {
             }
         }
     }
-    if is_decoration(said) { return }
+    if is_decoration(said) {
+        if !said.is_empty() { d.sign = .Some(if is_from_a_font(said) { "image" } else { said }) }
+        return
+    }
     match around.loose {
         .Drop => {}
         .Join(l) => {
             // An icon is often called what's written next to it.
-            if d.part is .Some(p) { if p.line == l && p.text == said && (p.image || image) { return } }
+            if d.part is .Some(p) { if p.line == l && p.text == said && p.image != image { d.part = .None; return } }
             if !d.lines[l].name.is_empty() { d.lines[l].name.push(" · ") }
             d.lines[l].name.push(said)
             d.part = .Some(Part { text: said, line: l, image })
         }
-        .Line => {
+        .Line | .Below(_) => {
             if around.holder is .Some(h) { if d.lines[h].name == said { return } }
+            // A card can be a link called "Open", whatever is written on it. But the sign on
+            // a button is what its name explains.
+            if around.loose is .Below(l) { if !has_words(said) || squeezed(d.lines[l].name).contains(squeezed(said)) { return } }
             let kind = if image { "image" } else { "text" }
             let _ = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name: said })
             if !image { d.run = .Some(Run { text: text.clone(), parent: s.parent }) }
@@ -412,11 +488,24 @@ priv fn is_decoration(s: str) -> bool {
     for c in s.chars() {
         let sign = ""
         sign.push_char(c)
-        let from_a_font = (c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000
-        if !from_a_font && !"•·‣▪◦|/›»–—-,.:;".contains(sign) { return false }
+        if !is_from_a_font(sign) && !"•·‣▪◦|/›»–—-,.:;".contains(sign) { return false }
     }
     true
 }
+
+/// Whether a text is made only of signs that every icon font defines for itself.
+priv fn is_from_a_font(s: str) -> bool {
+    for c in s.chars() { if !((c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000) { return false } }
+    true
+}
+
+priv fn has_words(s: str) -> bool {
+    for c in s.chars() { if std.text.is_alphanumeric(c) { return true } }
+    false
+}
+
+/// A text without spaces and capitals, which depend on how it's laid out.
+priv fn squeezed(s: str) -> str { std.text.lower(std.text.join(std.text.split_whitespace(s), "")) }
 
 /// Leaves out a text that is the name of the control next to it, a heading that's only a
 /// link, a row that only groups the ones below it, and a second "more below". What was
@@ -432,11 +521,22 @@ priv fn without_repeats(lines: Vec<Line>) -> Vec<Line> {
         if l.kind == "heading" && i + 1 < lines.len() && lines[i + 1].depth > l.depth && lines[i + 1].name == l.name { continue }
         if l.kind == "row" && l.name.is_empty() && l.states.is_empty() && i + 1 < lines.len()
             && lines[i + 1].kind == "row" && lines[i + 1].depth > l.depth { continue }
+        if l.kind == "column" && l.name.is_empty() && !has_named_column(lines[i + 1..]) { continue }
         if l.handle.is_none() && i > 0 && lines[i - 1].kind == l.kind { continue }
         out.push(Line { depth: around.len(), ..l.clone() })
         if l.handle.is_some() { around.push(l.depth) }
     }
     out
+}
+
+/// Whether more columns follow right away, and one of them has a name. Without the nameless
+/// ones before it, that name would be taken for another column's.
+priv fn has_named_column(lines: [Line]) -> bool {
+    for l in lines {
+        if l.kind != "column" { return false }
+        if !l.name.is_empty() { return true }
+    }
+    false
 }
 
 priv fn labels(text: Line, control: Line) -> bool {

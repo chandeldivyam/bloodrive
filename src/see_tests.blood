@@ -863,10 +863,6 @@ test "a row keeps what tells it apart, whatever is written in it" {
         if !text.is_empty() { f.text(row, text) }
         f.titled(row, "AXButton", "Delete")
     }
-    // An icon and its name, and cells that happen to be the same.
-    let same = f.titled(table, "AXRow", "")
-    f.add(same, Node { role: "AXImage", description: "Ada" })
-    for c in ["Ada", "0", "0", "5"] { f.text(f.titled(same, "AXCell", ""), c) }
     // Chromium names rows and cells after everything inside them, also what's in its controls.
     let all = f.titled(table, "AXRow", "Select Ada medium Lunch?")
     f.titled(f.titled(all, "AXCell", "Select"), "AXButton", "Select")
@@ -888,9 +884,137 @@ test "a row keeps what tells it apart, whatever is written in it" {
             #21 row "£100 · 100"
             #23 row "📚"
             #25 row "🎵"
-            #27 row
-            #29 row "Ada · 0 · 0 · 5"
-            #30 row "Ada"
+            #27 row "•"
+            #29 row "button · Ada"
+            """
+    }
+}
+
+priv fn icon(name: str) -> Node { Node { role: "AXImage", description: name.clone() } }
+
+test "every cell of a row keeps its place" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "Book")
+    for texts in [["—", "100"], ["100", "—"], ["", "100"], ["100", ""], ["", ""], ["0", "0"], ["\u{e5ca}", "100"]] {
+        let row = f.titled(table, "AXRow", "")
+        for t in texts {
+            let cell = f.titled(row, "AXCell", "")
+            if !t.is_empty() { f.text(cell, t) }
+        }
+        f.titled(f.titled(row, "AXCell", ""), "AXButton", "Edit")
+    }
+    for names in [["Passed", "Passed", "Failed"], ["Passed", "Failed", "Failed"], ["", "Failed", ""]] {
+        let row = f.titled(table, "AXRow", "")
+        for name in names { f.add(f.titled(row, "AXCell", ""), icon(name)) }
+    }
+    // An icon that's called what's written next to it, unless that's another cell.
+    let file = f.titled(f.titled(table, "AXRow", ""), "AXCell", "")
+    f.add(file, icon("Ada"))
+    f.text(file, "Ada")
+    let both = f.titled(table, "AXRow", "")
+    f.add(f.titled(both, "AXCell", ""), icon("Ada"))
+    f.text(f.titled(both, "AXCell", ""), "Ada")
+    let stars = f.titled(f.titled(table, "AXRow", ""), "AXCell", "")
+    for _ in 0..2 { f.add(stars, icon("Star")) }
+    // What can be pressed is listed below, but what comes after it stays in its column.
+    for kinds in [["AXCheckBox", "", "100", "AXButton"], ["", "AXCheckBox", "100", "AXButton"], ["AXButton", "100", "AXButton", ""]] {
+        let row = f.titled(table, "AXRow", "")
+        for k in kinds {
+            let cell = f.titled(row, "AXCell", "")
+            if k.starts_with("AX") { f.titled(cell, k, "") } else if !k.is_empty() { f.text(cell, k) }
+        }
+    }
+    let links = f.titled(table, "AXRow", "")
+    for t in ["src", "Fix the build"] { f.titled(f.titled(links, "AXCell", ""), "AXLink", t) }
+    f.text(f.titled(links, "AXCell", ""), "3 days ago")
+    // In old tables the texts are right in the row.
+    let old = f.titled(table, "AXRow", "")
+    for t in ["", "100", ""] { f.text(old, t) }
+    // Chromium names a row after everything in it.
+    let web = f.titled(table, "AXRow", "— 100 Edit")
+    for t in ["", "—", "100"] { f.text(f.titled(web, "AXCell", t), t) }
+    f.titled(f.titled(web, "AXCell", "Edit"), "AXButton", "Edit")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        let said = [std.text.split_once(l.trim(), " ")?.after.clone() for l in listed()?.split("\n") if l.contains(" row")]
+        assert std.text.join(said, "\n") == """
+            row "— · 100"
+            row "100 · —"
+            row "– · 100"
+            row "100"
+            row
+            row "0 · 0"
+            row "image · 100"
+            row "Passed · Passed · Failed"
+            row "Passed · Failed · Failed"
+            row "image · Failed · image"
+            row "Ada"
+            row "Ada · Ada"
+            row "Star · Star"
+            row "checkbox · – · 100"
+            row "– · checkbox · 100"
+            row "button · 100"
+            row "src · Fix the build · 3 days ago"
+            row "– · 100"
+            row "– · — · 100"
+            """
+    }
+}
+
+test "an empty cell on a web page may have no size, and one that's out of sight isn't listed" {
+    let f = page_app()
+    let row = f.titled(f.titled(3, "AXTable", "Book"), "AXRow", "")
+    f.add(row, Node { role: "AXCell", frame: .Some(Rect { x: 20.0, y: 200.0 }) })
+    f.text(f.add(row, Node { role: "AXCell", frame: .Some(Rect { x: 20.0, y: 200.0, width: 50.0, height: 18.0 }) }), "100")
+    f.add(row, Node { role: "AXCell", title: "Hidden", frame: .Some(Rect { x: 9000.0, y: 200.0, width: 50.0, height: 18.0 }) })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()?.contains("row \"– · 100\"\n") }
+}
+
+test "a column without a title is listed if it's needed to count them" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "Book")
+    let head = f.titled(table, "AXGroup", "")
+    for title in ["Date", "", "Credit", ""] { f.add(head, Node { role: "AXButton", subrole: "AXSortButton", title: title.clone() }) }
+    f.header = .Some(head)
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 table "Book"
+              #2 column "Date"
+              #3 column with no name
+              #4 column "Credit"
+
+            """
+    }
+}
+
+test "what's written in something is listed, if it isn't called that" {
+    let f = app_with("Main")
+    for text in ["Red shoe", "Blue shoe"] {
+        let card = f.titled(1, "AXLink", "View product")
+        f.add(card, icon("Photo"))
+        f.text(card, text)
+        f.text(card, "View Product")
+    }
+    f.text(1, " for less")
+    let close = f.titled(1, "AXButton", "Close")
+    f.text(close, "×")
+    let half = f.titled(1, "AXButton", "50% off")
+    for t in ["50", "%", "OFF"] { f.text(half, t) }
+    // This text is its value.
+    let size = f.valued(1, "AXPopUpButton", "Size", words("Medium"))
+    f.text(size, "Medium")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 link "View product"
+              #2 image "Photo"
+              #3 text "Red shoe"
+            #4 link "View product"
+              #5 image "Photo"
+              #6 text "Blue shoe"
+            #7 text "for less"
+            #8 button "Close"
+            #9 button "50% off"
+            #10 popup "Size" = "Medium"
+
             """
     }
 }

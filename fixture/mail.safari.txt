@@ -10,11 +10,11 @@ outline "Mailboxes"
     row "Receipts"
   row "Archive" · closed
 table "Messages"
-  row "From · Subject"
-  row "Ada" · selected
+  row "– · From · Subject"
+  row "checkbox · Ada" · selected
     checkbox "Select" · on
     link "Lunch on Friday?"
-  row "Grace"
+  row "checkbox · Grace"
     checkbox "Select" · off
     link "Report"
 tab "Primary" · selected
