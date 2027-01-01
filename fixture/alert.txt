@@ -1,6 +1,6 @@
-fixture · unnamed window · everything visible
-#1 image "fixture"
+fixture · window "alert" · everything visible
+#1 image "fixture alert"
 #2 text "Delete this project?"
 #3 text "You can't undo this."
-#4 button "Delete"
-#5 button "Cancel"
+#4 button "Cancel"
+#5 button "Delete"

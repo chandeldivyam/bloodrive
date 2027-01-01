@@ -1,4 +1,4 @@
 fixture · open menu in window "Projects" · everything visible
 #1 menu item "Small"
-#2 menu item "Medium" · on
+#2 menu item "Medium" · selected
 #3 menu item "Large"
