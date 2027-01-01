@@ -1081,6 +1081,10 @@ test "a sign on a button is listed if it tells the button apart" {
     // These two do the same, and this one's name says it all.
     for _ in 0..2 { f.text(f.titled(page, "AXButton", "Close"), "×") }
     f.text(f.titled(page, "AXButton", "Menu"), "☰")
+    // The sign is only the first part of the price.
+    let buy = f.titled(page, "AXLink", "Buy now")
+    f.text(buy, "$ ")
+    f.text(buy, "49")
     f.text(f.titled(page, "AXButton", "Amount"), "+")
     f.titled(page, "AXButton", "Amount")
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
@@ -1094,9 +1098,11 @@ test "a sign on a button is listed if it tells the button apart" {
             #7 button "Close"
             #8 button "Close"
             #9 button "Menu"
-            #10 button "Amount"
-              #11 text "+"
+            #10 link "Buy now"
+              #11 text "$ 49"
             #12 button "Amount"
+              #13 text "+"
+            #14 button "Amount"
 
             """
     }

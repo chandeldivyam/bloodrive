@@ -250,7 +250,8 @@ pub fn describe(look: Look) -> Vec<Line> {
     let d = Draft {}
     let i: u64 = 1
     while i < look.seen.len() { i = tell(mut d, look, i, Around {}) }
-    without_repeats(d.lines, [s.i for s in d.signs if !tells_apart(d, s)])
+    // By now, "$" may have become "$ 49".
+    without_repeats(d.lines, [s.i for s in d.signs if !has_words(d.lines[s.i].name) && !tells_apart(d, s)])
 }
 
 /// Whether there's another control that's called the same and has other signs on it. If not,
