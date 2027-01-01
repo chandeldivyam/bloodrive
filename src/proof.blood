@@ -70,11 +70,11 @@ priv fn side(look: Look, wanted: str, in_fields: bool) -> Side {
 /// Whether an element says this by itself, either in a field or anywhere else.
 priv fn says(s: Seen, wanted: str, in_fields: bool) -> bool {
     let value = tidy(text_of(s))
-    if s.node.role is "AXTextField" | "AXTextArea" | "AXComboBox" {
-        return if in_fields { has_part(value, wanted) } else { has_part(name_of(s), wanted) }
-    }
+    if is_field(s.node) { return if in_fields { has_part(value, wanted) } else { has_part(name_of(s), wanted) } }
     !in_fields && (has_part(name_of(s), wanted) || has_part(value, wanted))
 }
+
+priv fn is_field(n: Node) -> bool { n.role is "AXTextField" | "AXTextArea" | "AXComboBox" }
 
 /// The place after the last thing inside element `i`.
 priv fn Look.end(l: Look, i: u64) -> u64 {
@@ -169,11 +169,11 @@ priv fn page_around(l: Look, i: u64) -> Option<u64> {
     if at > 0 { .Some(at) } else { .None }
 }
 
-/// Whether something lies over the page around element `j` of the second look, and isn't open
-/// in the first. Browsers don't say then that there's anything behind it.
+/// Whether something inside element `j` of the second look lies over the rest of its page, and
+/// isn't open in the first. Browsers don't say then that there's anything behind it.
 priv fn is_covered(a: Side, b: Side, j: u64) -> bool {
     let .Some(page) = page_around(b.look, j) else { return false }
-    for k in page + 1..b.look.end(page) {
+    for k in j + 1..b.look.end(j) {
         let s = b.look.seen[k]
         // A list to choose from can lie over everything as well.
         if a.place.contains(s.handle) || (layer(s.node).is_none() && s.node.role != "AXList") { continue }
@@ -220,8 +220,8 @@ priv fn is_certain(a: Side, b: Side, i: u64, j: u64, at: u64) -> bool {
     if there.handles.contains(handle) || is_covered(a, b, j) { return false }
     let me = here.handles.index_of(handle) ?? return false
 
-    // From the nearest thing before it that's in both looks to the nearest one after it.
-    let known = matches(a, b, here, there)
+    // From the nearest thing before it that was in sight to the nearest one after it.
+    let known = neighbours(a, b, here, there)
     let first = me
     while first > 0 && known[first - 1].is_none() { first -= 1 }
     let last = me + 1
@@ -233,19 +233,35 @@ priv fn is_certain(a: Side, b: Side, i: u64, j: u64, at: u64) -> bool {
     else if there.from > 0 { return false }
     if last < known.len() { to = known[last] ?? 0 }
     else if there.from + there.handles.len() < there.total { return false }
-    if first == 0 && last == known.len() && !is_swap(a, b, here, there) { return false }
     if from > to { return false }
 
-    let said: u64 = 0
+    let old: Vec<u64> = []
     for h in there.handles[from..to] {
-        if b.place.get_cloned(h) is .Some(k) { said += count_in(b.look, b.marks, k); continue }
-        // What's out of sight in both can't be it.
+        if b.place.get_cloned(h) is .Some(k) { old.push(k); continue }
+        // What was out of sight has to be there still, and still out of sight.
         if a.place.contains(h) || !here.handles.contains(h) { return false }
     }
-    let says: u64 = 0
-    for h in here.handles[first..last] { if a.place.get_cloned(h) is .Some(k) { says += count_in(a.look, a.marks, k) } }
-    says > said
+    let new = [a.place.get_cloned(h) ?? 0 for h in here.handles[first..last] if a.place.contains(h)]
+    is_swap(a.look, b.look, new, old, a.look.seen[at].node) && sum_in(a, new) > sum_in(b, old)
 }
+
+priv fn sum_in(s: Side, places: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for i in places { n += count_in(s.look, s.marks, i) }
+    n
+}
+
+/// Whether something has simply been added, or taken the place of something else, like
+/// "Saved" that of "Saving…". If several rows have given way to others, it can just as well
+/// be another part of the same list. And if something big has, it can have covered the rest.
+priv fn is_swap(a: Look, b: Look, new: Vec<u64>, old: Vec<u64>, one: Node) -> bool {
+    if new.len() == 1 && is_small(a, new[0]) { return true }
+    if new.len() == 1 && old.len() == 1 && same_kind(a.seen[new[0]].node, b.seen[old[0]].node) { return true }
+    old.all({ k => is_small(b, k) }) && [k for k in old if same_kind(b.seen[k].node, one)].len() <= 1
+}
+
+/// Whether there's at most one thing written in element `i`.
+priv fn is_small(l: Look, i: u64) -> bool { [k for k in i..l.end(i) if !own_words(l.seen[k]).is_empty()].len() <= 1 }
 
 /// Whether the rows around this one are being used again for something else, as in some lists
 /// that scroll. Then every other one of its kind says something else as well.
@@ -268,30 +284,11 @@ priv fn are_refilled(a: Side, b: Side, i: u64, at: u64) -> bool {
 
 priv fn same_kind(a: Node, b: Node) -> bool { a.role == b.role && a.subrole == b.subrole }
 
-/// Whether one thing has simply taken the place of another, like "Saved" that of "Saving…".
-/// Otherwise, a list could show another part of itself, without any row from before.
-priv fn is_swap(a: Side, b: Side, here: Order, there: Order) -> bool {
-    if there.total == 0 { return true }
-    let now = only_one(a, here)
-    let before = only_one(b, there)
-    if now is .Some(n) { if n.role == "AXStaticText" { return true } }
-    if before is .Some(m) {
-        if m.role == "AXStaticText" { return true }
-        if now is .Some(n) { return same_kind(n, m) }
+/// For each thing in one list, its place in the other, if it was in sight there.
+priv fn neighbours(a: Side, b: Side, here: Order, there: Order) -> Vec<Option<u64>> {
+    if here.handles.any({ h => there.handles.contains(h) }) {
+        return [if b.place.contains(h) { there.handles.find_index({ x => x == h }) } else { .None } for h in here.handles]
     }
-    false
-}
-
-priv fn only_one(s: Side, o: Order) -> Option<view Node> {
-    if o.total != 1 || o.handles.len() != 1 { return .None }
-    let i = s.place.get_cloned(o.handles[0]) ?? return .None
-    .Some(s.look.seen[i].node)
-}
-
-/// For each thing in one list, its place in the other, if it's there.
-priv fn matches(a: Side, b: Side, here: Order, there: Order) -> Vec<Option<u64>> {
-    let same = [there.handles.find_index({ x => x == h }) for h in here.handles]
-    if same.any({ m => m.is_some() }) { return same }
     // Some apps make everything anew. Then we go by what it says. At least half has to be
     // there again, or it's another part of a long list.
     let now = [words_at(a, h) for h in here.handles]
@@ -304,7 +301,9 @@ priv fn matches(a: Side, b: Side, here: Order, there: Order) -> Vec<Option<u64>>
         found += 1
     }
     let most = std.num.min(now.len() - count_of(now, ""), before.len() - count_of(before, ""))
-    if found * 2 >= most { out } else { same }
+    if found * 2 >= most { return out }
+    for i in 0..out.len() { out[i] = .None }
+    out
 }
 
 priv fn count_of(all: Vec<str>, wanted: str) -> u64 {
@@ -328,8 +327,9 @@ priv fn all_words(l: Look, i: u64) -> str {
     std.text.join(parts, "\n")
 }
 
+/// What's typed in a field doesn't count, because it's still the same field.
 priv fn own_words(s: Seen) -> str {
     let name = name_of(s)
-    let value = if s.node.role == "AXStaticText" { "" } else { tidy(text_of(s)) }
+    let value = if s.node.role == "AXStaticText" || is_field(s.node) { "" } else { tidy(text_of(s)) }
     if name.is_empty() || value.is_empty() { "$name$value" } else { "$name: $value" }
 }
