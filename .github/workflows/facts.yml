@@ -9,10 +9,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [popup]
+        part: [hang]
         mac: [macos-26]
     runs-on: ${{ matrix.mac }}
-    timeout-minutes: 5
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
       - name: Run probes

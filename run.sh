@@ -89,6 +89,17 @@ popup)
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/p$way "file://$F" >/dev/null 2>&1 & P=$!; sleep 4; echo "== Chrome"; limit 25 bin/popup $P $way; screencapture -x out/chrome-$way.png; kill -9 $P
     open -a Safari "$F"; sleep 4; echo "== Safari"; limit 25 bin/popup "$(pid_of Safari)" $way; screencapture -x out/safari-$way.png; pkill -9 -x Safari; sleep 1
   done ;;
+hang)
+  # What is Chromium doing when it doesn't answer for 3 s?
+  build hang; git clone -q -b step-2-list https://github.com/chandeldivyam/bloodrive.git repo; R="$PWD/repo"
+  (cd repo && ./scripts/test.sh > ../out/build.txt 2>&1; tail -2 ../out/build.txt); E=$(cd repo && ./scripts/electron.sh)
+  for page in form mail form mail; do
+    N=$((${N:-0} + 1))
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/h$N "file://$R/fixture/$page.html" >/dev/null 2>&1 & P=$!
+    echo "== Chrome $page $N"; bin/hang $P 14 "chrome-$N" & H=$!; limit 40 repo/.build/bloodrive see --pid $P --times 90 > out/chrome-$N.list 2> out/chrome-$N.time; cat out/chrome-$N.time; wait $H; kill -9 $P
+    (cd repo && exec "$E" fixture/electron.js "$R/fixture/$page.html" > ../out/e.pid 2>/dev/null) & sleep 1.5; P=$(head -1 out/e.pid)
+    echo "== Electron $page $N"; bin/hang $P 12 "electron-$N" & H=$!; limit 40 repo/.build/bloodrive see --pid $P --times 90 > out/electron-$N.list 2> out/electron-$N.time; cat out/electron-$N.time; wait $H; kill -9 $P
+  done ;;
 finder)
   # What are the first rows of a Finder window in list view?
   build rows; defaults write com.apple.finder FXPreferredViewStyle Nlsv; killall Finder; sleep 2; open web; sleep 3; P=$(pgrep -x Finder | head -1)
