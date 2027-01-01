@@ -23,6 +23,8 @@ priv struct Fake {
     shy: bool = false
     /// The element that holds the titles of a table's columns.
     header: Option<u32> = .None
+    /// What the app calls its main window.
+    main: Option<u32> = .None
     /// The app lists everything that's inside something twice.
     twice: bool = false
     /// Its tables don't count their rows among what's inside them, like a grid on the web
@@ -112,6 +114,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         let what = name.to_str() ?? ""
         f.tell(h, what)?
         if what == "AXHeader" { return f.header }
+        if what == "AXMainWindow" { return f.main }
         if what == "AXParent" { return if h == 0 { .None } else { .Some(f.els[h.to_u64()].within) } }
         if what != "AXFocusedUIElement" { return .None }
         for i in 0..f.els.len() { if f.els[i].node.focused { return .Some(i.to_u32()) } }
@@ -1034,6 +1037,8 @@ test "what's written in something is listed, if it isn't called that" {
     // This text is its value.
     let size = f.valued(1, "AXPopUpButton", "Size", words("Medium"))
     f.text(size, "Medium")
+    assert ["S", "ress", "e", "ss s", "size dress"].all({ part => !has_part("Dress size", part) })
+    assert ["dress", "Size", "s size"].all({ part => has_part("Dress S size", part) }) && has_part("sa s", "S") && has_part("aa a a", "a a")
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         assert listed()? == """
             #1 link "View product"
@@ -1192,7 +1197,9 @@ test "a minimized window isn't the one to read" {
 
             """
     }
+    // Not even if the app still calls it its main window.
     f.shown = []
+    f.main = .Some(1)
     f.add(0, Node { role: "AXWindow", title: "Open", frame: .Some(Rect { width: 300.0, height: 200.0 }) })
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == "Notes · window \"Open\" · everything visible\n" }
 }

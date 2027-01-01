@@ -541,9 +541,13 @@ priv fn has_words(s: str) -> bool {
 priv fn has_part(name: str, part: str) -> bool {
     let all = std.text.lower(name)
     let wanted = std.text.lower(part)
-    let rest = all.split(wanted)
-    for i in 1..rest.len() { if !(ends_in_word(rest[i - 1]) && starts_word(wanted)) && !(ends_in_word(wanted) && starts_word(rest[i])) { return true } }
-    false
+    let at: u64 = 0
+    loop {
+        at = std.text.find_from(all, wanted, at) ?? return false
+        let end = at + wanted.len()
+        if !(ends_in_word(all[0..at]) && starts_word(wanted)) && !(ends_in_word(wanted) && starts_word(all[end..])) { return true }
+        at += std.text.decode_char(all, at).len
+    }
 }
 
 priv fn starts_word(s: str) -> bool {

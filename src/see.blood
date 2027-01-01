@@ -307,16 +307,20 @@ priv fn sheet_on(mut w: Walk, window: Option<u32>) -> Option<u32> needs { Ax } f
 
 priv fn front_window(mut w: Walk, shown: Vec<OnScreen>) -> Option<u32> needs { Ax } fails { Full } {
     // An app that isn't in front has no focused window, and sometimes no main one.
-    if noted(mut w, try Ax.get(0, c"AXFocusedWindow"))? is .Some(.Some(window)) { return .Some(window) }
+    if noted(mut w, try Ax.get(0, c"AXFocusedWindow"))? is .Some(.Some(h)) { if !in_dock(mut w, h)? { return .Some(h) } }
     let windows = noted(mut w, try Ax.list(0, c"AXWindows", 0, 16))? ?? []
     // Until an alert is closed, the app's other windows can't be used.
     if shown.len() > 1 {
         for h in windows { if noted(mut w, try Ax.number(h, c"AXModal"))? == .Some(.Some(1.0)) { return .Some(h) } }
     }
-    if noted(mut w, try Ax.get(0, c"AXMainWindow"))? is .Some(.Some(window)) { return .Some(window) }
-    // The ones in the Dock can't be seen.
-    for h in windows { if noted(mut w, try Ax.number(h, c"AXMinimized"))? != .Some(.Some(1.0)) { return .Some(h) } }
+    if noted(mut w, try Ax.get(0, c"AXMainWindow"))? is .Some(.Some(h)) { if !in_dock(mut w, h)? { return .Some(h) } }
+    for h in windows { if !in_dock(mut w, h)? { return .Some(h) } }
     .None
+}
+
+/// Whether a window is minimized. Nobody can see what's in it then.
+priv fn in_dock(mut w: Walk, window: u32) -> bool needs { Ax } fails { Full } {
+    noted(mut w, try Ax.number(window, c"AXMinimized"))? == .Some(.Some(1.0))
 }
 
 /// Tells a window we've seen all of apart from one whose web page isn't there yet.
