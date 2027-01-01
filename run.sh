@@ -30,6 +30,11 @@ look)
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/chrome-look "file://$F" >/dev/null 2>&1 &
   P=$!; sleep 6; echo "== Chrome, left alone"; limit 25 bin/search "$P"; echo "== Chrome, asked to wake"; limit 15 bin/search "$P" wake | head -4; screencapture -x out/chrome.png; kill -9 $P
   open -a Safari "$F"; P=$(pid_of Safari); sleep 6; echo "== Safari"; limit 30 bin/search "$P"; screencapture -x out/safari.png ;;
+states)
+  # What Chrome's full mode costs and changes.
+  clang -fobjc-arc -O1 -Wall -DPRESS -framework AppKit -framework ApplicationServices probes/states.m -o bin/states
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/c1 "file://$PWD/web/form.html" >/dev/null 2>&1 & P=$!
+  sleep 5; screencapture -x out/before.png; echo "== Chrome"; limit 45 bin/states $P; screencapture -x out/after.png; echo "== once more"; limit 30 bin/states $P; kill -9 $P ;;
 fill)
   # What wakes a browser's page, and what a page that isn't there yet looks like.
   build fill; F="$PWD/web/form.html"; B=(--no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic)
