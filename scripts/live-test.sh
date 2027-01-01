@@ -45,7 +45,11 @@ look() {
     grep -q 'unlike the first' "$out/$1.time" && fail "$1" "the window didn't change, and the list did"
 }
 
-same() { diff -u "$2" "$3" || fail "$1" "the list isn't what it should be"; }
+# compare EXPECTED GOT: shows the differences without control characters. If one ever got
+# into a list, it shouldn't reach the terminal too.
+compare() { diff -u "$1" "$2" > "$out/diff" || { LC_ALL=C tr -d '\001-\010\013-\037\177' < "$out/diff"; return 1; }; }
+
+same() { compare "$2" "$3" || fail "$1" "the list isn't what it should be"; }
 
 # same_page NAME EXPECTED: compares only the page, and without the numbers, because every
 # browser has its own buttons around it.
@@ -53,7 +57,8 @@ same_page() {
     local at
     sed -E 's/^( *)#[0-9]+ /\1/' "$out/$1.txt" > "$out/$1.page"
     at=$(grep -nxF -m1 -- "$(head -1 "$2")" "$out/$1.page" | cut -d: -f1)
-    tail -n "+${at:-1}" "$out/$1.page" | head -n "$(wc -l < "$2")" | diff -u "$2" - || fail "$1" "the page isn't what it should be"
+    tail -n "+${at:-1}" "$out/$1.page" | head -n "$(wc -l < "$2")" > "$out/$1.part"
+    compare "$2" "$out/$1.part" || fail "$1" "the page isn't what it should be"
 }
 
 # Each window opens right before it's read. They open behind everything else, and browsers
