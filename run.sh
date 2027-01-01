@@ -23,6 +23,8 @@ safari)
 electron)
   build web; build press; (cd web && npm i --no-audit --no-fund electron 2>&1 | tail -2; node node_modules/electron/install.js 2>&1 | tail -2; cat node_modules/electron/package.json | grep '"version"')
   (cd web && ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron . >/dev/null 2>&1) & P=$(pid_of Electron); sleep 5; limit 90 bin/press "$P" "Electron"; screencapture -x out/electron.png ;;
+apps)
+  build apps; limit 200 bin/apps com.apple.TextEdit com.apple.finder com.apple.systempreferences com.apple.Notes com.apple.calculator com.apple.iCal com.apple.reminders com.apple.ActivityMonitor com.apple.Terminal com.apple.AppStore com.apple.Passwords com.apple.Maps; screencapture -x out/apps.png ;;
 wake)
   git fetch -q --depth 1 origin step-1-see && git show FETCH_HEAD:scripts/bootstrap.sh > /tmp/b.sh && mkdir -p scripts && cp /tmp/b.sh scripts/bootstrap.sh && chmod +x scripts/bootstrap.sh
   B=$(scripts/bootstrap.sh | tail -1); cd wake; $B build wake.main -o ../bin/wake 2>&1 | grep -v 'ld: warning' | tail -5; cd ..
