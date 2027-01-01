@@ -4,7 +4,13 @@ test "inert keeps text on one line and cuts it" {
     assert inert("a\"b\\c", 10) == "a\\\"b\\\\c"
     assert inert("one\ntwo\tthree\r", 20) == "one\\ntwo\\tthree\\u{d}"
     assert inert("héllo there", 4) == "héll…"
-    assert inert("\u{200b}\u{e0041}", 9) == "\\u{200b}\\u{e0041}"
+    assert inert("\u{1b}[2J", 9) == "\\u{1b}[2J"
+}
+
+test "what nobody can see is left out, unless a word or an emoji needs it" {
+    assert inert("\u{200e}0\u{202e}\u{e0041}", 1) == "0"
+    assert tidy(" \u{200b}Two\n words\u{feff} ") == "Two words"
+    assert inert("👩\u{200d}💻", 9) == "👩\u{200d}💻"
 }
 
 test "numbers read well" {

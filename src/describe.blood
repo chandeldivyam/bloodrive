@@ -93,7 +93,7 @@ priv fn label(n: Node) -> view str {
     n.help
 }
 
-priv fn says_something(s: str) -> bool { !std.text.trim_view(s).is_empty() }
+priv fn says_something(s: str) -> bool { !tidy(s).is_empty() }
 
 priv fn text_of(s: Seen) -> str {
     let out = match s.value {
@@ -228,7 +228,8 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
             inner = Around { depth: depth + 1, loose: .Join(l), rows: around.rows + 1 }
         }
         .Holder(kind) => {
-            let name = name_of(s)
+            // A tooltip explains a group, and isn't what it's called.
+            let name = tidy(if says_something(s.node.title) { s.node.title } else { s.node.description })
             // Electron puts everything in a group named after the window.
             if s.rows.is_some() || (!name.is_empty() && name != tidy(look.window)) {
                 let states: Vec<str> = []
@@ -298,17 +299,22 @@ priv fn has_words(s: str) -> bool {
 }
 
 /// Leaves out a text that is the name of the control next to it, a heading that's only a
-/// link, and a second "more below".
+/// link, a row that only groups the ones below it, and a second "more below". What was
+/// inside moves up.
 priv fn without_repeats(lines: Vec<Line>) -> Vec<Line> {
     let out: Vec<Line> = []
+    // How deep the lines around this one were.
+    let around: Vec<u64> = []
     for i in 0..lines.len() {
         let l = lines[i]
+        while !around.is_empty() && around[around.len() - 1] >= l.depth { around.truncate(around.len() - 1) }
         if l.kind == "text" && ((i > 0 && labels(l, lines[i - 1])) || (i + 1 < lines.len() && labels(l, lines[i + 1]))) { continue }
         if l.kind == "heading" && i + 1 < lines.len() && lines[i + 1].depth > l.depth && lines[i + 1].name == l.name { continue }
+        if l.kind == "row" && l.name.is_empty() && l.states.is_empty() && i + 1 < lines.len()
+            && lines[i + 1].kind == "row" && lines[i + 1].depth > l.depth { continue }
         if l.handle.is_none() && i > 0 && lines[i - 1].kind == l.kind { continue }
-        let line = l.clone()
-        if i > 0 && lines[i - 1].kind == "heading" && l.depth > lines[i - 1].depth && lines[i - 1].name == l.name { line.depth -= 1 }
-        out.push(line)
+        out.push(Line { depth: around.len(), ..l.clone() })
+        if l.handle.is_some() { around.push(l.depth) }
     }
     out
 }
@@ -320,7 +326,8 @@ priv fn labels(text: Line, control: Line) -> bool {
 
 /// The list as it's printed and as a model gets it.
 pub fn render(look: Look, lines: Vec<Line>) -> str {
-    let out = "${inert(look.app.name, MOST_NAME)} · window ${quoted(look.window, MOST_NAME)} · ${said(look.extent)}"
+    let window = if says_something(look.window) { "window ${quoted(look.window, MOST_NAME)}" } else { "unnamed window" }
+    let out = "${inert(look.app.name, MOST_NAME)} · $window · ${said(look.extent)}"
     if look.unreadable > 0 { out.push(" · ${look.unreadable} unreadable") }
     out.push("\n")
     let number: u64 = 0
@@ -346,5 +353,6 @@ priv fn said(e: Extent) -> str {
         .CutShort => "cut short"
         .Loading => "still loading"
         .NotYet => "page not ready"
+        .Empty => "page is empty"
     }
 }

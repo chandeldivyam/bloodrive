@@ -14,18 +14,20 @@ more above
 #12 checkbox "Wednesday" · off
 #13 checkbox "Thursday" · off
 #14 checkbox "Friday" · off
-#15 table "Notes" · rows 1–5 of 3,000
+#15 table "Notes" · rows 1,495–1,500 of 3,000
   #16 column "Title"
-  #17 row "Note 1"
+  #17 row "Note 1495"
     #18 button "Edit"
-  #19 row "Note 2" · selected
+  #19 row "Note 1496"
     #20 button "Edit"
-  #21 row "Note 3"
+  #21 row "Note 1497"
     #22 button "Edit"
-  #23 row "Note 4"
+  #23 row "Note 1498"
     #24 button "Edit"
-  #25 row "Note 5"
+  #25 row "Note 1499" · selected
     #26 button "Edit"
-#27 button "close window"
-#28 button "zoom window" · disabled
-#29 button "minimize window"
+  #27 row "Note 1500"
+    #28 button "Edit"
+#29 button "close window"
+#30 button "zoom window" · disabled
+#31 button "minimize window"

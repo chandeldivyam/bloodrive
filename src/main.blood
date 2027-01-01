@@ -67,6 +67,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
             let list = render(look, describe(look))
             took.push(timer.elapsed_ns().to_f64() / 1.0e6)
             if i == 0 { std.sys.Stdio.write_out(list)?; first = list } else if list != first { changed += 1 }
+            // Every further look would only wait again.
+            if look.extent == .NotYet { break }
         }
         std.sys.Stdio.eprintln(report(took, changed))
     }

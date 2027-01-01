@@ -103,6 +103,8 @@ pub enum Extent {
     Loading
     /// There should be a web page, and it hasn't described itself at all.
     NotYet
+    /// There's a web page with nothing in it, as when a browser is waiting for a server.
+    Empty
 }
 
 pub struct Look {
@@ -120,6 +122,8 @@ pub struct Limits {
     ms: u64 = 1500
     /// To wait for a web page that hasn't described itself yet.
     page_ms: u64 = 5000
+    /// To wait for something to appear on an empty web page.
+    empty_ms: u64 = 2000
     /// To wait for an app to say which boxes are ticked, once it's been asked to.
     states_ms: u64 = 5000
     elements: u64 = 800
@@ -148,6 +152,7 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
 /// Whether a second look in a moment should show more.
 priv fn gets_better(l: Look, waited: u64, limits: Limits) -> bool needs { Ax } {
     if l.extent == .NotYet { return waited < limits.page_ms }
+    if l.extent == .Empty { return waited < limits.empty_ms }
     if !has_unknowns(l) { return false }
     let .Some(ms) = states_since(l.app) else { return false }
     ms < limits.states_ms
@@ -191,7 +196,21 @@ priv fn look(move app: App, limits: Limits) -> Look needs { Ax } fails { SeeErro
         let chromium = root.subrole == "AXStandardWindow" && Ax.has(app.pid, CHROMIUM)
         if w.blank || chromium { w.extent = .NotYet }
     }
+    if w.extent == .Everything && has_empty_page(w) { w.extent = .Empty }
     Look { app, window, seen: w.seen, extent: w.extent, unreadable: w.unreadable }
+}
+
+/// Whether the window is there for a web page with nothing in it. A small one doesn't
+/// count, such as the preview of an email without text.
+priv fn has_empty_page(w: Walk) -> bool {
+    let found = false
+    for i in 0..w.seen.len() {
+        let n = w.seen[i].node
+        if n.role != "AXWebArea" { continue }
+        if i + 1 < w.seen.len() && w.seen[i + 1].parent == i { return false }
+        if (n.frame ?? Rect {}).area() > w.area() / 2.0 { found = true }
+    }
+    found
 }
 
 priv fn front_window() -> Option<u32> needs { Ax } {
@@ -207,8 +226,10 @@ priv struct Walk {
     seen: Vec<Seen> = []
     extent: Extent = .Everything
     unreadable: u64 = 0
+    /// Elements that were gone by the time we got to them.
+    gone: u64 = 0
     pages: u64 = 0
-    /// Most of the window is a single element with nothing in it.
+    /// Most of the window is a place for a web page that isn't there yet.
     blank: bool = false
 }
 
@@ -284,7 +305,8 @@ priv fn visit(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
     if node.role == "AXScrollBar" { return scrolled(mut w, h, node, at.parent) }
 
     let me = w.seen.len()
-    let blank = node.role == "AXGroup" && node.title.is_empty() && node.description.is_empty()
+    let group = node.role == "AXGroup"
+    let big = (group || node.role == "AXScrollArea") && node.title.is_empty() && node.description.is_empty()
         && frame.area() > w.area() / 2.0
     keep(mut w, h, at.parent, move node)?
     if at.depth >= w.limits.depth { w.extent = .CutShort; return }
@@ -293,8 +315,11 @@ priv fn visit(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
         .Nothing => {}
         .Children => {
             let all = children(mut w, h)
-            if blank && all.is_empty() { w.blank = true }
+            let gone = w.gone
             for c in all { visit(mut w, c, next)? }
+            // Before a web page appears, its place is empty, or holds something that can't be
+            // read yet.
+            if big && w.seen.len() == me + 1 && ((group && all.is_empty()) || w.gone > gone) { w.blank = true }
         }
         .Rows => {
             if Ax.get(h, c"AXHeader") is .Some(header) { visit(mut w, header, next)? }
@@ -314,7 +339,7 @@ priv fn read(mut w: Walk, h: u32) -> Option<Node> needs { Ax } fails { Full } {
     Option.Some(Ax.read(h) catch {
         AxError.Late => fail Full {}
         // Things go away while we look.
-        AxError.Gone => return .None
+        AxError.Gone => { w.gone += 1; return .None }
         AxError.Busy => { w.extent = .NotYet; return .None }
         AxError.Unsupported | AxError.Failed => { w.unreadable += 1; return .None }
     })
@@ -392,7 +417,7 @@ priv fn page(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
         places.insert(hit, around)
     }
     more_inside(mut w, at.parent, from, places)
-    if Ax.number(h, c"AXLoaded") == .Some(0.0) { w.extent = if hits.is_empty() { .NotYet } else { .Loading } }
+    if Ax.number(h, c"AXLoaded") == .Some(0.0) { w.extent = if w.seen.len() == from { .NotYet } else { .Loading } }
 }
 
 /// Whether any of it can be seen. Text meant for screen readers only is often one pixel big.

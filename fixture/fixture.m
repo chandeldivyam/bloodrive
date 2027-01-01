@@ -1,6 +1,8 @@
 // A small app for the live tests: native controls, a web page, or a frozen app.
 //
-//   fixture native | web PAGE | frozen
+//   fixture native | web PAGE | late PAGE | frozen
+//
+// "late" is a web page whose server takes its time to answer.
 //
 // What should come out is in the .txt files next to this one.
 //
@@ -115,7 +117,9 @@ static NSView *nativeContent(Rows *rows) {
     table.dataSource = rows;
     table.delegate = rows;
     [table reloadData];
-    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+    // Scrolled to row 1,500, which ends up as the last one in view.
+    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:1498] byExtendingSelection:NO];
+    dispatch_async(dispatch_get_main_queue(), ^{ [table scrollRowToVisible:1499]; });
 
     NSStackView *all = [NSStackView stackViewWithViews:@[
         row(@[create, share, delete, hostile]), row(@[name, empty, password]), row(@[dark, size, volume]), hidden,
@@ -124,10 +128,34 @@ static NSView *nativeContent(Rows *rows) {
     return all;
 }
 
-static NSView *webContent(NSString *path, NSRect frame) {
-    WKWebView *web = [[WKWebView alloc] initWithFrame:frame];
+// Stands in for a slow server: answers late://PATH with that file, after 1.3 seconds.
+@interface SlowServer : NSObject <WKURLSchemeHandler>
+@end
+@implementation SlowServer
+- (void)webView:(WKWebView *)web startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    (void)web;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        NSURL *url = task.request.URL;
+        NSData *page = [NSData dataWithContentsOfFile:url.path];
+        [task didReceiveResponse:[[NSURLResponse alloc] initWithURL:url MIMEType:@"text/html"
+            expectedContentLength:(NSInteger)page.length textEncodingName:@"utf-8"]];
+        [task didReceiveData:page];
+        [task didFinish];
+    });
+}
+- (void)webView:(WKWebView *)web stopURLSchemeTask:(id<WKURLSchemeTask>)task { (void)web, (void)task; }
+@end
+
+static NSView *webContent(NSString *path, NSRect frame, BOOL late) {
+    WKWebViewConfiguration *setup = [WKWebViewConfiguration new];
+    [setup setURLSchemeHandler:[SlowServer new] forURLScheme:@"late"];
+    WKWebView *web = [[WKWebView alloc] initWithFrame:frame configuration:setup];
     NSURL *page = [NSURL fileURLWithPath:path];
-    [web loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];
+    if (late) {
+        [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[@"late://" stringByAppendingString:page.path]]]];
+    } else {
+        [web loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];
+    }
     return web;
 }
 
@@ -141,7 +169,8 @@ int main(int argc, char **argv) {
         QuietWindow *other = window(@"Other window", NSMakeRect(740, 80, 200, 100));
         [other.contentView addSubview:[NSTextField labelWithString:@"text from another window"]];
         QuietWindow *main = window(@"Projects", frame);
-        main.contentView = [mode isEqual:@"web"] && argc > 2 ? webContent(@(argv[2]), frame) : nativeContent(rows);
+        BOOL late = [mode isEqual:@"late"];
+        main.contentView = argc > 2 ? webContent(@(argv[2]), frame, late) : nativeContent(rows);
         // The window to read is the app's frontmost one.
         [main orderBack:nil];
         [other orderBack:nil];

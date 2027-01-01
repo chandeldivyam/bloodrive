@@ -33,14 +33,17 @@ pid_in() {
 
 # look NAME PID TIMES: reads the app's window, and says how long that took.
 look() {
-    local ok=1
-    for _ in $(seq 20); do
-        .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time" && { ok=0; break; }
-        # An app that's still starting has no window yet.
-        grep -q 'no window' "$out/$1.time" || break
+    local ok tries=0 end=$((SECONDS + 20))
+    while :; do
+        .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time"
+        ok=$?
+        tries=$((tries + 1))
+        # An app that's still starting has no window yet, or no page in it.
+        cat "$out/$1.time" "$out/$1.txt" | grep -qE 'no window to read|· page (not ready|is empty)$' && [ $SECONDS -lt $end ] || break
         sleep 0.5
     done
     [ "$ok" = 0 ] || fail "$1" "$(cat "$out/$1.time")"
+    [ $tries = 1 ] || echo " (ready at try $tries)" >> "$out/$1.time"
     printf '%-16s %s\n' "$1" "$(cat "$out/$1.time")" | tee -a "$out/times.txt"
     grep -q 'unlike the first' "$out/$1.time" && fail "$1" "the window didn't change, and the list did"
 }
@@ -71,6 +74,11 @@ for page in form mail; do
     look "$page" "$(pid_in "$out/$page.pid")" 30
     same_page "$page" "fixture/$page.safari.txt"
 done
+
+# A page that's slow to arrive has to be waited for, and not pass for an empty window.
+.build/fixture late fixture/form.html > "$out/late.pid" &
+.build/bloodrive see --pid "$(pid_in "$out/late.pid")" > "$out/late.txt" 2> "$out/late.time" || fail late "$(cat "$out/late.time")"
+same_page late fixture/form.safari.txt
 
 # A frozen app has to be given up on in time, and named.
 .build/fixture frozen > "$out/frozen.pid" &
@@ -122,17 +130,25 @@ if [ "${1:-}" = apps ]; then
     printf 'Dear Ada,\nthank you.\n' > "$out/letter.txt"
     open -a TextEdit "$out/letter.txt"
     look textedit "$(pid_of TextEdit)" 30
+    has textedit 'TextEdit · window "letter.txt" · everything visible' \
+        'text box with no name = "Dear Ada,\nthank you.\n" · focused'
     open fixture
     sleep 2
     look finder "$(pid_of Finder)" 30
+    has finder 'Finder · window "fixture" · everything visible' 'row "Applications"' 'image "form.html"' \
+        'radio button "icon view" · on' 'button "back" · disabled'
     open -b com.apple.calculator
     look calculator "$(pid_of Calculator)" 30
+    has calculator 'Calculator · window "Calculator" · everything visible' 'text "0"' 'button "7"' 'button "Equals"'
     open -b com.apple.Notes
     sleep 3
     look notes "$(pid_of Notes)" 30
+    has notes 'Notes · unnamed window · everything visible' 'text "Welcome to Notes"' 'button "Continue"'
     open -b com.apple.systempreferences
     sleep 3
     look settings "$(pid_of "System Settings")" 30
+    has settings 'System Settings · unnamed window · everything visible' 'search field "Search" · empty' \
+        'row "General" · selected' 'button "About"'
     screencapture -x "$out/screen.png"
     for app in textedit finder calculator notes settings; do echo "=== $app"; cat "$out/$app.txt"; done
 fi

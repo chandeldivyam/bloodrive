@@ -28,7 +28,9 @@ Mail · window "Inbox" · everything visible
     #9 button "Delete"
 ```
 
-This list is what a model will get to work with. It reads one window and sends nothing anywhere. It prints everything it can read, so treat its output as private. macOS never gives out what's in a password field, only that it's filled in.
+This list is what a model will get to work with. The first line says how much of the window it is: `everything visible`, `cut short`, `still loading`, `page not ready` or `page is empty`.
+
+It reads one window and sends nothing anywhere. It prints everything it can read, so treat its output as private. macOS never gives out what's in a password field, only that it's filled in.
 
 ## Known gaps
 

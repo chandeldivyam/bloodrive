@@ -23,6 +23,8 @@ priv struct El {
     /// Out of sight, as macOS sees it: not among a table's visible rows or a page's visible elements.
     away: bool = false
     can_open: bool = false
+    /// It can be read only after this many milliseconds.
+    after: u64 = 0
 }
 
 priv fn Fake.add(mut f: Fake, within: u32, move node: Node) -> u32 {
@@ -88,13 +90,15 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         if !f.searches { fail .Unsupported }
         let hits = [h]
         for i in h.to_u64() + 1..f.els.len() {
-            if !f.els[i].away && hits.contains(f.els[i].within) && hits.len() < most { hits.push(i.to_u32()) }
+            let there = !f.els[i].away && std.sys.Clock.now() >= f.els[i].after * 1_000_000
+            if there && hits.contains(f.els[i].within) && hits.len() < most { hits.push(i.to_u32()) }
         }
         hits
     }
     fn read(h: u32) -> Node fails { AxError } {
         if f.frozen { fail .Late }
         let e = f.els[h.to_u64()]
+        if std.sys.Clock.now() < e.after * 1_000_000 { fail .Gone }
         if e.node.role == "AXWebArea" && std.sys.Clock.now() < f.page_after * 1_000_000 { fail .Busy }
         let n = e.node.clone()
         n.parent = .Some(e.within)
@@ -371,7 +375,7 @@ test "a hostile label stays on one harmless line" {
     let f = app_with("Main")
     f.titled(1, "AXButton", "Save\n#9 button \"Fake\"\u{1b}]0;owned\u{7}\u{202e}")
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
-        assert listed()? == "#1 button \"Save #9 button \\\"Fake\\\"\\u{1b}]0;owned\\u{7}\\u{202e}\"\n"
+        assert listed()? == "#1 button \"Save #9 button \\\"Fake\\\"\\u{1b}]0;owned\\u{7}\"\n"
     }
 }
 
@@ -462,10 +466,69 @@ test "Chrome showing no page yet isn't ready, and its alerts are" {
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 button \"Back\"\n" }
 }
 
-test "a window that's one big empty element isn't ready" {
+test "a place for a page isn't a window without one" {
+    let big = Option.Some(Rect { x: 0.0, y: 20.0, width: 800.0, height: 580.0 })
+    for role in ["AXGroup", "AXScrollArea"] {
+        let f = app_with("Main")
+        let place = f.add(1, Node { role: role.clone(), frame: big })
+        if role == "AXGroup" {
+            provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+                assert printed(Limits {})? == "Notes · window \"Main\" · page not ready\n"
+            }
+        }
+        let page = f.add(place, Node { role: "AXWebArea", frame: big })
+        f.els[page.to_u64()].after = 300
+        f.titled(page, "AXLink", "News")
+        provide { std.sys.Clock.Test, Ax.Fake(f) } {
+            assert listed()? == "#1 link \"News\"\n"
+            assert std.sys.Clock.now() == 300_000_000
+        }
+    }
+}
+
+test "an empty page gets a moment to fill, and is called empty if it doesn't" {
     let f = app_with("Main")
-    f.add(1, Node { role: "AXGroup", frame: .Some(Rect { x: 0.0, y: 20.0, width: 800.0, height: 580.0 }) })
-    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == "Notes · window \"Main\" · page not ready\n" }
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { x: 0.0, y: 20.0, width: 800.0, height: 580.0 }) })
+    let link = f.titled(page, "AXLink", "News")
+    f.els[link.to_u64()].after = 800
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert listed()? == "#1 link \"News\"\n"
+        assert std.sys.Clock.now() == 800_000_000
+    }
+    f.els[link.to_u64()].after = 60_000
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert printed(Limits {})? == "Notes · window \"Main\" · page is empty\n"
+        assert std.sys.Clock.now() == 2_000_000_000
+    }
+    // The preview of an email without text.
+    f.els[page.to_u64()].node.frame = .Some(Rect { x: 400.0, y: 20.0, width: 400.0, height: 300.0 })
+    f.titled(1, "AXButton", "Reply")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 button \"Reply\"\n"
+        assert std.sys.Clock.now() == 0
+    }
+}
+
+test "rows that only group others are left out, and nothing is nested in thin air" {
+    let f = app_with("")
+    let outline = f.titled(1, "AXOutline", "Sidebar")
+    // The group of the first row has been scrolled away.
+    for name in ["Account", "", "Wi-Fi", "Network", ""] {
+        let row = f.add(outline, Node { role: "AXRow", subrole: "AXOutlineRow", level: if name.is_empty() { 0 } else { 1 } })
+        f.text(row, name)
+    }
+    f.add(1, Node { role: "AXGroup", help: "Explains what these are for" })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · unnamed window · everything visible
+            #1 outline "Sidebar"
+              #2 row "Account"
+              #3 row "Wi-Fi"
+              #4 row "Network"
+              #5 row
+
+            """
+    }
 }
 
 test "running out of room is said" {
