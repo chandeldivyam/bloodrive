@@ -12,17 +12,17 @@ stop)
   for p in stoplat secure_app modal_app; do build $p; done
   bin/modal_app & APP=$!; sleep 2; echo "== stop speed"; limit 150 bin/stoplat $APP bin/secure_app; kill $APP ;;
 webkit)
-  build web; build webview
+  build web; build press; build webview
   bin/webview "$PAGE" >/dev/null 2>&1 & V=$!; sleep 3; limit 60 bin/web $V "WebKit view, no keyboard"; screencapture -x out/webkit.png; kill -9 $V ;;
 chrome)
-  build web; ls -d "/Applications/Google Chrome.app" && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+  build web; build press; ls -d "/Applications/Google Chrome.app" && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir=/tmp/chrome-probe "file://$PAGE" >/dev/null 2>&1 &
-  P=$!; echo "chrome pid $P"; sleep 8; screencapture -x out/chrome.png; limit 100 bin/web "$P" "Chrome"; kill -9 $P ;;
+  P=$!; echo "chrome pid $P"; sleep 8; screencapture -x out/chrome.png; limit 100 bin/press "$P" "Chrome"; screencapture -x out/after.png; kill -9 $P ;;
 safari)
-  build web; open -a Safari "$PAGE"; P=$(pid_of Safari); sleep 6; limit 90 bin/web "$P" "Safari"; screencapture -x out/safari.png ;;
+  build web; build press; open -a Safari "$PAGE"; P=$(pid_of Safari); sleep 6; limit 90 bin/press "$P" "Safari"; screencapture -x out/after.png; screencapture -x out/safari.png ;;
 electron)
-  build web; (cd web && npm i --no-audit --no-fund electron 2>&1 | tail -2; node node_modules/electron/install.js 2>&1 | tail -2; cat node_modules/electron/package.json | grep '"version"')
-  (cd web && ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron . >/dev/null 2>&1) & P=$(pid_of Electron); sleep 5; limit 90 bin/web "$P" "Electron"; screencapture -x out/electron.png ;;
+  build web; build press; (cd web && npm i --no-audit --no-fund electron 2>&1 | tail -2; node node_modules/electron/install.js 2>&1 | tail -2; cat node_modules/electron/package.json | grep '"version"')
+  (cd web && ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron . >/dev/null 2>&1) & P=$(pid_of Electron); sleep 5; limit 90 bin/press "$P" "Electron"; screencapture -x out/electron.png ;;
 wake)
   git fetch -q --depth 1 origin step-1-see && git show FETCH_HEAD:scripts/bootstrap.sh > /tmp/b.sh && mkdir -p scripts && cp /tmp/b.sh scripts/bootstrap.sh && chmod +x scripts/bootstrap.sh
   B=$(scripts/bootstrap.sh | tail -1); cd wake; $B build wake.main -o ../bin/wake 2>&1 | grep -v 'ld: warning' | tail -5; cd ..
