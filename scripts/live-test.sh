@@ -128,13 +128,13 @@ for at in $moments; do
 done
 [ "$met" -ge 3 ] || fail stall "only $met of the looks met a stalled page"
 
-# A frozen app has to be given up on in time, and named.
+# A frozen app gets five seconds to go on. Then it has to be given up on, and named.
 .build/fixture frozen > "$out/frozen.pid" &
 pid=$(pid_in "$out/frozen.pid")
 start=$(date +%s)
 .build/bloodrive see --pid "$pid" > "$out/frozen.txt" 2> "$out/frozen.time"
 [ "$(cat "$out/frozen.time")" = "fixture is not responding." ] || { fail frozen "isn't called that"; show "$out/frozen.time"; }
-[ $(($(date +%s) - start)) -le 3 ] || fail frozen "took more than three seconds"
+[ $(($(date +%s) - start)) -le 8 ] || fail frozen "took more than eight seconds"
 
 # has NAME TEXT...: each text has to be a whole line of the list, apart from its number.
 has() {

@@ -155,8 +155,8 @@ pub enum SeeError { NotAllowed, NoApp, NoWindow { app: str }, NotResponding { ap
 pub struct Limits {
     /// For one look, from the first question to the last answer.
     ms: u64 = 1500
-    /// To wait for a web page that hasn't described itself yet.
-    page_ms: u64 = 5000
+    /// To wait for an app that doesn't answer, or a web page that hasn't described itself yet.
+    answer_ms: u64 = 5000
     /// To wait for something to appear on an empty web page.
     empty_ms: u64 = 2000
     /// To wait for an app to say which boxes are ticked, once it's been asked to.
@@ -191,13 +191,15 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
         // Whether another look in a moment should show more.
         let again = match result {
             .Ok(found) => match found.extent {
-                .NotYet => now < limits.page_ms
+                .NotYet => now < limits.answer_ms
                 .Empty => is_within(mut empty_since, now, limits.empty_ms)
                 _ => (found.unsettled && is_within(mut unsettled_since, now, limits.settle_ms))
                     || (has_unknowns(found) && will_tell(found.app, limits))
             }
             // When a window closes, it takes a moment until the one behind it has its place.
             .Err(.NoWindow { .. }) => is_within(mut unsettled_since, now, limits.settle_ms)
+            // Chrome can hang for a few seconds, and then it goes on.
+            .Err(.NotResponding { .. }) => now < limits.answer_ms
             .Err(_) => false
         }
         if !again || now >= limits.wait_ms { return result? }

@@ -4,8 +4,8 @@ namespace bloodrive
 priv struct Fake {
     els: Vec<El> = [El { within: 0, node: Node { role: "AXApplication" } }]
     trusted: bool = true
-    /// The app doesn't answer.
-    frozen: bool = false
+    /// The app doesn't answer for this many milliseconds.
+    frozen: u64 = 0
     /// It's built on Chromium, like Chrome.
     chromium: bool = false
     /// Its web pages can list what's visible.
@@ -34,6 +34,8 @@ priv struct Fake {
     shown: Vec<OnScreen> = []
 }
 
+priv fn Fake.is_frozen(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.frozen * 1_000_000 }
+
 priv fn Fake.is_stuck(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.stuck * 1_000_000 }
 
 priv struct El {
@@ -56,7 +58,7 @@ priv struct El {
 }
 
 priv fn Fake.tell(f: Fake, h: u32, name: str) needs { std.sys.Clock } fails { AxError } {
-    if f.frozen { fail .Late }
+    if f.is_frozen() { fail .Late }
     let e = f.els[h.to_u64()]
     if e.secret.contains(name) && std.sys.Clock.now() < e.secret_for * 1_000_000 { fail .Busy }
 }
@@ -104,7 +106,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: 1, name: "Notes" }) } else { .None } }
     fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
     fn budget(_ms: u64) {}
-    fn late() -> bool { f.frozen || f.is_stuck() }
+    fn late() -> bool { f.is_frozen() || f.is_stuck() }
     fn turn_on(_name: std.ffi.CStr) -> Option<u64> fails { AxError } {
         if f.shy { fail .Busy }
         if f.chromium { .Some(std.sys.Clock.now() / 1_000_000) } else { .None }
@@ -159,7 +161,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         f.list(h, name.to_str() ?? "").len()
     }
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
-        if f.frozen || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
+        if f.is_frozen() || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
         f.tell(h, name.to_str() ?? "")?
         let all = f.list(h, name.to_str() ?? "")
         [all[i] for i in from..std.num.max(from, std.num.min(all.len(), from + most))]
@@ -174,7 +176,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         hits
     }
     fn read(h: u32) -> Node fails { AxError } {
-        if f.frozen { fail .Late }
+        if f.is_frozen() { fail .Late }
         let e = f.els[h.to_u64()]
         if std.sys.Clock.now() < e.after * 1_000_000 { fail .Gone }
         if e.node.role == "AXWebArea" && std.sys.Clock.now() < f.page_after * 1_000_000 { fail .Busy }
@@ -645,8 +647,9 @@ test "running out of room is said" {
 }
 
 test "what can't be read is explained" {
-    provide { std.sys.Clock.Test, Ax.Fake(Fake { frozen: true, ..app_with("Main") }) } {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { frozen: 60_000, ..app_with("Main") }) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NotResponding { app: "Notes" })
+        assert std.sys.Clock.now() == 5_000_000_000
     }
     provide { std.sys.Clock.Test, Ax.Fake(Fake {}) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
@@ -655,6 +658,12 @@ test "what can't be read is explained" {
     provide { std.sys.Clock.Test, Ax.Fake(Fake { trusted: false, ..app_with("Main") }) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NotAllowed)
     }
+}
+
+test "an app that hangs for a moment is asked again" {
+    let f = Fake { frozen: 3000, ..app_with("Main") }
+    f.titled(1, "AXButton", "Save")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 button \"Save\"\n" }
 }
 
 test "a list that's longer than we take is cut short, and says so" {
