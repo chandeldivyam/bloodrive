@@ -118,7 +118,7 @@ priv fn says(s: Seen, wanted: str, in_fields: bool) -> bool {
     !in_fields && (has_part(name_of(s), wanted) || has_part(value, wanted))
 }
 
-priv fn is_field(s: Seen) -> bool { s.node.role is "AXTextField" | "AXTextArea" | "AXComboBox" && !s.fixed }
+priv fn is_field(s: Seen) -> bool { takes_text(s.node) && !s.fixed }
 
 /// Whether a look has only a part of what it says. Later, that can be another part.
 pub fn is_excerpt(s: Seen) -> bool { (s.node.characters ?? 0) > LONG || text_of(s).utf16_count() > LONG }

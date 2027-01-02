@@ -43,5 +43,11 @@ pub service Hands {
     /// Selects this entry of a list, and no other. `name` is what the list calls its selected
     /// entries.
     fn select(run: u32, list: u32, name: std.ffi.CStr, entry: u32) -> u32
+    /// Selects a part of a field's text.
+    fn select_text(run: u32, h: u32, s: Span) -> u32
+    /// These two go to whatever has the keyboard. They've gone out by the time they return.
+    fn type_text(run: u32, text: str) -> u32
+    /// `held` are the keys that are down with it, such as Command, in macOS's own numbers.
+    fn key(run: u32, place: u32, held: u64) -> u32
     fn call(number: u32) -> Call
 }

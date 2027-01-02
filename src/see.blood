@@ -27,7 +27,7 @@ pub struct Node {
 pub enum Value { None, Unknown, Number(f64), Text { text: str, spoken: str } }
 
 /// Part of a longer text, in characters.
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct Span { from: u64, count: u64 }
 
 @derive(Copy, Eq, Show)
@@ -98,10 +98,20 @@ pub service Ax {
     fn value(h: u32) -> Value fails { AxError }
     /// Where a web page is from.
     fn address(h: u32) -> str fails { AxError }
-    /// The part of a text box that's on screen.
-    fn visible(h: u32) -> Option<Span> fails { AxError }
+    /// A part of a text box, such as what's on screen or what's selected.
+    fn range(h: u32, name: std.ffi.CStr) -> Option<Span> fails { AxError }
     fn text(h: u32, s: Span) -> str fails { AxError }
+    /// Where the keys go that are pressed now. `.None` if nothing gets them, or if macOS doesn't say.
+    fn keyboard() -> Option<Keyboard> fails { AxError }
+    /// What the keys type on the keyboard that's chosen now. That can change at any time.
+    fn layout() -> Layout
+    /// Whether we run inside this app, such as in its terminal.
+    fn holds_us(pid: i32) -> bool
 }
+
+/// The element that gets the keys, and the app that it's in.
+@derive(Copy)
+pub struct Keyboard { pid: i32, element: u32 }
 
 /// An element found on screen. `parent` is its place in the same list, and everything
 /// inside an element follows right after it.
@@ -163,6 +173,11 @@ pub enum Front { Window, Sheet, Menu }
 pub struct Look {
     /// `window` is the title of the window, also if `front` is something in front of it.
     app: App, window: str, front: Front = .Window, seen: Vec<Seen>, extent: Extent
+    /// Whether the app is a browser.
+    browser: bool = false
+    /// What has the focus, also if it isn't in the list. `.None` if that's the window or a page as a
+    /// whole, or if the app doesn't say.
+    focus: Option<u32> = .None
     /// The window that `front` is in front of.
     behind: Option<u32> = .None
     /// The app's windows and its open sheets and menus, whether they're listed or not.
@@ -330,9 +345,10 @@ pub fn look(move app: App, limits: Limits, only: Option<u32>) -> Look needs { Ax
         fail .NoWindow { app: app.name }
     }
     let window = if w.title is .Some(title) { title.clone() } else { title_of(w.seen[0].node) }
+    let focus = focus_in(mut w) catch { Full {} => { w.extent = .CutShort; .None } }
     let extent = judge(w, app)
     Look {
-        app, window, front: w.front, seen: w.seen, extent, behind: w.behind, open: w.open, shown: w.shown
+        browser: Ax.browses(app.pid), focus, app, window, front: w.front, seen: w.seen, extent, behind: w.behind, open: w.open, shown: w.shown
         unreadable: w.unreadable, unsettled: w.gone || w.busy
     }
 }
@@ -363,6 +379,41 @@ priv fn start(mut w: Walk, only: Option<u32>) needs { Ax } fails { Full } {
     w.focused = noted(mut w, try Ax.get(0, c"AXFocusedUIElement"))? ?? .None
     visit(mut w, root, At { parent: 0, clip: EVERYWHERE, depth: 0 })?
 }
+
+/// What has the focus, if that isn't a window or a page as a whole.
+priv fn focus_in(mut w: Walk) -> Option<u32> needs { Ax } fails { Full } {
+    if w.focused is .Some(h) {
+        if w.seen.find_index({ s => s.handle == h }) is .Some(i) { return if is_backdrop(w.seen[i].node) { .None } else { .Some(h) } }
+        let n = noted(mut w, try Ax.read(h))? ?? return .None
+        if is_backdrop(n) { return .None }
+        // While someone changes the name of a file in the Finder, that field is in none of its windows.
+        if takes_text(n) {
+            let around = noted(mut w, try Ax.get(h, c"AXParent"))? ?? .None
+            if (noted(mut w, try Ax.read(around ?? h))? ?? Node {}).role == "AXApplication" {
+                n.focused = true
+                keep(mut w, h, At { parent: 0, clip: EVERYWHERE, depth: 1 }, move n)?
+            }
+        }
+        return .Some(h)
+    }
+    // While they're not in front, Safari and Electron don't say. But a text box still does. The cells of
+    // a table can all say so at once, and then none of them counts.
+    let found: Option<u64> = .None
+    for i in 0..w.seen.len() {
+        if !takes_text(w.seen[i].node) || (Ax.number(w.seen[i].handle, c"AXFocused") ?? .None) != .Some(1.0) { continue }
+        if found.is_some() { return .None }
+        found = .Some(i)
+    }
+    let i = found?
+    w.seen[i].node.focused = true
+    .Some(w.seen[i].handle)
+}
+
+/// Whether it's something to write in.
+pub fn takes_text(n: Node) -> bool { n.role is "AXTextField" | "AXTextArea" | "AXComboBox" }
+
+/// A window or a page. If it has the focus, nothing in there does.
+pub fn is_backdrop(n: Node) -> bool { n.role is "AXApplication" | "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu" | "AXWebArea" }
 
 /// The menu in a window that may be one.
 pub fn menu_at(o: OnScreen) -> Option<u32> needs { Ax } {
@@ -680,7 +731,7 @@ priv fn value_of(h: u32, n: Node) -> Value needs { Ax } fails { AxError } {
 
 /// The visible part of a text that's too long to take all of it.
 priv fn long_text(h: u32) -> Value needs { Ax } fails { AxError } {
-    let s = Ax.visible(h)? ?? Span { from: 0, count: LONG }
+    let s = Ax.range(h, c"AXVisibleCharacterRange")? ?? Span { from: 0, count: LONG }
     .Text { text: Ax.text(h, Span { from: s.from, count: std.num.min(s.count, LONG) })?, spoken: "" }
 }
 

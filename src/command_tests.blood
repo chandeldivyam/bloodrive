@@ -17,6 +17,16 @@ test "a command says what to press or set, and what to expect" {
     assert parse_command("set #2 \"on\"")? == Command { number: 2, what: .Put("on") }
 }
 
+test "typing and keys go to what has the focus" {
+    assert parse_command("type \"Hi Ada,\\n\"")? == Command { what: .Type("Hi Ada,\n") }
+    assert parse_command("type #3 \"Hi\"")? == Command { number: 3, what: .Type("Hi") }
+    assert parse_command("type \"Hi\" for \"Ada\" expect \"Sent\"")? == Command { what: .Type("Hi"), whom: .Some("Ada"), expect: .Some(Expect { text: "Sent" }) }
+    assert parse_command("key cmd+s")? == Command { what: .Key(Chord { key: "s", command: true }) }
+    assert parse_command("key \"Shift+Tab\" for \"Ada\"")? == Command { what: .Key(Chord { key: "tab", shift: true }), whom: .Some("Ada") }
+    // What it says about a command.
+    for (line, short) in [("type \"Hi\\nAda\"", "type \"Hi\\nAda\""), ("key Command+Shift+T", "key shift+cmd+t"), ("press #3", "press #3"), ("type #3 \"Hi\"", "type #3 \"Hi\"")] { assert parse_command(line)?.short() == short }
+}
+
 test "a text in a command is written the way the list prints it" {
     for text in ["Say \"hi\"", "C:\\new", "one\ntwo\tthree", "naïve 👍🏽 日本語", "bell\u{7}", "a\\", "\\u{41}"] {
         let c = parse_command("set #1 \"${inert(text, 100)}\"")?
@@ -26,15 +36,26 @@ test "a text in a command is written the way the list prints it" {
 }
 
 test "a command that isn't clear is refused, with a reason" {
-    assert misread("") == "I know \"press\" and \"set\"."
-    assert misread("click #1") == "I know \"press\" and \"set\"."
+    assert misread("") == "I know \"press\", \"set\", \"type\" and \"key\"."
+    assert misread("click #1") == "I know \"press\", \"set\", \"type\" and \"key\"."
     assert misread("press") == "Say which one, such as press #3."
     assert misread("press 1") == "Say which one, such as press #3."
     assert misread("press #1a") == "Say which one, such as press #3."
     assert misread("set #1") == "Say what to set it to: on, off, or a text in quotes."
     assert misread("set #1 hello") == "Say what to set it to: on, off, or a text in quotes."
+    assert misread("type") == "Say what to type, as a text in quotes."
+    assert misread("type hello") == "Say what to type, as a text in quotes."
+    // The first one in a list is #1. This mustn't go to whatever has the focus.
+    assert misread("type #0 \"Hi\"") == "Say what to type, as a text in quotes."
+    assert misread("press #0") == "Say which one, such as press #3."
+    assert misread("type #3") == "Say what to type, as a text in quotes."
+    assert misread("type \"Hi\" #3") == "I don't understand what comes after \"type\"."
+    assert misread("key") == "Say which key, such as key return or key cmd+s."
+    assert misread("key cmd") == "I don't know the key \"cmd\". Write it like return, cmd+s or shift+tab."
+    assert misread("key cmd+s cmd+w") == "I don't understand what comes after \"key\"."
     assert misread("press #1 on") == "I don't understand what comes after \"press #1\"."
     assert misread("press #1 \"Save\"") == "I don't understand what comes after \"press #1\"."
+    assert misread("press #1 and \"Save\"") == "I don't understand what comes after \"press #1\"."
     assert misread("press #1 expect Saved") == "After \"expect\", I need a text in quotes."
     assert misread("press #1 expect no") == "After \"expect\", I need a text in quotes."
     assert misread("press #1 for") == "After \"for\", I need a text in quotes."

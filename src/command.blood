@@ -1,9 +1,10 @@
 namespace bloodrive
 
-/// Something to do in an app, such as `press #3 expect "Saved"`. `number` is from the list.
+/// Something to do in an app, such as `press #3 expect "Saved"`. `number` is from the list, or 0 for
+/// what goes to whatever has the focus.
 @derive(Eq, Show)
 pub struct Command {
-    number: u64, what: What
+    number: u64 = 0, what: What
     expect: Option<Expect> = .None
     /// A name that has to be in the window for as long as this takes, as in `for "Ada"`.
     whom: Option<str> = .None
@@ -16,6 +17,8 @@ pub enum What {
     Turn(bool)
     /// Put this text into a field, or pick this choice.
     Put(str)
+    Type(str)
+    Key(Chord)
 }
 
 /// The text that turns up if it works, or with `gone`, the one that goes away.
@@ -28,6 +31,8 @@ pub fn Command.short(c: Command) -> str {
         .Press => "press #${c.number}"
         .Turn(on) => "set #${c.number} ${if on { "on" } else { "off" }}"
         .Put(text) => "set #${c.number} ${quoted(text, MOST_NAME)}"
+        .Type(text) => "type ${if c.number > 0 { "#${c.number} " } else { "" }}${quoted(text, MOST_NAME)}"
+        .Key(k) => "key ${k.told()}"
     }
 }
 
@@ -41,18 +46,32 @@ priv enum Token { Word(str), Text(str) }
 pub fn parse_command(line: str) -> Command fails { Misread } {
     let t = tokens(line)?
     let verb = word_in(t, 0)
-    if verb != "press" && verb != "set" { fail Misread { why: "I know \"press\" and \"set\"." } }
-    let number = number_in(t, 1) ?? fail Misread { why: "Say which one, such as $verb #3." }
-    let at: u64 = 2
+    let number: u64 = 0
+    let said = verb.clone()
+    let at: u64 = 1
+    if verb is "press" | "set" | "type" {
+        if number_in(t, 1) is .Some(n) { number = n; said = "$verb #$n"; at = 2 }
+        else if verb != "type" { fail Misread { why: "Say which one, such as $verb #3." } }
+    }
     let what: What = .Press
-    if verb == "set" {
-        what = match if at < t.len() { t[at].clone() } else { Token.Word("") } {
-            .Word("on") => .Turn(true)
-            .Word("off") => .Turn(false)
-            .Text(s) => .Put(s.clone())
-            .Word(_) => fail Misread { why: "Say what to set it to: on, off, or a text in quotes." }
-        }
+    if verb != "press" {
+        let next = if at < t.len() { t[at].clone() } else { Token.Word("") }
         at += 1
+        what = match verb {
+            "set" => match next {
+                .Word("on") => .Turn(true)
+                .Word("off") => .Turn(false)
+                .Text(s) => .Put(s.clone())
+                .Word(_) => fail Misread { why: "Say what to set it to: on, off, or a text in quotes." }
+            }
+            "type" => if next is .Text(s) { .Type(s.clone()) } else { fail Misread { why: "Say what to type, as a text in quotes." } }
+            "key" => {
+                let .Word(name) | .Text(name) = next
+                if name.is_empty() { fail Misread { why: "Say which key, such as key return or key cmd+s." } }
+                .Key(chord_in(name) ?? fail Misread { why: "I don't know the key ${quoted(name, MOST_NAME)}. Write it like return, cmd+s or shift+tab." })
+            }
+            _ => fail Misread { why: "I know \"press\", \"set\", \"type\" and \"key\"." }
+        }
     }
     let expect: Option<Expect> = .None
     let whom: Option<str> = .None
@@ -61,14 +80,14 @@ pub fn parse_command(line: str) -> Command fails { Misread } {
         let gone = next == "expect" && word_in(t, at + 1) == "no"
         at += if gone { 2 } else { 1 }
         let .Some(text) = text_in(t, at) else {
-            fail Misread { why: if next == "expect" || next == "for" { "After \"$next\", I need a text in quotes." } else { "I don't understand what comes after \"$verb #$number\"." } }
+            fail Misread { why: if next == "expect" || next == "for" { "After \"$next\", I need a text in quotes." } else { "I don't understand what comes after \"$said\"." } }
         }
         at += 1
         if tidy(text).is_empty() { fail Misread { why: "The text after \"$next\" is empty." } }
         match next {
             "expect" => { if expect.is_some() { fail twice(next) }; expect = .Some(Expect { text, gone }) }
             "for" => { if whom.is_some() { fail twice(next) }; whom = .Some(text) }
-            _ => fail Misread { why: "I don't understand what comes after \"$verb #$number\"." }
+            _ => fail Misread { why: "I don't understand what comes after \"$said\"." }
         }
     }
     Command { number, what, expect, whom }
@@ -86,10 +105,11 @@ priv fn text_in(t: [Token], i: u64) -> Option<str> {
     if t[i] is .Text(s) { .Some(s.clone()) } else { .None }
 }
 
-/// The 3 in "#3".
+/// The 3 in "#3". The first one in a list is #1.
 priv fn number_in(t: [Token], i: u64) -> Option<u64> {
     let digits = std.text.strip_prefix(word_in(t, i), "#") ?? return .None
-    .Some(std.num.parse_u64(digits) ?? return .None)
+    let n = std.num.parse_u64(digits) ?? return .None
+    if n == 0 { .None } else { .Some(n) }
 }
 
 priv fn tokens(line: str) -> Vec<Token> fails { Misread } {

@@ -330,6 +330,32 @@ double bd_turn_on(const char *name) {
     }
 }
 
+// What has the keyboard, and which app that's in. macOS knows this for all apps together, and answers
+// once we've asked it for windows.
+int32_t bd_keyboard(int32_t *pid, uint32_t *out) {
+    static AXUIElementRef all;
+    @autoreleasepool {
+        if (!all) all = AXUIElementCreateSystemWide();
+        AXError error;
+        id e = copy(all, @"AXFocusedUIElement", &error);
+        if (is_none(error) || (error == kAXErrorSuccess && !is_element(e))) return READ_NOTHING;
+        if (error != kAXErrorSuccess) return status(error);
+        if (AXUIElementGetPid((__bridge AXUIElementRef)e, pid) != kAXErrorSuccess) return READ_GONE;
+        *out = keep(e);
+        return READ_OK;
+    }
+}
+
+// Whether we run inside this app, such as in its terminal.
+int32_t bd_holds_us(int32_t pid) {
+    struct proc_bsdshortinfo info;
+    for (pid_t p = getppid(); p > 1; p = (pid_t)info.pbsi_ppid) {
+        if (p == pid) return 1;
+        if (proc_pidinfo(p, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info) return 0;
+    }
+    return 0;
+}
+
 // One element held in an attribute, such as an app's focused window.
 int32_t bd_get(uint32_t h, const char *name, uint32_t *out) {
     @autoreleasepool {
@@ -621,11 +647,11 @@ int32_t bd_address(uint32_t h, uint8_t *text, size_t cap, uint32_t *end) {
     }
 }
 
-// Which characters of a text box are on screen.
-int32_t bd_visible(uint32_t h, uint64_t *from, uint64_t *count) {
+// Which characters of a text box are on screen or selected, counted in UTF-16 units.
+int32_t bd_range(uint32_t h, const char *name, uint64_t *from, uint64_t *count) {
     @autoreleasepool {
         id v;
-        int32_t code = get(h, "AXVisibleCharacterRange", &v);
+        int32_t code = get(h, name, &v);
         if (code != READ_OK) return code;
         CFRange range;
         if (CFGetTypeID((__bridge CFTypeRef)v) != AXValueGetTypeID()
