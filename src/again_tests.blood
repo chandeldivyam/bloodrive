@@ -15,7 +15,7 @@ test "only the very same press asks, and only if nothing has changed" {
               21 text Bob
               22 button Delete
         """)
-    let send = press_on(look, 1, "Send")
+    let send = press_on(look, 1, "Send", .Press)
     let d = Doubts {}
     assert d.question(look, send).is_none()
     d.note(look, send, true)
@@ -23,30 +23,38 @@ test "only the very same press asks, and only if nothing has changed" {
     d.note(look, send, false)
     d.note(look, send, false)
     assert d.all.len() == 1 && d.question(look, send) == .Some("I saw no change after \"Send\". Press it again?")
-    assert d.question(look, press_on(look, 2, "Send Message")).is_none()
+    assert d.question(look, press_on(look, 2, "Send Message", .Press)).is_none()
     // It's called something else now, or the page has made it anew. Next to the old one, it's another.
     assert d.question(look, Press { on: 2, name: "Sending…" }).is_some()
     let anew = sketch("""
         1 window Chat
           99 button Send
         """)
-    assert d.question(anew, press_on(anew, 1, "Send")).is_some() && d.question(look, Press { on: 99, name: "Send" }).is_none()
+    assert d.question(anew, press_on(anew, 1, "Send", .Press)).is_some() && d.question(look, Press { on: 99, name: "Send" }).is_none()
     // Once it has done something, it's fine again.
     d.note(look, send, true)
     assert d.question(look, send).is_none()
 
     // Something without a name is only the same if it's the same element.
-    d.note(look, press_on(look, 3, ""), false)
-    assert d.question(look, press_on(look, 3, "")) == .Some("I saw no change after that. Press it again?")
-    assert d.question(look, press_on(look, 4, "")).is_none()
+    d.note(look, press_on(look, 3, "", .Press), false)
+    assert d.question(look, press_on(look, 3, "", .Press)) == .Some("I saw no change after that. Press it again?")
+    assert d.question(look, press_on(look, 4, "", .Press)).is_none()
     let fewer = sketch("""
         1 window Chat
           5 button
         """)
-    assert d.question(fewer, press_on(fewer, 1, "")).is_none()
+    assert d.question(fewer, press_on(fewer, 1, "", .Press)).is_none()
+    // The same goes for a text and a key that went to the same thing.
+    let (hi, enter) = (What.Type("Hi"), What.Key(Chord { key: "return" }))
+    d.note(look, press_on(look, 1, "", hi), false)
+    d.note(look, press_on(look, 1, "", enter), false)
+    assert d.question(look, press_on(look, 1, "", hi)) == .Some("I saw no change after typing \"Hi\". Type it again?")
+    assert d.question(look, press_on(look, 1, "", enter)) == .Some("I saw no change after return. Press it again?")
+    for what in [What.Type("Hi!"), .Key(Chord { key: "return", shift: true }), .Press].to_vec() { assert d.question(look, press_on(look, 1, "", what)).is_none() }
+    assert d.question(look, press_on(look, 2, "", hi)).is_none()
     // Delete in another row is something else, also if Ada's row has gone by now.
-    d.note(look, press_on(look, 8, "Delete"), false)
-    assert d.question(look, press_on(look, 8, "Delete")).is_some()
+    d.note(look, press_on(look, 8, "Delete", .Press), false)
+    assert d.question(look, press_on(look, 8, "Delete", .Press)).is_some()
     let bob = sketch("""
         1 window Chat
           6 table 0 1
@@ -54,5 +62,5 @@ test "only the very same press asks, and only if nothing has changed" {
               21 text Bob
               22 button Delete
         """)
-    assert d.question(bob, press_on(bob, 4, "Delete")).is_none()
+    assert d.question(bob, press_on(bob, 4, "Delete", .Press)).is_none()
 }

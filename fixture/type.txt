@@ -1,0 +1,73 @@
+# What comes of typing and keys on type.html. scripts/act.py explains the format.
+
+# It goes on where the text ends, also if the app is behind another one.
+> set {Title} "Trip"
+Worked: {Title} says "Trip".
+~ typed Title = Trip
+> type " to Rome"
+Worked: {Title} says "Trip to Rome".
+~ typed Title = Trip to Rome
+
+# Tab goes to the next field.
+> key tab
+Sent: `key tab`. Now password field "Password" has the focus.
+> type "hunter2"
+Sent: `type "hunter2"`. A password field doesn't say what's in it. New since then: password field "Password" · filled in. Gone: password field "Password" · empty.
+~ typed Password = hunter2
+> key tab
+Sent: `key tab`. Now text box "Letter" has the focus.
+
+# Return makes a new line here. Everything arrives, and only once.
+> type "Dear Ada,\n\nRome is \"hot\" -- 35°. We're at the Caffè Greco 👩‍👩‍👧 until ten, and then we'll walk over to the Trevi Fountain.\nSee you soon!"
+Worked: {Letter} says "Dear Ada,\n\nRome is \"hot\" -- 35°. We're at the Caffè Greco 👩‍👩‍👧 until ten, and then we'll walk over to the Trevi Fountai…".
+~ typed Letter = Dear Ada,\n\nRome is "hot" -- 35°. We're at the Caffè Greco 👩‍👩‍👧 until ten, and then we'll walk over to the Trevi Fountain.\nSee you soon!
+> key cmd+a
+Sent: `key cmd+a`. Nothing has changed in the window since.
+> type "Ciao"
+Worked: {Letter} says "Ciao".
+~ typed Letter = Ciao
+
+# In a chat, it sends the message. So nothing is typed after that.
+> key tab
+Sent: `key tab`. Now text box "Message" has the focus.
+> type "Hi Eve\nAre you there?"
+Not sent: 7 of 21 characters were typed. After the line break, I see no new line in the field, so I stopped.
+~ sent Hi Eve
+> type "Are you there?\n"
+Sent: `type "Are you there?\n"`, but {Message} is empty. New since then: text "Are you there?".
+~ sent Are you there?
+
+# What doesn't fit goes to the next field, because the page moves on to it.
+> key tab
+Sent: `key tab`. Now field "Code" has the focus.
+> type "123456"
+Sent: `type "123456"`, but {Code} says "123". New since then: field "Code" = "123", field "Number" = "456". Gone: field "Code" · empty, field "Number" · empty. Now field "Number" has the focus.
+~ typed Code = 123
+~ typed Number = 456
+
+# It goes on at the end of another field, which gets the focus for that.
+> type {Letter} ", Ada"
+Worked: {Letter} says "Ciao, Ada".
+~ typed Letter = Ciao, Ada
+> type {Mail} "\n\nSee you\nBob"
+(Safari) Worked: {Mail} says "Hi Ada,\nthanks!\n\nSee you\nBob".
+(Safari) ~ typed Mail = Hi Ada,\nthanks!\n\nSee you\nBob
+(Chrome) Worked: {Mail} says "Hi Ada,\nthanks!\nSee you\nBob".
+(Chrome) ~ typed Mail = Hi Ada,\nthanks!\n\n\nSee you\nBob
+
+# That took an arrow key. If it left its flags on the keys after it, Chrome would take "d", "e" and "f" for
+# something else.
+> type {Title} " and Fred"
+Worked: {Title} says "Trip to Rome and Fred".
+~ typed Title = Trip to Rome and Fred
+
+# A shortcut, and the same one again.
+> key cmd+s
+Sent: `key cmd+s`. New since then: text "Saved". Gone: text "Draft".
+~ saved
+> key cmd+s
+Sent: `key cmd+s`. Nothing has changed in the window since.
+~ saved
+> key cmd+s
+I saw no change after cmd+s. Press it again? no
+Not sent: You didn't say yes.

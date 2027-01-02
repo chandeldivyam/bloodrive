@@ -1,0 +1,108 @@
+namespace bloodrive
+
+/// What macOS says the first places on a keyboard type: alone, with Shift, and with Command if that's
+/// different.
+priv const LAYOUTS: [(str, str, str, str); 5] = [
+    ("US", "asdfhgzxcv§bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.", "ASDFHGZXCV±BQWERYT!@#$$^%+(&_*)}OU{IP\rLJ\"K:|<?NM>", "")
+    ("French", "qsdfhgwxcv@bazeryt&é\"'§(-çè)!à$$ou^ip\rljùkm`;=n,:", "QSDFHGWXCV#BAZERYT123465_97°80*OU¨IP\rLJ%KM£.+N?/", "")
+    ("German", "asdfhgyxcv^bqwerzt123465´97ß80+ouüip\rljäkö#,-nm.", "ASDFHGYXCV°BQWERZT!\"§$$&%`)/?(=*OUÜIP\rLJÄKÖ';_NM:", "")
+    ("Turkish", "uieatüjövc+çfgğıdo123465-97/80whrqnp\rlkşmyxb,zs.", "UİEATÜJÖVC*ÇFGĞIDO!\"^$$&%_)'?(=WHRQNP\rLKŞMYXB;ZS:", "")
+    // Its letters are Latin only while Command is down.
+    ("Russian", "фыварпячсм>ийцукне123465=97-80ъщгхшз\rдоэлжёб/тью", "ФЫВАРПЯЧСМ<ИЙЦУКНЕ!\"№%,:+(._;)ЪЩГХШЗ\rДОЭЛЖЁБ?ТЬЮ", "asdfhgzxcv§bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.")
+]
+
+priv fn layout_of(name: str) -> Layout {
+    for (known, plain, shifted, command) in LAYOUTS {
+        if known == name { return Layout { plain: each_in(plain), shifted: each_in(shifted), command: each_in(if command.is_empty() { plain } else { command }) } }
+    }
+    Layout {}
+}
+
+test "a shortcut presses the key with that letter on it" {
+    let wrong: Vec<str> = []
+    for (layout, name, place) in [
+        ("US", "a", 0u32), ("US", "=", 24)
+        // A place that types A on a US keyboard would quit the app here.
+        ("French", "a", 12), ("French", "z", 13), ("French", "w", 6), ("German", "z", 16), ("German", "-", 44)
+        // Russian has no A, except with Command.
+        ("Russian", "a", 0)
+        // Digits are in the same place everywhere, on a French keyboard with Shift.
+        ("French", "1", 18), ("French", "left", 123), ("German", "return", 36)
+        // macOS puts "Back" and "Forward" on Ö and Ä here, and leaves them in their place there.
+        ("German", "[", 41), ("German", "]", 39), ("French", "[", 33), ("French", "]", 30)
+        // "Zoom in" is on the plus key.
+        ("German", "=", 30)
+    ] {
+        if layout_of(layout).find(name, true) != .Some(Key { place }) { wrong.push("$layout $name") }
+    }
+    assert wrong == []
+    assert layout_of("German").find("/", true) == .Some(Key { place: 26, shift: true })
+}
+
+test "a keyboard without that key never presses another letter" {
+    // Here, the usual place of [ would quit the app.
+    assert layout_of("Turkish").find("[", true) == .None
+    assert layout_of("Russian").find("a", false) == .None
+    // macOS didn't say what the keys type.
+    assert Layout {}.find("a", true) == .None
+    assert Layout {}.find("left", true) == .Some(Key { place: 123 })
+    assert layout_of("US").find("é", true) == .None
+}
+
+test "a key can be written in many ways" {
+    for (text, told) in [
+        ("cmd+s", "cmd+s"), ("Command+Shift+T", "shift+cmd+t"), ("shift+command+t", "shift+cmd+t"), ("⌘+c", "cmd+c")
+        ("ctrl + alt + del", "ctrl+alt+delete"), ("Enter", "return"), ("esc", "escape"), ("PageDown", "pagedown"), ("page_up", "pageup")
+        ("cmd+plus", "cmd+="), ("cmd+-", "cmd+-"), ("f5", "f5"), ("shift+F12", "shift+f12"), ("arrow_left", "left"), ("7", "7")
+        ("plus", "+"), ("+", "+"), ("cmd++", "cmd+="), ("ctrl++", "ctrl++"), ("?", "?"), ("shift+?", "shift+?"), ("*", "*")
+    ] {
+        assert (chord_in(text) ?? Chord { key: "?" }).told() == told
+    }
+    // None of these is cut down to another key.
+    for text in ["", "cmd", "cmd+", "a+b", "a++", "+cmd", "+++", "cmd+s+", "cmd+a+c", "cmd+é", "f0", "f21", "hello", "return return"] { assert chord_in(text) == .None }
+}
+
+test "only what moves, selects or copies can be done again without asking" {
+    for (text, harmless) in [
+        ("down", true), ("shift+left", true), ("shift+tab", true), ("end", true), ("pageup", true), ("cmd+a", true), ("cmd+c", true)
+        ("return", false), ("space", false), ("delete", false), ("backspace", false), ("escape", false), ("a", false), ("f5", false)
+        ("cmd+v", false), ("cmd+z", false), ("cmd+shift+a", false), ("cmd+down", false), ("ctrl+a", false), ("alt+left", false), ("ctrl+tab", false)
+    ] {
+        assert (chord_in(text) ?? Chord { key: "?" }).is_harmless() == harmless
+    }
+}
+
+test "what's held down goes out with the key" {
+    let us = layout_of("US")
+    let (shift, control, option, command) = (1u64 << 17, 1u64 << 18, 1u64 << 19, 1u64 << 20)
+    for (text, place, held) in [
+        ("s", 1u32, 0u64), ("cmd+s", 1, command), ("shift+cmd+s", 1, shift + command), ("ctrl+alt+shift+cmd+s", 1, control + option + shift + command)
+        ("return", 36, 0), ("shift+tab", 48, shift), ("f5", 96, 0), ("f20", 90, 0), ("cmd+delete", 117, command)
+    ] {
+        assert us.press(chord_in(text) ?? Chord { key: "?" }) == .Some((place, held))
+    }
+    // Some are typed with Shift, and not on the same key everywhere. Without it, 1 would be & on a French
+    // keyboard. A shortcut goes without it.
+    for (layout, name, place, held) in [("US", "1", 18u32, 0u64), ("French", "1", 18, shift), ("French", "&", 18, 0), ("German", "=", 29, shift), ("US", "+", 24, shift), ("US", "?", 44, shift), ("US", "*", 28, shift), ("German", "+", 30, 0), ("German", "?", 27, shift), ("French", "?", 46, shift)] {
+        assert layout_of(layout).press(chord_in(name) ?? Chord { key: "" }) == .Some((place, held))
+    }
+    assert layout_of("French").press(Chord { key: "1", command: true }) == .Some((18u32, command))
+    assert layout_of("German").press(Chord { key: "=", control: true }) == .Some((29u32, shift + control))
+    // Russian has no A, and there's none at all if macOS doesn't say.
+    assert layout_of("Russian").press(Chord { key: "a" }) == .None && Layout {}.press(Chord { key: "a" }) == .None
+    assert Layout {}.press(Chord { key: "return" }) == .Some((36u32, 0u64))
+    // This one has no such key, and where that is on others, it types a full stop.
+    for command in [false, true] { assert layout_of("Turkish").press(Chord { key: ">", command }) == .None }
+    // On a German keyboard, / is on the 7, with Shift.
+    assert layout_of("German").press(Chord { key: "/", command: true }) == .Some((26u32, shift + command))
+    assert layout_of("Turkish").press(Chord { key: "[", command: true }) == .None
+}
+
+test "the keyboard is read from what macOS says each key types" {
+    let plain = "a\u{0}".repeat(51)
+    let l = layout_in("$plain${"A\u{0}".repeat(51)}${"b\u{0}".repeat(51)}")
+    assert l.plain.len() == 51 && l.shifted.len() == 51 && l.command.len() == 51
+    assert l.plain[50] == "a" && l.shifted[0] == "A" && l.command[50] == "b"
+    // Nothing, or too little.
+    assert layout_in("").plain.is_empty() && layout_in(plain).plain.is_empty()
+}

@@ -13,12 +13,15 @@ bloodrive: a native Mac agent (early work)
   press #3 expect no "Ada"    it worked if "Ada" goes away
   set #4 on                   tick a box, or "off"
   set #5 "Hello"              fill in a field
+  type #5 "Hello"             type at the end of a field. \\n is the Return key
+  type "Hello"                type to what has the focus
+  key cmd+s                   press a key there, such as return, shift+tab or down
   ... for "Ada"               stop if it isn't about Ada any more
 An empty line looks again, and ctrl-D ends it. While it's doing something, any key, click or
 movement stops it. Keep the app's window in sight.
 
   --delay   seconds to switch to the app you want to use (default 3, at most 60)
-  --pid     use this app instead, without bringing it to the front
+  --pid     use this app instead. Only what needs the keyboard brings it to the front
   --times   look this many times, and report how long that took
   --timing  report how long it took until something was sent
 """

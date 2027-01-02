@@ -340,6 +340,13 @@ typedef struct {
 static NSMutableArray<Call *> *g_calls;
 static os_unfair_lock g_calls_lock = OS_UNFAIR_LOCK_INIT;
 
+// Gives a call its number. Needs g_calls_lock.
+static uint32_t add_call(Call *c) {
+    if (!g_calls) g_calls = [NSMutableArray array];
+    [g_calls addObject:c];
+    return (uint32_t)g_calls.count - 1;
+}
+
 id bd_element(uint32_t h);  // in ax.m
 
 // Makes a call on a thread of its own, because a press that opens a dialog can take until the
@@ -348,9 +355,7 @@ static uint32_t make_call(uint32_t run, uint32_t h, void (^what)(AXUIElementRef 
     id element = bd_element(h);
     Call *c = [Call new];
     os_unfair_lock_lock(&g_calls_lock);
-    if (!g_calls) g_calls = [NSMutableArray array];
-    uint32_t number = (uint32_t)g_calls.count;
-    [g_calls addObject:c];
+    uint32_t number = add_call(c);
     os_unfair_lock_unlock(&g_calls_lock);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         @autoreleasepool {
@@ -407,6 +412,128 @@ uint32_t bd_set_text(uint32_t run, uint32_t h, const char *attribute, const uint
         return make_call(run, value ? h : UINT32_MAX, ^(AXUIElementRef e) {
             AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, (__bridge CFStringRef)value);
         });
+    }
+}
+
+// Selects a part of a field's text, counted in UTF-16 units.
+uint32_t bd_select_text(uint32_t run, uint32_t h, uint64_t from, uint64_t count) {
+    @autoreleasepool {
+        CFRange range = CFRangeMake((CFIndex)from, (CFIndex)count);
+        id value = CFBridgingRelease(AXValueCreate(kAXValueTypeCFRange, &range));
+        return make_call(run, h, ^(AXUIElementRef e) {
+            AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)value);
+        });
+    }
+}
+
+// The most UTF-16 units that macOS takes in one key event.
+enum { MOST_UNITS = 20 };
+
+// What macOS puts on a key of its own accord. Arrows and function keys come with one or two of these.
+static CGEventFlags own_flags(uint32_t place) {
+    // This source never sends anything. One that has sent an arrow puts its flags on every later key as
+    // well, and then an "e" opens the emoji, because Fn and E do that.
+    static CGEventSourceRef idle;
+    if (!idle) idle = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    CGEventRef e = CGEventCreateKeyboardEvent(idle, (CGKeyCode)place, YES);
+    if (!e) return 0;
+    CGEventFlags own = CGEventGetFlags(e) & (kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn);
+    CFRelease(e);
+    return own;
+}
+
+// Sends a key on its way down or up, while the ones in `held` are down. With `text`, it types that
+// instead of what's on the key.
+static void send_key(uint32_t place, BOOL down, CGEventFlags held, NSString *text) {
+    // What a source of our own holds down is kept apart from the person's keyboard. And without the
+    // interval, macOS would ignore theirs for a quarter of a second after each event.
+    static CGEventSourceRef ours;
+    if (!ours && (ours = CGEventSourceCreate(kCGEventSourceStatePrivate))) CGEventSourceSetLocalEventsSuppressionInterval(ours, 0);
+    CGEventRef e = CGEventCreateKeyboardEvent(ours, (CGKeyCode)place, down);
+    if (!e) return;
+    CGEventSetFlags(e, own_flags(place) | held);
+    if (text) {
+        UniChar units[MOST_UNITS];
+        [text getCharacters:units range:NSMakeRange(0, text.length)];
+        CGEventKeyboardSetUnicodeString(e, text.length, units);
+    }
+    // Further along than where the person's keys come in, so the listener doesn't take ours for theirs.
+    CGEventPost(kCGSessionEventTap, e);
+    CFRelease(e);
+}
+
+// Takes note of something that has just gone out, or of what kept it from that.
+static uint32_t note_call(uint32_t why, uint64_t when) {
+    Call *c = [Call new];
+    c->state = why ? CALL_REFUSED : CALL_RETURNED;
+    c->why = why;
+    c->sent = when;
+    os_unfair_lock_lock(&g_calls_lock);
+    uint32_t number = add_call(c);
+    os_unfair_lock_unlock(&g_calls_lock);
+    return number;
+}
+
+// Types a few characters into whatever has the keyboard.
+uint32_t bd_type(uint32_t run, const uint8_t *text, size_t length) {
+    @autoreleasepool {
+        NSString *typed = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+        uint64_t when = 0;
+        uint32_t why = typed.length && typed.length <= MOST_UNITS ? pass(run, &when) : STOP_ENDED;
+        if (!why) for (int down = 1; down >= 0; down--) send_key(0, down, 0, typed);
+        return note_call(why, when);
+    }
+}
+
+// Presses a key together with the ones in `flags`. Each has to pass the gate on its way down. What's
+// down by then always goes up again, and all of that happens here, so nothing can stay held down.
+uint32_t bd_key(uint32_t run, uint32_t place, uint64_t flags) {
+    static const struct { uint32_t place; CGEventFlags flag; } others[] = {
+        { kVK_Control, kCGEventFlagMaskControl }, { kVK_Option, kCGEventFlagMaskAlternate },
+        { kVK_Shift, kCGEventFlagMaskShift }, { kVK_Command, kCGEventFlagMaskCommand },
+    };
+    @autoreleasepool {
+        CGEventFlags held = 0;
+        uint64_t when = 0;
+        uint32_t why = pass(run, &when);
+        for (int i = 0; i < 4 && !why; i++) {
+            if (!(flags & others[i].flag)) continue;
+            held |= others[i].flag;
+            send_key(others[i].place, YES, held, nil);
+            why = pass(run, &when);
+        }
+        if (!why) for (int down = 1; down >= 0; down--) send_key(place, down, held, nil);
+        for (int i = 3; i >= 0; i--) {
+            if (!(held & others[i].flag)) continue;
+            held &= ~others[i].flag;
+            send_key(others[i].place, NO, held, nil);
+        }
+        return note_call(why, when);
+    }
+}
+
+// What the keys at the places 0 to 50 type: alone, with Shift, and with Command. Each text ends with a
+// zero byte. Returns how many bytes that is, and 0 if macOS doesn't say. Only for the main thread.
+uint32_t bd_layout(uint8_t *out, size_t room) {
+    @autoreleasepool {
+        id layout = CFBridgingRelease(TISCopyCurrentKeyboardLayoutInputSource());
+        CFDataRef data = layout ? TISGetInputSourceProperty((__bridge TISInputSourceRef)layout, kTISPropertyUnicodeKeyLayoutData) : NULL;
+        if (!data) return 0;
+        const UInt32 held[] = { 0, shiftKey >> 8, cmdKey >> 8 };
+        size_t end = 0;
+        for (int i = 0; i < 3; i++) for (UInt16 place = 0; place <= 50; place++) {
+            UInt32 dead = 0;
+            UniChar units[8];
+            UniCharCount n = 0;
+            if (UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(data), place, kUCKeyActionDisplay, held[i],
+                LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 8, &n, units)) n = 0;
+            const char *text = [NSString stringWithCharacters:units length:n].UTF8String ?: "";
+            size_t length = strlen(text) + 1;
+            if (end + length > room) return 0;
+            memcpy(out + end, text, length);
+            end += length;
+        }
+        return (uint32_t)end;
     }
 }
 

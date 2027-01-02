@@ -40,6 +40,16 @@ priv struct Fake {
     started: u64 = 1
     /// It says what's at a place before it has asked its page.
     hasty: bool = false
+    /// The window that gets the keys. `.None` if the app isn't in front.
+    ahead: Option<u32> = .None
+    /// It says that none of its windows has the focus, like the Finder while a name is changed.
+    adrift: bool = false
+    /// It names what has the focus only while it's in front, like Safari.
+    hushed: bool = false
+    /// The keyboard that's chosen.
+    layout: str = "US"
+    /// We run inside it.
+    ours: bool = false
     /// When the time for questions is up, in nanoseconds. `.None` if `Ax.budget` decides that.
     till: Option<u64> = .None
 }
@@ -59,6 +69,8 @@ priv struct El {
     loading: bool = false
     /// What can be done with it: names of actions, and of attributes that can be set.
     can: Vec<str> = []
+    /// What's selected of its text. `.None` if the caret is at the end.
+    selected: Option<Span> = .None
     /// It's an alert that has to be closed first.
     modal: bool = false
     /// It's a window that's in the Dock.
@@ -156,9 +168,10 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         f.tell(h, what)?
         if what == "AXHeader" { return f.header }
         if what == "AXMainWindow" { return f.main }
+        if what == "AXFocusedWindow" { return if f.adrift { .None } else { f.ahead } }
         if what == "AXParent" { return if h == 0 { .None } else { .Some(f.els[h.to_u64()].within) } }
         if what == "AXEditableAncestor" { return if f.els[h.to_u64()].can.contains(what) { .Some(h) } else { .None } }
-        if what != "AXFocusedUIElement" { return .None }
+        if what != "AXFocusedUIElement" || (f.hushed && f.ahead.is_none()) { return .None }
         for i in 0..f.els.len() { if f.els[i].node.focused { return .Some(i.to_u32()) } }
         .None
     }
@@ -167,6 +180,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         let what = name.to_str() ?? ""
         f.tell(h, what)?
         match what {
+            "AXFrontmost" => .Some(if f.ahead.is_some() { 1.0 } else { 0.0 })
             "AXMinValue" => .Some(0.0)
             "AXMaxValue" => .Some(10.0)
             "AXModal" => .Some(if f.els[h.to_u64()].modal { 1.0 } else { 0.0 })
@@ -254,18 +268,40 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         in_time(f, till)?
         f.els[h.to_u64()].address.clone()
     }
-    fn visible(_h: u32) -> Option<Span> fails { AxError } {
+    fn range(h: u32, name: std.ffi.CStr) -> Option<Span> fails { AxError } {
         in_time(f, till)?
-        .Some(Span { from: 5, count: 6 })
+        let what = name.to_str() ?? ""
+        f.tell(h, what)?
+        if what == "AXVisibleCharacterRange" { return .Some(Span { from: 5, count: 6 }) }
+        let .Text { text, .. } = f.els[h.to_u64()].value else { return .None }
+        .Some(f.els[h.to_u64()].selected ?? Span { from: text.utf16_count(), count: 0 })
     }
+    fn keyboard() -> Option<Keyboard> fails { AxError } {
+        in_time(f, till)?
+        if f.ahead.is_none() { return .Some(Keyboard { pid: 99, element: 0 }) }
+        .Some(Keyboard { pid: 7, element: f.els.find_index({ e => e.node.focused })?.to_u32() })
+    }
+    fn layout() -> Layout { layout_of(f.layout) }
+    fn holds_us(_pid: i32) -> bool { f.ours }
     fn text(h: u32, s: Span) -> str fails { AxError } {
         in_time(f, till)?
         f.tell(h, "AXStringForRange")?
         let .Text { text, .. } = f.els[h.to_u64()].value else { fail .Unsupported }
         // Like AppKit, which refuses a range that goes past the end.
-        if s.from + s.count > text.len() { fail .Failed }
-        text[s.from..s.from + s.count].clone()
+        if s.from + s.count > text.utf16_count() { fail .Failed }
+        text[byte_at(text, s.from)..byte_at(text, s.from + s.count)].clone()
     }
+}
+
+/// Where a UTF-16 unit of a text is, because that's what macOS counts.
+pub fn byte_at(text: str, units: u64) -> u64 {
+    let (at, n) = (0u64, 0u64)
+    while at < text.len() && n < units {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        n += if d.c > 0xffff { 2 } else { 1 }
+    }
+    at
 }
 
 /// What `bloodrive see` prints.
@@ -1525,4 +1561,46 @@ test "a number means the same thing for as long as we run" {
     // One has gone, one is new, and one is called differently.
     assert n.given([a_button(9, "Send"), a_button(8, "Send"), a_button(7, "Unmute")]) == [3, 2, 4]
     assert n.given([a_button(7, "Mute"), Line { depth: 0, kind: "more below" }]) == [1, 0]
+}
+
+test "in the background, a text box says itself that it has the focus" {
+    let (to, body, send) = (2u32, 3u32, 4u32)
+    for (at, says) in [([body].to_vec(), [body].to_vec()), ([send].to_vec(), Vec.new()), ([to, body].to_vec(), Vec.new())].to_vec() {
+        let f = Fake { hushed: true, ..app_with("Mail") }
+        f.field(1, "To", "Ada")
+        f.field(1, "Message", "")
+        f.pressable(1, "AXButton", "Send")
+        for h in at { f.els[h.to_u64()].node.focused = true }
+        provide { std.sys.Clock.Test, Ax.Fake(f) } { assert [s.handle for s in see(0, Limits {})?.seen if s.node.focused] == says }
+    }
+}
+
+test "a field that's in none of the windows is listed while it has the focus" {
+    let f = app_with("Main")
+    f.titled(1, "AXImage", "untitled folder")
+    // The Finder has one to change a name in.
+    let name = f.field(0, "", "untitled folder")
+    f.els[name.to_u64()].node.focused = true
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert listed()? == """
+            #1 image "untitled folder"
+            #2 field with no name = "untitled folder" · focused
+
+            """
+    }
+    // Something else there is only worth knowing about. And what's behind an open sheet isn't in the list.
+    f.els[name.to_u64()].node.role = "AXUnknown"
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        let l = see(0, Limits {})?
+        assert l.focus == .Some(name) && !l.seen.any({ s => s.handle == name })
+    }
+    let g = app_with("Documents")
+    let to = g.field(1, "To", "")
+    g.els[to.to_u64()].node.focused = true
+    g.text(g.add(1, Node { role: "AXSheet", frame: .Some(Rect { width: 300.0, height: 200.0 }) }), "Saving…")
+    g.shown = [OnScreen { number: 1, frame: Rect { width: 800.0, height: 600.0 } }, OnScreen { number: 2, frame: Rect { width: 300.0, height: 200.0 } }]
+    provide { std.sys.Clock.Test, Ax.Fake(g) } {
+        let l = see(0, Limits {})?
+        assert l.front == .Sheet && l.focus == .Some(to) && !l.seen.any({ s => s.handle == to })
+    }
 }

@@ -28,6 +28,18 @@ static uint64_t g_slow;     // how long macOS takes to say where the pointer is
 // A call stops here on its way, right before the gate.
 static dispatch_semaphore_t g_arrives, g_goes_on;
 #define AXUIElementSetMessagingTimeout(e, seconds) (dispatch_semaphore_signal(g_arrives), dispatch_semaphore_wait(g_goes_on, DISPATCH_TIME_FOREVER))
+// Our own keys end up here. What macOS put on the last one, such as Fn on an arrow, it puts on whatever
+// the same source makes next.
+static void record(CGEventRef e);
+static int64_t g_sender;
+static CGEventFlags g_left;
+static CGEventRef new_key(CGEventSourceRef source, CGKeyCode place, bool down) {
+    CGEventRef e = CGEventCreateKeyboardEvent(source, place, down);
+    if (CGEventGetIntegerValueField(e, kCGEventSourceStateID) == g_sender) CGEventSetFlags(e, CGEventGetFlags(e) | g_left);
+    return e;
+}
+#define CGEventCreateKeyboardEvent(source, place, down) new_key(source, place, down)
+#define CGEventPost(tap, e) record(e)
 #include "hands.m"
 
 id bd_element(uint32_t h) { (void)h; return NSNull.null; }
@@ -70,6 +82,43 @@ static void report(CGEventFlags flags) {
     CGEventSetFlags(e, flags);
     hear(e);
 }
+
+static NSMutableArray<NSString *> *g_sent;  // each key that went out: its place, down or up, what's held, its text
+static int g_touch = -1;  // after how many of them the person presses a key
+
+static void record(CGEventRef e) {
+    UniChar units[32];
+    UniCharCount n = 0;
+    CGEventKeyboardGetUnicodeString(e, 32, &n, units);
+    CGEventFlags flags = CGEventGetFlags(e);
+    g_sender = CGEventGetIntegerValueField(e, kCGEventSourceStateID);
+    g_left = flags & (kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn);
+    BOOL modifier = CGEventGetType(e) == kCGEventFlagsChanged;
+    int64_t place = CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
+    BOOL down = modifier ? (flags & (place == kVK_Command ? kCGEventFlagMaskCommand : place == kVK_Shift ? kCGEventFlagMaskShift
+        : place == kVK_Control ? kCGEventFlagMaskControl : kCGEventFlagMaskAlternate)) != 0 : CGEventGetType(e) == kCGEventKeyDown;
+    [g_sent addObject:[NSString stringWithFormat:@"%lld%s%s%s%s%s%s%s", place, down ? " down" : " up",
+        flags & kCGEventFlagMaskControl ? " ctrl" : "", flags & kCGEventFlagMaskAlternate ? " alt" : "",
+        flags & kCGEventFlagMaskShift ? " shift" : "", flags & kCGEventFlagMaskCommand ? " cmd" : "",
+        flags & kCGEventFlagMaskNumericPad ? " pad" : "", flags & kCGEventFlagMaskSecondaryFn ? " fn" : ""]];
+    if (place == 0) [g_sent addObject:[NSString stringWithCharacters:units length:n]];
+    if ((int)g_sent.count != g_touch) return;
+    os_unfair_lock_lock(&g_gate_lock);
+    close_gate(STOP_KEY);
+    os_unfair_lock_unlock(&g_gate_lock);
+}
+
+// Whether exactly this went out since the last time, and how its call ended.
+static void expect_sent(const char *what, uint32_t call, uint32_t state, NSString *wanted) {
+    BDCall c;
+    bd_call(call, &c);
+    expect(what, c.state, state);
+    NSString *got = [g_sent componentsJoinedByString:@", "];
+    if (![got isEqual:wanted]) { printf("FAILED  %s: sent \"%s\"\n", what, got.UTF8String); g_failed = 1; }
+    [g_sent removeAllObjects];
+}
+
+static uint32_t type(uint32_t run, const char *text) { return bd_type(run, (const uint8_t *)text, strlen(text)); }
 
 static uint32_t try_call(uint32_t run) { uint64_t when; return pass(run, &when); }
 static void call_first(void) { try_call(g_gate.run); }
@@ -254,6 +303,37 @@ int main(void) {
         expect("a call that was still waiting", c.state, CALL_REFUSED);
         expect("it never goes out", (uint32_t)reached, 0);
         g_key = -1;
+
+        // Our own keys.
+        g_sent = [NSMutableArray array];
+        const CGEventFlags cmd = kCGEventFlagMaskCommand, shift = kCGEventFlagMaskShift;
+        run = begin();
+        expect_sent("text", type(run, "Hé 👋"), CALL_RETURNED, @"0 down, Hé 👋, 0 up, Hé 👋");
+        expect_sent("20 units", type(run, "12345678901234567890"), CALL_RETURNED, @"0 down, 12345678901234567890, 0 up, 12345678901234567890");
+        expect_sent("one too many", type(run, "123456789012345678901"), CALL_REFUSED, @"");
+        expect_sent("no text", type(run, ""), CALL_REFUSED, @"");
+        expect_sent("a key", bd_key(run, kVK_Return, 0), CALL_RETURNED, @"36 down, 36 up");
+        expect_sent("an arrow", bd_key(run, kVK_LeftArrow, 0), CALL_RETURNED, @"123 down pad fn, 123 up pad fn");
+        expect_sent("text after an arrow", type(run, "e"), CALL_RETURNED, @"0 down, e, 0 up, e");
+        expect_sent("the end of a page", bd_key(run, kVK_DownArrow, cmd), CALL_RETURNED,
+            @"55 down cmd, 125 down cmd pad fn, 125 up cmd pad fn, 55 up");
+        expect_sent("a key after that", bd_key(run, kVK_Return, 0), CALL_RETURNED, @"36 down, 36 up");
+        expect_sent("a shortcut", bd_key(run, kVK_ANSI_S, cmd | shift), CALL_RETURNED,
+            @"56 down shift, 55 down shift cmd, 1 down shift cmd, 1 up shift cmd, 55 up shift, 56 up");
+        expect_sent("all of them", bd_key(run, kVK_ANSI_S, cmd | shift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate), CALL_RETURNED,
+            @"59 down ctrl, 58 down ctrl alt, 56 down ctrl alt shift, 55 down ctrl alt shift cmd, 1 down ctrl alt shift cmd, "
+            @"1 up ctrl alt shift cmd, 55 up ctrl alt shift, 56 up ctrl alt, 58 up ctrl, 59 up");
+        // The person presses a key in the middle of it. Nothing more goes down, and everything comes up.
+        NSString *parts[] = { @"56 down shift, 56 up", @"56 down shift, 55 down shift cmd, 55 up shift, 56 up" };
+        for (int i = 0; i < 2; i++) {
+            run = begin();
+            g_touch = i + 1;
+            expect_sent("a shortcut that's cut off", bd_key(run, kVK_ANSI_S, cmd | shift), CALL_REFUSED, parts[i]);
+        }
+        g_touch = -1;
+        expect_sent("text after that", type(run, "a"), CALL_REFUSED, @"");
+        expect_sent("a key after that", bd_key(run, kVK_Return, 0), CALL_REFUSED, @"");
+        expect_sent("a shortcut after that", bd_key(run, kVK_ANSI_S, cmd), CALL_REFUSED, @"");
 
         if (!g_failed) puts("ok: the gate");
         return g_failed;

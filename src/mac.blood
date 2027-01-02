@@ -37,8 +37,11 @@ priv extern service Shim {
     fn read(h: u32, mut facts: Facts, mut text: [u8]) -> i32 = "bd_read"
     fn value(h: u32, mut kind: u32, mut number: f64, mut text: [u8], mut spoken: u32, mut end: u32) -> i32 = "bd_value"
     fn address(h: u32, mut text: [u8], mut end: u32) -> i32 = "bd_address"
-    fn visible(h: u32, mut from: u64, mut count: u64) -> i32 = "bd_visible"
+    fn range(h: u32, name: std.ffi.CStr, mut from: u64, mut count: u64) -> i32 = "bd_range"
     fn text(h: u32, from: u64, count: u64, mut text: [u8], mut end: u32) -> i32 = "bd_text"
+    fn keyboard(mut pid: i32, mut out: u32) -> i32 = "bd_keyboard"
+    fn holds_us(pid: i32) -> i32 = "bd_holds_us"
+    fn layout(mut out: [u8]) -> u32 = "bd_layout"
 }
 
 /// Matches `BDCall` in `mac/hands.m`.
@@ -55,6 +58,9 @@ priv extern service Gate {
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: i32) -> u32 = "bd_set_flag"
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: [u8]) -> u32 = "bd_set_text"
     fn select(run: u32, list: u32, name: std.ffi.CStr, entry: u32) -> u32 = "bd_select"
+    fn select_text(run: u32, h: u32, from: u64, count: u64) -> u32 = "bd_select_text"
+    fn type_text(run: u32, text: [u8]) -> u32 = "bd_type"
+    fn key(run: u32, place: u32, held: u64) -> u32 = "bd_key"
     fn call(number: u32, mut out: CallFacts) = "bd_call"
     fn forget() = "bd_forget_typed"
 }
@@ -217,9 +223,9 @@ layer Ax.Mac: Ax needs { Shim } {
         if has_answer(Shim.address(h, mut text.items.slice_mut(0, ROOM), mut end))? { text_at(text, 0, end) } else { "" }
     }
 
-    fn visible(h: u32) -> Option<Span> fails { AxError } {
+    fn range(h: u32, name: std.ffi.CStr) -> Option<Span> fails { AxError } {
         let s = Span { from: 0, count: 0 }
-        if has_answer(Shim.visible(h, mut s.from, mut s.count))? { .Some(s) } else { .None }
+        if has_answer(Shim.range(h, name, mut s.from, mut s.count))? { .Some(s) } else { .None }
     }
 
     fn text(h: u32, s: Span) -> str fails { AxError } {
@@ -227,6 +233,19 @@ layer Ax.Mac: Ax needs { Shim } {
         let end: u32 = 0
         expect_ok(Shim.text(h, s.from, s.count, mut text.items.slice_mut(0, ROOM), mut end))?
         text_at(text, 0, end)
+    }
+
+    fn keyboard() -> Option<Keyboard> fails { AxError } {
+        let k = Keyboard { pid: 0, element: 0 }
+        if has_answer(Shim.keyboard(mut k.pid, mut k.element))? { .Some(k) } else { .None }
+    }
+
+    fn holds_us(pid: i32) -> bool { Shim.holds_us(pid) == 1 }
+
+    fn layout() -> Layout {
+        let text = Vec.filled<u8>(ROOM, 0)
+        let end = Shim.layout(mut text.items.slice_mut(0, ROOM))
+        layout_in(text_at(text, 0, end))
     }
 }
 
@@ -258,6 +277,9 @@ layer Hands.Mac: Hands needs { Gate } {
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: bool) -> u32 { Gate.set_flag(run, h, name, if on { 1 } else { 0 }) }
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: str) -> u32 { Gate.set_text(run, h, name, std.bytes.of_str(text)) }
     fn select(run: u32, list: u32, name: std.ffi.CStr, entry: u32) -> u32 { Gate.select(run, list, name, entry) }
+    fn select_text(run: u32, h: u32, s: Span) -> u32 { Gate.select_text(run, h, s.from, s.count) }
+    fn type_text(run: u32, text: str) -> u32 { Gate.type_text(run, std.bytes.of_str(text)) }
+    fn key(run: u32, place: u32, held: u64) -> u32 { Gate.key(run, place, held) }
     fn call(number: u32) -> Call {
         let c = CallFacts {}
         Gate.call(number, mut c)

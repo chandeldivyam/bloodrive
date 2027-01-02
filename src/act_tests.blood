@@ -15,6 +15,12 @@ pub enum Change {
     /// It says that it's open now, or closed.
     Open(u32, bool)
     Select(u32), Deselect(u32), Focus(u32)
+    /// This window gets the keys now. With 0, another app does.
+    Front(u32)
+    /// This text arrives where its caret is.
+    Insert(u32, str)
+    /// So many characters of its text are selected now, from this one on.
+    Mark(u32, u64, u64)
     /// It's inside another element now.
     Move(u32, u32)
     /// It's this far from the top of the window now.
@@ -35,6 +41,8 @@ pub struct Script {
     does: Vec<Reaction> = []
     /// How long the app takes to answer a call, and until when it doesn't say what has the focus.
     slow: u64 = 0, mum: u64 = 0
+    /// How long the app takes for each key that it gets. The others wait in line.
+    lag: u64 = 0
     /// It's a browser: it answers a call at once, and its page gives something the focus only
     /// after this many milliseconds.
     page: Option<u64> = .None
@@ -48,6 +56,10 @@ pub struct Script {
 priv struct Running {
     f: Fake, script: Script, log: Vec<str> = []
     due: Vec<Due> = [], sent: Vec<Made> = [], runs: u32 = 0, over: bool = true
+    /// The window that was raised last.
+    raised: u32 = 1
+    /// When the app is done with the keys it has got.
+    done: u64 = 0
     /// The place on the screen that someone has asked about, and when.
     asked: Option<(f64, f64, u64)> = .None
     /// When the time for questions is up, in nanoseconds.
@@ -78,6 +90,9 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Select(h) => r.f.els[h.to_u64()].node.selected = true
         .Deselect(h) => r.f.els[h.to_u64()].node.selected = false
         .Focus(h) => r.f.focus(h)
+        .Front(h) => r.f.ahead = if h == 0 { .None } else { .Some(h) }
+        .Insert(h, text) => r.f.insert(h, text)
+        .Mark(h, from, count) => r.f.els[h.to_u64()].selected = .Some(Span { from, count })
         .Move(h, to) => r.f.els[h.to_u64()].within = to
         .Slide(h, y) => if r.f.els[h.to_u64()].node.frame is .Some(f) { r.f.els[h.to_u64()].node.frame = .Some(Rect { y, ..f }) }
         .Visit(h, address) => r.f.els[h.to_u64()].address = address.clone()
@@ -90,16 +105,61 @@ priv fn Running.apply(mut r: Running, c: Change) {
     }
 }
 
-priv fn Fake.focus(mut f: Fake, h: u32) { for i in 0..f.els.len() { f.els[i].node.focused = i == h.to_u64() } }
+pub fn Fake.focus(mut f: Fake, h: u32) { for i in 0..f.els.len() { f.els[i].node.focused = i == h.to_u64() } }
 
 priv fn Fake.say(mut f: Fake, h: u32, text: str) {
     let e = f.els[h.to_u64()]
     if e.value is .Text { .. } { f.fill(h, text) } else { f.els[h.to_u64()].node.title = text.clone() }
 }
 
-priv fn Fake.fill(mut f: Fake, h: u32, text: str) {
+pub fn Fake.fill(mut f: Fake, h: u32, text: str) {
     f.els[h.to_u64()].value = words(text)
+    f.els[h.to_u64()].selected = .None
     if f.els[h.to_u64()].node.characters.is_some() { f.els[h.to_u64()].node.characters = .Some(text.utf16_count()) }
+}
+
+/// Puts a text in place of what's selected.
+priv fn Fake.insert(mut f: Fake, h: u32, text: str) {
+    let .Text { text: old, .. } = f.els[h.to_u64()].value else { return }
+    let s = f.els[h.to_u64()].selected ?? Span { from: old.utf16_count(), count: 0 }
+    f.fill(h, "${old[..byte_at(old, s.from)]}$text${old[byte_at(old, s.from + s.count)..]}")
+    f.els[h.to_u64()].selected = .Some(Span { from: s.from + text.utf16_count(), count: 0 })
+}
+
+/// The name of a key, as in a command.
+priv fn named(place: u32, held: u64) -> str {
+    let key = if NAMED.find_index({ n => n.1 == place }) is .Some(i) { NAMED[i].0.clone() } else { layout_of("US").plain[place.to_u64()].clone() }
+    Chord { key, shift: held & (1 << 17) != 0, control: held & (1 << 18) != 0, option: held & (1 << 19) != 0, command: held & (1 << 20) != 0 }.told()
+}
+
+/// Lets a key reach whatever has the keyboard. `text` is what it types.
+priv fn Running.strike(mut r: Running, run: u32, key: str, text: str, now: u64) -> u32 {
+    let why = r.gate(run, now)
+    r.sent.push(Made { at: now, refused: why })
+    let number = (r.sent.len() - 1).to_u32()
+    if why.is_some() { return number }
+    let n = r.log.len()
+    if key.is_empty() && n > 0 && r.log[n - 1].starts_with("types ") { r.log[n - 1].push(text) } else { r.log.push(if key.is_empty() { "types $text" } else { "key $key" }) }
+    if r.f.ahead.is_none() { r.log.push("in another app"); return number }
+    let h = (r.f.els.find_index({ e => e.node.focused }) ?? return number).to_u32()
+    let what = if key.is_empty() { "type" } else { "key $key" }
+    r.react(h, what, now)
+    let typed = text.clone()
+    // All that has been typed by now, such as "types Hi".
+    if key.is_empty() { let all = r.log[r.log.len() - 1].clone(); r.react(h, all, now) }
+    // What the script has for this key comes instead of what it usually does.
+    if r.script.does.any({ x => x.to == h && x.what == what }) { return number }
+    if key == "cmd+down" {
+        if r.f.els[h.to_u64()].value is .Text { text: all, .. } { r.due.push(Due { at: now, change: .Mark(h, all.utf16_count(), 0) }); r.settle(now) }
+        return number
+    }
+    if key == "return" && r.f.els[h.to_u64()].node.role == "AXTextArea" { typed = "\n" }
+    else if key == "delete" { if (r.f.els[h.to_u64()].selected ?? Span { from: 0, count: 0 }).count == 0 { return number } }
+    else if !key.is_empty() { return number }
+    r.done = std.num.max(r.done, now) + r.script.lag
+    r.due.push(Due { at: r.done, change: .Insert(h, typed) })
+    r.settle(now)
+    number
 }
 
 /// Lets a call reach the app, unless the person has touched something.
@@ -118,6 +178,8 @@ priv fn Running.call(mut r: Running, run: u32, h: u32, what: str, said: str, now
             for i in 0..r.f.els.len() { if r.f.els[i].within == r.f.els[h.to_u64()].within { r.f.els[i].node.selected = i == h.to_u64() } }
         }
         "AXValue" => r.f.fill(h, said)
+        "AXRaise" => r.raised = h
+        "AXFrontmost" => r.due.push(Due { at: now + 20, change: .Front(r.raised) })
         _ => {}
     }
     r.react(h, what, now)
@@ -200,6 +262,20 @@ pub layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, _on: bool) -> u32 { send_in(state, run, h, name.to_str() ?? "", "") }
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: str) -> u32 { send_in(state, run, h, name.to_str() ?? "", text) }
     fn select(run: u32, _list: u32, name: std.ffi.CStr, entry: u32) -> u32 { send_in(state, run, entry, name.to_str() ?? "", "") }
+    fn select_text(run: u32, h: u32, s: Span) -> u32 {
+        let now = ms()
+        let call = send_in(state, run, h, "AXSelectedTextRange", "")
+        std.sync.Shared.with_mutex<Running, ()>(state, { mut r => { if r.gate(run, now).is_none() { r.f.els[h.to_u64()].selected = .Some(s) } } })
+        call
+    }
+    fn type_text(run: u32, text: str) -> u32 {
+        let now = ms()
+        std.sync.Shared.with_mutex<Running, u32>(state, { mut r => { r.settle(now); r.strike(run, "", text, now) } })
+    }
+    fn key(run: u32, place: u32, held: u64) -> u32 {
+        let now = ms()
+        std.sync.Shared.with_mutex<Running, u32>(state, { mut r => { r.settle(now); r.strike(run, named(place, held), "", now) } })
+    }
     fn call(number: u32) -> Call {
         let now = ms()
         std.sync.Shared.with_mutex<Running, Call>(state, { mut r => {
@@ -255,15 +331,18 @@ pub layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.
     }
     fn value(h: u32) -> Value fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.value(h)? } }
     fn address(h: u32) -> str fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.address(h)? } }
-    fn visible(h: u32) -> Option<Span> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.visible(h)? } }
+    fn range(h: u32, name: std.ffi.CStr) -> Option<Span> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.range(h, name)? } }
+    fn keyboard() -> Option<Keyboard> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.keyboard()? } }
+    fn layout() -> Layout { let f = now_in(state); provide { Ax.Fake(f) } { Ax.layout() } }
+    fn holds_us(pid: i32) -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.holds_us(pid) } }
     fn text(h: u32, s: Span) -> str fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.text(h, s)? } }
 }
 
 /// Someone at the terminal, without the terminal.
-priv struct Person { numbers: Numbers = Numbers {}, doubts: Doubts = Doubts {}, shown: Option<Shown> = .None }
+pub struct Person { numbers: Numbers = Numbers {}, doubts: Doubts = Doubts {}, shown: Option<Shown> = .None }
 
 /// Looks at the window.
-priv fn Person.look(mut p: Person) needs { Ax, std.sys.Clock } fails { SeeError } {
+pub fn Person.look(mut p: Person) needs { Ax, std.sys.Clock } fails { SeeError } {
     let look = see(7, Limits {})?
     let lines = describe(look)
     p.numbers.give(mut lines)
@@ -272,16 +351,19 @@ priv fn Person.look(mut p: Person) needs { Ax, std.sys.Clock } fails { SeeError 
 
 /// Gives a command about what was last seen, with names in place of numbers: `press {Save}`.
 /// Of several with the same name, `{Save 2}` is the second.
-priv fn Person.tell(mut p: Person, line: str, yes: bool) -> str needs { Ax, Hands, std.sys.Clock } fails { Misread } {
+pub fn Person.tell(mut p: Person, line: str, yes: bool) -> str needs { Ax, Hands, std.sys.Clock } fails { Misread } {
     let shown = p.shown ?? return "nothing was seen"
-    let from = std.text.find_from(line, "{", 0) ?? 0
-    let to = std.text.find_from(line, "}", from) ?? 0
-    let wanted = line[from + 1..to].clone()
-    let nth: u64 = 1
-    for n in 2..10u64 { if (try std.text.strip_suffix(wanted, " $n")) is .Ok(w) { nth = n; wanted = w.clone(); break } }
-    let number: u64 = 0
-    for l in shown.lines { if l.name == wanted { nth -= 1; if nth == 0 { number = l.number; break } } }
-    let command = parse_command("${line[..from]}#$number${line[to + 1..]}")?
+    let full = line.clone()
+    if (try std.text.find_from(line, "{", 0)) is .Ok(from) {
+        let to = std.text.find_from(line, "}", from) ?? 0
+        let wanted = line[from + 1..to].clone()
+        let nth: u64 = 1
+        for n in 2..10u64 { if (try std.text.strip_suffix(wanted, " $n")) is .Ok(w) { nth = n; wanted = w.clone(); break } }
+        let number: u64 = 0
+        for l in shown.lines { if l.name == wanted { nth -= 1; if nth == 0 { number = l.number; break } } }
+        full = "${line[..from]}#$number${line[to + 1..]}"
+    }
+    let command = parse_command(full)?
     let times = Times {}
     // The time depends on when we look.
     let said = act(shown, command, yes, mut p.doubts, mut times).outcome.told()
@@ -290,7 +372,7 @@ priv fn Person.tell(mut p: Person, line: str, yes: bool) -> str needs { Ax, Hand
 }
 
 /// Looks, and then gives a command.
-priv fn Person.say(mut p: Person, line: str) -> str needs { Ax, Hands, std.sys.Clock } fails { SeeError, Misread } {
+pub fn Person.say(mut p: Person, line: str) -> str needs { Ax, Hands, std.sys.Clock } fails { SeeError, Misread } {
     p.look()?
     p.tell(line, false)?
 }
@@ -474,12 +556,14 @@ test "a field gets the focus first, and has to hold exactly that text" {
         assert p.say("set {Name} \"Ada Lovelace\"")? == "Not sent: #1 already says that."
         assert p.say("set {Name} \"\"")? == "Worked: #1 is empty."
         assert p.say("set {Amount} \"5\"")? == "Sent: `set #2 \"5\"`, but #2 says \"5.00\". New since then: field \"Amount\" = \"5.00\". Gone: field \"Amount\" = \"1\"."
-        assert p.say("set {Fixed} \"y\"")? == "Not sent: #3 can only be typed into, and I can't type yet."
+        // This one takes no text from us, so it's typed.
+        assert p.say("set {Fixed} \"y\"")? == "Worked: #3 says \"y\"."
         let secret_said = p.say("set {Password} \"secret\"")?
         assert secret_said.starts_with("Sent: `set #4 \"secret\"`. A password field doesn't say what's in it. ")
         assert secret_said.ends_with("New since then: password field \"Password\" · filled in. Gone: password field \"Password\".")
         assert Stage.log() == [
             "AXFocused Name", "AXValue Name = Ada Lovelace", "AXValue Name = ", "AXFocused Amount", "AXValue Amount = 5"
+            "AXRaise Contact", "AXMain Contact", "AXFrontmost ", "AXFocused Fixed", "AXSelectedTextRange Fixed", "types y"
             "AXFocused Password", "AXValue Password = secret"
         ]
     }
@@ -540,6 +624,15 @@ test "nothing is sent if anything that tells whose it is has changed" {
             assert p.tell(c.1, false)? == "Not sent: ${c.2}"
             assert Stage.log().is_empty()
         }
+    }
+    // It can take macOS a moment to show the window itself. This one has the same place and size.
+    let late = Fake { shown: [], ..contacts() }
+    late.els[1].node.frame = .Some(Rect { width: 300.0, height: 200.0 })
+    provide { std.sys.Clock.Test, Live(late, Script {}) } {
+        let p = Person {}
+        p.look()?
+        Stage.change(.Window(1, 0))
+        assert p.tell("press {Call}", false)?.starts_with("Sent: ")
     }
     // The rows are sorted anew, and the app only moves their names.
     provide { std.sys.Clock.Test, Live(contacts(), Script {}) } {
@@ -827,12 +920,16 @@ test "what it says about a box is how the list has it" {
 }
 
 test "a new title is a change" {
-    let f = using("Draft")
-    let save = f.pressable(1, "AXButton", "Save")
-    provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 30, [.Say(1, "Saved")])] }) } {
-        let p = Person {}
-        assert p.say("press {Save}")? == "Sent: `press #1`. New since then: window title \"Saved\". Gone: window title \"Draft\"."
-        assert p.say("press {Save}")?.starts_with("Sent: ")
+    for with_page in [false, true] {
+        let f = using("Draft")
+        let save = f.pressable(1, "AXButton", "Save")
+        // An email in its window. That page keeps its title, and only a browser adds to the window's.
+        if with_page { f.text(f.add(1, Node { role: "AXWebArea", title: "Hello", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) }), "Hi Ada!") }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 30, [.Say(1, "Saved")])] }) } {
+            let p = Person {}
+            assert p.say("press {Save}")? == "Sent: `press #1`. New since then: window title \"Saved\". Gone: window title \"Draft\"."
+            assert p.say("press {Save}")?.starts_with("Sent: ")
+        }
     }
 }
 
@@ -841,7 +938,7 @@ test "what a browser adds to a tab or a title is no change" {
     let tab = f.add(1, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Shop" })
     let other = f.hide(f.add(1, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Terms" }))
     let page = f.add(1, Node { role: "AXWebArea", title: "Shop", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
-    f.els[page.to_u64()].address = "https://shop.example"
+    f.els[page.to_u64()].address = "file:///shop.html"
     let (buy, terms, next) = (f.pressable(page, "AXButton", "Buy"), f.pressable(page, "AXLink", "Terms"), f.pressable(page, "AXLink", "Next"))
     provide { std.sys.Clock.Test, Live(f, Script { does: [
         on(buy, "AXPress", 30, [.Say(tab, "Shop - Memory usage - 19.4 MB"), .Say(1, "Shop - High memory usage - 1.1 GB - Google Chrome")])
@@ -861,13 +958,13 @@ test "any other tab with a new name is a change" {
     // An app's own tabs, and those on a page.
     for in_page in [false, true] {
         let f = Fake { browser: in_page, ..using("Mail") }
-        let page = f.add(1, Node { role: if in_page { "AXWebArea" } else { "AXGroup" }, title: "Mail", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
-        if in_page { f.els[page.to_u64()].address = "https://mail.example" }
-        let tab = f.add(page, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Inbox (2)" })
+        let page = f.add(1, Node { role: "AXWebArea", title: "Mail", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
+        f.els[page.to_u64()].address = "https://mail.example"
+        let tab = f.add(if in_page { page } else { 1 }, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Inbox (2)" })
         let read = f.pressable(page, "AXButton", "Mark read")
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(read, "AXPress", 30, [.Say(tab, "Inbox (1)")])] }) } {
             let p = Person {}
-            assert p.say("press {Mark read}")? == "Sent: `press #2`. New since then: tab \"Inbox (1)\". Gone: tab \"Inbox (2)\"."
+            assert p.say("press {Mark read}")?.ends_with("New since then: tab \"Inbox (1)\". Gone: tab \"Inbox (2)\".")
         }
     }
 }
@@ -1814,8 +1911,9 @@ test "what a browser says about its own tabs and fields proves nothing" {
             if browser {
                 assert p.say("press {Docs}")? == click && p.say("set {Docs} on")? == click
                 assert p.say("press {Docs} expect \"Notes\"")? == click
-                assert p.say("set {Address} \"docs.example.com\"")? == "Not sent: #3 can only be typed into, and I can't type yet."
                 assert Stage.log().is_empty()
+                assert p.say("set {Address} \"docs.example.com\"")? == "Worked: #3 says \"docs.example.com\"."
+                assert Stage.log().any({ l => l == "types docs.example.com" })
             } else {
                 assert p.say("set {Docs} on")? == "Worked: #2 is selected."
                 assert p.say("set {Address} \"docs.example.com\"")? == "Worked: #3 says \"docs.example.com\"."

@@ -39,6 +39,10 @@ priv enum Way {
     Fill(str)
     /// Opens a popup and picks this choice.
     Choose(str)
+    /// Types to whatever has the keyboard, in the place of what's in a field, or at the end of that.
+    Type(str), TypeOver(str), TypeOn(str)
+    /// The key at this place, and what's held down with it.
+    Key(u32, u64)
 }
 
 /// The list that an entry is in, and what it calls its selected entries. Not every list lets
@@ -49,7 +53,7 @@ priv struct Pick { list: u32, selected: std.ffi.CStr, by_list: bool }
 
 /// What the target itself says if it worked. With `Alone`, the list has to say that it's
 /// selected, and nothing else.
-priv enum Goal { Nothing, State(str), NotState(str), Text(Told), Choice(str), Alone(Pick) }
+priv enum Goal { Nothing, State(str), NotState(str), Text(Told), Typed(Typing), Choice(str), Alone(Pick) }
 
 /// What a field should say, and whether it said that already but for more line ends.
 priv struct Told { text: str, almost: bool }
@@ -58,6 +62,8 @@ priv struct Plan {
     target: u64, label: str, kind: str, name: str, way: Way, goal: Goal, pins: Pins
     /// After a press, the app shows the state it should get, before it knows.
     guesses: bool
+    /// What has to have the keyboard. `.None` if that's the window or a page as a whole.
+    to: Option<u32> = .None
 }
 
 /// How long to wait for keys and buttons to be let go of.
@@ -91,15 +97,21 @@ priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut t
     needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let timer = std.time.Timer.start()
     Ax.budget(CHECK_MS)
-    let p = plan(shown, c)?
+    let p = if c.number == 0 { plan_keys(shown, c)? } else { plan(shown, c)? }
+    // In our own terminal, they would end up in the next command.
+    if p.pins.keys && Ax.holds_us(shown.look.app.pid) { fail Refused { why: "I'm running in ${inert(shown.look.app.name, MOST_NAME)} myself, so I press no keys there." } }
     // Filling in the same text again, or picking the same row or choice, does no harm.
-    let press: Option<Press> = if p.way is .Press { .Some(press_on(shown.look, p.target, p.name)) } else { .None }
+    let again = match c.what { .Key(k) => !k.is_harmless(), .Type(_) => true, _ => p.way is .Press }
+    let what: What = if c.what is .Key(_) | .Type(_) { c.what.clone() } else { .Press }
+    let press: Option<Press> = if again { .Some(press_on(shown.look, p.target, p.name, what)) } else { .None }
     if press is .Some(x) { if !yes { if doubts.question(shown.look, x) is .Some(q) { return Done { outcome: .Ask(q) } } } }
 
-    let before = looks_before(shown.look, c)?
+    let before = if p.pins.keys { Before {} } else { looks_before(shown.look, c)? }
     times.look = timer.elapsed_ns().to_f64() / 1.0e6
     let .Some(run) = Hands.begin(BEGIN_MS) else { fail Refused { why: "A key or a mouse button is held down." } }
     defer Hands.end()
+    // Coming to the front can change a window, and that isn't what the keys did.
+    if p.pins.keys { come_forward(shown.look, run)?; before = looks_before(shown.look, c)? }
     let done = send(shown.look, p, c, run, before, mut times)?
     if press is .Some(x) { doubts.note(shown.look, x, done.changed) }
     done
@@ -162,22 +174,33 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
             if l.kind != "popup" {
                 // In Safari, a password field takes only what's typed. And an address bar shows
                 // what it was told, but goes somewhere else.
-                let typed_only = if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { Ax.browses(look.app.pid) }
-                if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? { fail Refused { why: "$label can only be typed into, and I can't type yet." } }
-                way = .Fill(text.clone())
+                let typed_only = if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { look.browser }
+                if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? {
+                    way = .TypeOver(text.clone())
+                    // That's for sending it, and then the field can say anything.
+                    if text.ends_with("\n") { goal = .Nothing }
+                }
+                else { way = .Fill(text.clone()) }
             }
         }
+        .Type(text) => {
+            if !(l.kind is "field" | "search field" | "text box" | "combo box" | "password field") { fail Refused { why: "$label takes no text. It's a ${l.kind}." } }
+            if text.is_empty() { fail Refused { why: "There's nothing to type." } }
+            way = .TypeOn(text.clone())
+        }
+        // `plan_keys` does these.
+        .Key(_) => {}
     }
     if way is .Press | .Choose(_) {
         // Chrome says that another tab is selected as soon as that's pressed, and can still show
         // the same page.
-        let tab = !in_page && l.kind is "tab" | "radio button" && Ax.browses(look.app.pid)
+        let tab = !in_page && l.kind is "tab" | "radio button" && look.browser
         // Safari's engine offers a press for any text on a page, and then does nothing. And many menus
         // that a page draws itself listen only to the mouse.
         let in_vain = tab || (in_page && (l.kind == "menu item" || (s.node.role == "AXStaticText" && !Ax.has(look.app.pid, CHROMIUM))))
         if in_vain || !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } }
     }
-    let pins = pin(look, shown.lines, target, label, c.whom)?
+    let pins = pin(look, shown.lines, target, label, c.whom, way is .TypeOver(_) | .TypeOn(_))?
     let guesses = pins.guesses && l.kind is "checkbox" | "switch" | "toggle" | "radio button"
     Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins, guesses }
 }
@@ -283,10 +306,15 @@ priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Before, mut tim
     // If it doesn't say, we couldn't tell later on that it has only just got the focus.
     let focused = if p.guesses { answer(try says_focused(h), p.label)? } else { has_focus(h) }
     times.check = timer.elapsed_ns().to_f64() / 1.0e6
+    if p.pins.keys {
+        times.to_call = times.look + times.check
+        return use_keyboard(shown, p, c, run, before)?
+    }
     let call = match p.way {
         .Press | .Choose(_) => Hands.press(run, h, c"AXPress")
         .Select(e) => if e.by_list { Hands.select(run, e.list, e.selected, h) } else { Hands.set_flag(run, h, c"AXSelected", true) }
         .Fill(text) => if focused { Hands.set_text(run, h, c"AXValue", text) } else { Hands.set_flag(run, h, c"AXFocused", true) }
+        .Type(_) | .TypeOver(_) | .TypeOn(_) | .Key(_, _) => fail Refused { why: "That needs the keyboard." }
     }
     if stopped(call) is .Some(why) { fail Refused { why: stop_words(why) } }
     times.to_call = times.look + times.check
@@ -393,13 +421,18 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     needs { Ax, Hands, std.sys.Clock } {
     let timer = std.time.Timer.start()
     let h = shown.seen[p.target].handle
-    let blind = c.expect.is_none() && p.goal is .Nothing
+    // A line break at the end mostly sends the text, and then the field doesn't say it for long.
+    let text = match p.way { .Type(t) | .TypeOn(t) | .TypeOver(t) => t.clone(), _ => "" }
+    let sends = text.ends_with("\n")
+    let blind = c.expect.is_none() && (sends || p.goal is .Nothing)
     // A password field doesn't say what's in it. Chromium shows at once which state a box
     // should get, and the page's answer comes together with the focus, because a press gives
     // something the focus first. If it had the focus already, nothing tells us about that.
     let never = p.kind == "password field" || (p.guesses && focused)
-    let limit = if blind { WATCH_MS } else if never && c.expect.is_none() { GUESS_MS } else { SEEN_MS }
-    let list = phrases(before.front[0])
+    // Selecting all and copying rarely show anything.
+    let quick = if c.what is .Key(k) { k.command && k.is_harmless() } else { false }
+    let limit = if blind { if quick { GUESS_MS } else { WATCH_MS } } else if never && c.expect.is_none() { GUESS_MS } else if p.goal is .Typed(_) { TYPED_MS } else { SEEN_MS }
+    let list = noticed(before.front[0], c)
     let changed: Option<u64> = .None
     let found = false
     let got = Later {}
@@ -428,8 +461,12 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
                         if once && found { seen = enough(p, c, state, got.sure, before, l, e) }
                         got.came = came
                     }
-                    let now = phrases(l)
-                    if now != list { list = now; changed = .Some(timer.elapsed_ms()) }
+                    let now = noticed(l, c)
+                    if now != list {
+                        // While the field still has all of it, the line break hasn't done anything yet.
+                        if !sends || !is_unsent(l, h, text) { changed = .Some(timer.elapsed_ms()) }
+                        list = now
+                    }
                     got.look = .Some(.Ok(l.clone()))
                 }
                 .Err(e) => { got.look = .Some(.Err(e)); got.came = .None; got.sure = .None }
@@ -573,6 +610,7 @@ priv fn Plan.holds(p: Plan, now: Seen) -> Option<str> needs { Ax } {
         .State(wanted) => state_of(now, p.kind) == .Some(wanted.clone())
         .NotState(old) => if state_of(now, p.kind) is .Some(s) { s != old } else { false }
         .Text(t) => if full_text(now, t.text) is .Some(says) { is_same_text(says, t.text) || (!t.almost && is_almost(says, t.text)) } else { false }
+        .Typed(t) => t.has_arrived(now.handle)
         .Choice(name) => tidy(text_of(now)) == name
         .Alone(e) => is_alone_in(e, now.handle)
     }
@@ -603,14 +641,14 @@ priv fn is_almost(says: str, told: str) -> bool {
     lines[at..].all({ l => l.is_empty() })
 }
 
-priv fn plain_text(s: str) -> str {
-    let out = std.text.replace(std.text.replace(s, "\r\n", "\n"), "\r", "\n")
-    std.text.replace(out, "\u{a0}", " ")
-}
+priv fn plain_text(s: str) -> str { std.text.replace(with_line_ends(s), "\u{a0}", " ") }
+
+/// A text in which each line ends the same way.
+priv fn with_line_ends(s: str) -> str { std.text.replace(std.text.replace(s, "\r\n", "\n"), "\r", "\n") }
 
 /// What the target says about itself, as in "#3 is on".
 priv fn Plan.says(p: Plan, now: Seen) -> str needs { Ax } {
-    if p.goal is .Text(_) | .Choice(_) {
+    if p.goal is .Text(_) | .Typed(_) | .Choice(_) {
         if now.value is .Unknown { return "${p.label} doesn't say what's in it" }
         // Of a long text, a look only has what's in sight.
         let text = if p.goal is .Text(t) { full_text(now, t.text) ?? text_of(now) } else { text_of(now) }
@@ -663,7 +701,7 @@ priv fn sent(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> Do
     Ax.budget(CHECK_MS)
     let out = "`${c.short()}`"
     let h = shown.seen[p.target].handle
-    if p.kind == "password field" { out.push(". A password field doesn't say what's in it.") }
+    if p.kind == "password field" && c.what is .Put(_) | .Type(_) { out.push(". A password field doesn't say what's in it.") }
     else if p.goal is .Nothing { out.push(".") }
     else {
         match try got.target(h) {
@@ -682,6 +720,8 @@ priv fn sent(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> Do
     if after.extent == .Loading { out.push(" The page is still loading.") }
     else if !whole { out.push(" I can't read all of the window.") }
     let all = changes(last, after)
+    // A press gives the focus to what it presses. But a key like Tab may do nothing else.
+    if c.what is .Key(_) | .Type(_) { if focus_told(last, after) is .Some(s) { all.push(s) } }
     for s in all { out.push(" $s") }
     if all.is_empty() && whole { out.push(if shows_all(last) && shows_all(after) { " Nothing has changed in the window since." } else { " Nothing in sight has changed since." }) }
     Done { outcome: .Sent(out), found: got.look.clone(), changed: !all.is_empty() }
@@ -742,11 +782,34 @@ priv fn has_it_all(l: Look) -> bool { l.unreadable == 0 && l.extent is .Everythi
 
 priv fn is_cut(l: Look) -> bool { l.extent == .CutShort && l.unreadable == 0 }
 
+/// What has the focus now, if that's something else than before.
+priv fn focus_told(before: Look, after: Look) -> Option<str> {
+    if after.focus == before.focus { return .None }
+    if focused_line(after) is .Some(now) { return .Some("Now $now has the focus.") }
+    if focused_line(before).is_some() { .Some("Now nothing in the list has the focus.") } else { .None }
+}
+
+/// What has the focus in the list, without its value.
+priv fn focused_line(l: Look) -> Option<str> {
+    let h = l.focus?
+    let lines = describe(l)
+    let x = lines[lines.find_index({ x => x.handle == .Some(h) })?]
+    .Some(phrase(Line { depth: 0, kind: x.kind.clone(), name: x.name.clone() }))
+}
+
+/// What a look shows, to notice whether anything changes. A press gives the focus to what it presses.
+/// But a key like Tab may do nothing else, so then it counts.
+priv fn noticed(l: Look, c: Command) -> Vec<str> {
+    let out = phrases(l)
+    if c.what is .Key(_) | .Type(_) { out.push("focus ${l.focus ?? 0}") }
+    out
+}
+
 /// A look in which a browser's tabs are called what they were before. Chrome adds to them by itself, such as
 /// how much memory a page takes. If a tab shows another page, the rest of the window tells.
 priv fn with_old_tabs(l: Look, before: Look) -> Look {
     let out = l.clone()
-    if web_page(l).is_none() { return out }
+    if !l.browser { return out }
     for i in 0..out.seen.len() {
         let now = out.seen[i].node
         if now.subrole != "AXTabButton" || is_in_page(l, l.seen[i]) { continue }
@@ -778,13 +841,10 @@ priv fn phrases(l: Look) -> Vec<str> {
     out
 }
 
-priv fn web_page(l: Look) -> Option<u64> {
-    l.seen.find_index({ s => s.node.role == "AXWebArea" && (s.address.starts_with("https://") || s.address.starts_with("http://")) })
-}
-
-/// The title of the page in a window, if it's from the web, because browsers add to the window's.
+/// The title of a window. In a browser, that's the one of its page, because browsers add to the window's.
 priv fn title_told(l: Look) -> str {
-    let title = name_of(l.seen[web_page(l) ?? return l.window.clone()])
+    if !l.browser { return l.window.clone() }
+    let title = name_of(l.seen[l.seen.find_index({ s => s.node.role == "AXWebArea" }) ?? return l.window.clone()])
     if title.is_empty() { l.window.clone() } else { title }
 }
 

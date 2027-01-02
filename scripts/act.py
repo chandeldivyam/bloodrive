@@ -12,7 +12,7 @@
 
 FILE has commands ("> set {Gift wrap} off"), what bloodrive says afterwards, and what the
 app itself noticed ("~ change Gift wrap = off"). {Gift wrap} stands for the number that the
-list gives it, and {Remove 2} for the second thing with that name. "→ yes" after a command is
+list gives it, and {Remove 2} for the second thing with that name, also in what it says. "→ yes" after a command is
 the answer if it's asked for one, which is otherwise no. A line that starts with "(Safari)"
 is only for that KIND of app. So one file fits every browser. If a line has " | " in it, either
 side is fine, and a "…" at its end stands for anything.
@@ -119,12 +119,12 @@ class Act:
             time.sleep(0.05)
         self.read = read
 
-    def say(self, command, answer="no"):
+    def say(self, command, answer="no", wanted=""):
         """Gives a command. Returns what came of it, when that was known, and its times."""
         opened = False
         for _ in range(10):
             before = self.line(self.number((re.findall(r"\{(.*?)\}", command) + [""])[0]))
-            out = self.once(command, "yes" if opened else answer)
+            out = self.once(command, "yes" if opened else answer, wanted)
             if opened:
                 # Nobody was asked the first time.
                 out = (out[0].split("\n")[-1], *out[1:])
@@ -163,8 +163,8 @@ class Act:
         self.p.stdin.flush()
         return self.until(b"\n> ")
 
-    def once(self, command, answer):
-        names = {self.number(n): n for n in re.findall(r"\{(.*?)\}", command)}
+    def once(self, command, answer, wanted=""):
+        names = {self.number(n): n for n in re.findall(r"\{(.*?)\}", command + wanted)}
         for number, name in names.items():
             command = command.replace("{" + name + "}", number)
         self.p.stdin.write((command + "\n").encode())
@@ -183,7 +183,8 @@ class Act:
         said = said[:took.start()] if took else said
         # The new list mustn't contradict what we've just been told.
         state = re.fullmatch(r'Worked: (#\d+) (?:is (.*)|says (".*"))\.', said)
-        if state and (f"· {state[2]}" if state[2] else f"= {state[3]}") not in self.line(state[1]):
+        # It shortens long texts.
+        if state and (f"· {state[2]}" if state[2] else "= " + state[3].removesuffix('…"')) not in self.line(state[1]):
             said += f" But the list has: {self.line(state[1])}"
         for number, name in names.items():
             said = re.sub(re.escape(number) + r"\b", lambda _: "{" + name + "}", said)
@@ -209,7 +210,7 @@ def steps(program, pid, log, file, kind, *more):
     for i, line in enumerate(wanted):
         if line.startswith("> "):
             command, _, answer = line[2:].partition(" → ")
-            said = act.say(command, answer or "no")[0]
+            said = act.say(command, answer or "no", wanted[i + 1])[0]
             got += [line, wanted[i + 1] if fits(said, wanted[i + 1]) else said]
             # A page that nobody sees can take its time. And whatever would happen twice has
             # to get the time to do that.
