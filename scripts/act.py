@@ -119,17 +119,23 @@ class Act:
 
     def say(self, command, answer="no"):
         """Gives a command. Returns what came of it, when that was known, and its times."""
+        opened = False
         for _ in range(10):
             before = self.line(self.number((re.findall(r"\{(.*?)\}", command) + [""])[0]))
-            out = self.once(command, answer)
+            out = self.once(command, "yes" if opened else answer)
+            if opened:
+                # Nobody was asked the first time.
+                out = (out[0].split("\n")[-1], *out[1:])
             if BUSY not in out[0] or "had already been sent" in out[0]:
                 break
             self.busy += 1
-            if "nothing was chosen" in out[0]:
-                # Its menu is open now. Choosing what was chosen before closes it again.
+            opened |= "nothing was chosen" in out[0]
+            others = re.findall(r'menu item "(.*?)"', self.list)
+            if others:
+                # The menu is open. Choosing what was chosen before closes it again.
                 chosen = re.search(r'= "(.*?)"', before)[1]
-                other = next(m for m in re.findall(r'menu item "(.*?)"', self.list) if m != chosen)
-                self.once(f'press {{{chosen}}} expect no "{other}"', "yes")
+                others.remove(chosen)
+                self.once(f'press {{{chosen}}} expect no "{others[0]}"', "yes")
                 self.effects()
         return out
 

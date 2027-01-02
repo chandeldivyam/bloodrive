@@ -83,6 +83,7 @@ static int person(void) {
 #pragma mark - The app that's used
 
 static dispatch_semaphore_t g_go;
+static BOOL g_ready;
 
 // What isn't an effect of our calls is in parentheses.
 static void did(NSString *what) {
@@ -99,10 +100,19 @@ static void hang(void) {
 @end
 @implementation SlowField
 - (BOOL)becomeFirstResponder {
+    // A new window gives the focus to its first field by itself.
+    if (!g_ready) return NO;
     hang();
     did(@"Slow");
     return [super becomeFirstResponder];
 }
+@end
+
+// An ordinary button stays down for a tenth of a second. This way, as many calls go out as can.
+@interface QuickButton : NSButton
+@end
+@implementation QuickButton
+- (BOOL)accessibilityPerformPress { return [self sendAction:self.action to:self.target]; }
 @end
 
 @interface Target : NSObject <NSTextFieldDelegate>
@@ -131,7 +141,7 @@ static int target(void) {
     w.title = @"Stop test";
     NSMutableArray *all = [NSMutableArray array];
     for (NSString *title in @[@"A", @"B", @"Hang", @"Marker"]) {
-        [all addObject:[NSButton buttonWithTitle:title target:behind action:@selector(press:)]];
+        [all addObject:[QuickButton buttonWithTitle:title target:behind action:@selector(press:)]];
     }
     NSTextField *slow = [SlowField textFieldWithString:@""];
     slow.accessibilityLabel = @"Slow";
@@ -169,6 +179,7 @@ static int target(void) {
         }
         exit(0);
     });
+    g_ready = YES;
     did(@"(ready)");
     [app run];
     return 0;

@@ -531,6 +531,33 @@ test "what may have worked isn't done again without a yes" {
     }
 }
 
+test "an old message that comes into sight doesn't mean that one was sent" {
+    let f = using("Chat")
+    let send = f.pressable(1, "AXButton", "Send")
+    let list = f.titled(1, "AXList", "Messages")
+    let old = f.hide(f.text(list, "Hi Ada"))
+    let last = f.text(list, "How are you?")
+    let fine = f.text(list, "Fine")
+    let news = f.hide(f.text(list, "See you"))
+    // Nothing is sent. But another message comes in, and the app scrolls up, or only that.
+    let scrolls: [Vec<Change>; 2] = [[.Show(old), .Hide(fine), .Show(news), .Hide(last)], [.Show(old), .Hide(fine)]]
+    for s in scrolls {
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(send, "AXPress", 30, s.clone())] }) } {
+            let p = Person {}
+            assert p.say("press {Send} expect \"Hi Ada\"")?.contains("\"Hi Ada\" is there, but I can't tell whether it's new.")
+            assert p.say("press {Send} expect \"Hi Ada\"")? == "I can't tell whether \"Send\" worked. Press it again?"
+        }
+    }
+    // Or someone scrolls there afterwards.
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("press {Send} expect \"Hi Ada\"")?.starts_with("Unclear: ")
+        Stage.change(.Show(old))
+        assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
+        assert Stage.log() == ["AXPress Send"]
+    }
+}
+
 test "a press that has worked can be repeated" {
     let f = using("Counter")
     let add = f.pressable(1, "AXButton", "Add")
@@ -598,6 +625,7 @@ test "the text isn't sent if something has happened to the field" {
         ([.Disable(name)], "#1 is disabled.")
         ([.Hide(name)], "#1 is gone.")
         ([.Say(name, "Ada")], "#1 says \"Ada\" now.")
+        ([.Say(1, "Order")], "The window is called \"Order\" now.")
         ([.Restart], "Notes has been restarted.")
     ]
     for c in cases {
@@ -606,6 +634,16 @@ test "the text isn't sent if something has happened to the field" {
             assert p.say("set {Name} \"Bob\"")? == "Unclear: #1 got the focus, but the text wasn't sent. ${c.1}"
             assert Stage.log() == ["AXFocused Name"]
         }
+    }
+    // The app uses its row for something else.
+    let cart = using("Cart")
+    let row = cart.titled(cart.titled(1, "AXTable", "Items"), "AXRow", "")
+    let what = cart.text(row, "Tea")
+    let amount = cart.field(row, "Amount", "1")
+    provide { std.sys.Clock.Test, Live(cart, Script { does: [on(amount, "AXFocused", 0, [.Say(what, "Coffee")])] }) } {
+        let p = Person {}
+        assert p.say("set {Amount} \"2\"")?.ends_with(" got the focus, but the text wasn't sent. \"Tea\" says \"Coffee\" now.")
+        assert Stage.log() == ["AXFocused Amount"]
     }
     // An app that hangs while it gives the focus: the text mustn't arrive later.
     provide { std.sys.Clock.Test, Live(f, Script { slow: 60_000 }) } {

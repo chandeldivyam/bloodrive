@@ -97,17 +97,16 @@ times() {
     tee -a "$out/times.txt" < "$out/$1.$3"
 }
 
-# The windows can be used side by side, unless one of them opens a menu.
-windows=() running=()
+# The windows can be used side by side. But a menu comes in front of everything, and a page in
+# Safari goes to sleep once another window covers it.
+running=()
 for app in $apps; do
     start $app $app
-    windows+=("$pid")
-    steps $app "$pid" &
+    { steps $app "$pid"; kill "$pid"; } &
     running+=($!)
     [ -z "$all" ] || wait $!
 done
 wait "${running[@]}"
-kill "${windows[@]}"
 
 # For the times nothing else may go on. In Chromium, pressing something that has the focus
 # already takes longer to be certain about, so two boxes take turns.

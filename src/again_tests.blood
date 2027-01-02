@@ -34,6 +34,11 @@ test "nothing that could do an unclear press again goes out without a yes" {
     assert d.question(press_in(look, "", "")) == .Some("I can't tell whether \"Send\" worked, and something without a name could do the same. Press it?")
     assert !asks(d, look, "Cancel", "")
 
+    // The other way round, it's the same.
+    let e = Doubts {}
+    e.note(look, press_in(look, "Send Message", ""))
+    assert asks(e, look, "Send Message", "") && asks(e, look, "Send", "") && !asks(e, look, "Cancel", "")
+
     // The page has made the button anew, or calls it something longer. A choice in a menu
     // can do the same.
     let later = sketch("""

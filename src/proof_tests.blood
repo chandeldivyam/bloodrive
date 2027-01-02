@@ -230,6 +230,38 @@ test "some lists only have the rows that are in sight, and a few more" {
             20 text OK
         """
     assert came(at_the_end, sent, "OK") == ITSELF
+
+    // Others have nothing but the rows that are in sight. There, a new row looks the same as
+    // one that was scrolled to.
+    let bare = """
+        1 window Chat
+          2 group
+            15 text Hi
+            16 text Yes
+        """
+    let bare_up = """
+        1 window Chat
+          2 group
+            14 text OK
+            15 text Hi
+        """
+    let bare_down = """
+        1 window Chat
+          2 group
+            16 text Yes
+            17 text OK
+        """
+    assert came(bare, bare_up, "OK") == .None && came(bare, bare_down, "OK") == .None
+    assert went(bare_up, bare, "OK") == .None && went(bare_down, bare, "OK") == .None
+    // If nothing has given way to it, it's new.
+    let one_more = """
+        1 window Chat
+          2 group
+            15 text Hi
+            16 text Yes
+            17 text OK
+        """
+    assert came(bare, one_more, "OK") == ITSELF && went(one_more, bare, "OK") == ITSELF
 }
 
 test "rows of a table, by their numbers" {

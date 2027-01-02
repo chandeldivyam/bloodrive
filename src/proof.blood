@@ -231,7 +231,7 @@ priv fn is_certain(a: Side, b: Side, i: u64, j: u64, at: u64) -> bool {
     else if there.from > 0 { return false }
     if last < known.len() { to = known[last] ?? 0 }
     else if there.from + there.handles.len() < there.total { return false }
-    if from > to { return false }
+    if from > to || may_have_scrolled(a, b, here, there, known, first == 0, last == known.len()) { return false }
 
     let old: Vec<u64> = []
     for h in there.handles[from..to] {
@@ -243,6 +243,20 @@ priv fn is_certain(a: Side, b: Side, i: u64, j: u64, at: u64) -> bool {
     for h in here.handles[first..last] { if a.place.get_cloned(h) is .Some(k) { new.push(k) } }
     is_swap(a.look, b.look, new, old, a.look.seen[at].node) && sum_in(a, new) > sum_in(b, old)
 }
+
+/// Whether what's new at one end of a list may only have come into sight. If the list has lost
+/// something at its other end, scrolling would look the same. Most lists also have things that
+/// are out of sight, or a count. They would have shown before that there's more at that end.
+priv fn may_have_scrolled(a: Side, b: Side, here: Order, there: Order, known: Vec<Option<u64>>, at_start: bool, at_end: bool) -> bool {
+    if at_start == at_end || has_more(a, here) || has_more(b, there) { return false }
+    let least = there.handles.len()
+    let most: u64 = 0
+    for k in known { if k is .Some(n) { least = std.num.min(least, n); most = std.num.max(most, n) } }
+    if at_start { most + 1 < there.handles.len() } else { least > 0 }
+}
+
+/// Whether a list tells about anything that's out of sight.
+priv fn has_more(s: Side, o: Order) -> bool { o.total > o.handles.len() || o.handles.any({ h => !s.place.contains(h) }) }
 
 priv fn sum_in(s: Side, places: Vec<u64>) -> u64 {
     let n: u64 = 0

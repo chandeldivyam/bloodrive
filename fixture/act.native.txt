@@ -78,5 +78,5 @@ Not sent: {Size} already says that.
 > set {Size} "Huge"
 Unclear: {Size} was pressed, but nothing was chosen. There's no "Huge" in its menu.
 > press {Small} expect no "Large"
-Worked: the menu with "Large" closed.
+Worked: "Large" is gone.
 ~ change Size = Small
