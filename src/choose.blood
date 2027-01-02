@@ -1,0 +1,62 @@
+namespace bloodrive
+
+/// A choice in the menu that a popup has just opened.
+pub struct Choice { window: OnScreen, menu: u32, item: u32, name: str }
+
+/// How long a popup may take to open its menu.
+priv const MENU_MS: u64 = 1500
+/// How long reading all its choices may take.
+priv const READ_MS: u64 = 1500
+/// The most choices to read.
+priv const MOST_CHOICES: u64 = 1000
+
+/// Waits until the popup has opened its menu, and finds the choice in it. `shown` is the list
+/// from before that, so the menu is the window that wasn't there yet.
+pub fn find_choice(shown: Look, wanted: str, run: u32) -> Choice needs { Ax, Hands, std.sys.Clock } fails { NoChoice } {
+    let timer = std.time.Timer.start()
+    loop {
+        if Hands.gate(run) is .Some(why) { fail .Stopped(why) }
+        Ax.budget(CHECK_MS)
+        for w in Ax.windows() {
+            if shown.shown.contains(w.number) || !w.is_menu() { continue }
+            if menu_at(w) is .Some(menu) { return choice_in(w, menu, wanted)? }
+        }
+        if timer.elapsed_ms() >= MENU_MS { fail .NotOpened }
+        std.time.sleep(std.time.millis(5))
+    }
+}
+
+/// Why nothing was chosen.
+pub enum NoChoice { Stopped(Stop), NotOpened, Missing(str) }
+
+/// Also finds choices that are out of sight, because a long menu doesn't have to be scrolled.
+priv fn choice_in(window: OnScreen, menu: u32, wanted: str) -> Choice needs { Ax } fails { NoChoice } {
+    Ax.budget(READ_MS)
+    let items = Ax.list(menu, c"AXChildren", 0, MOST_CHOICES) catch { e => fail .Missing(unread(e)) }
+    let exact: Vec<Choice> = []
+    let close: Vec<Choice> = []
+    for item in items {
+        let s = ask_again(item) catch { e => fail .Missing(unread(e)) }
+        let name = name_of(s)
+        if name.is_empty() || std.text.lower(name) != std.text.lower(tidy(wanted)) { continue }
+        let c = Choice { window, menu, item, name: name.clone() }
+        if name == tidy(wanted) { exact.push(c) } else { close.push(c) }
+    }
+    let found = if exact.is_empty() { close } else { exact }
+    if found.len() > 1 { fail .Missing("There's more than one ${quoted(wanted, MOST_NAME)} in its menu.") }
+    found.pop() ?? fail .Missing("There's no ${quoted(wanted, MOST_NAME)} in its menu${if items.len() == MOST_CHOICES { ", as far as I can read it" } else { "" }}.")
+}
+
+pub const CLOSED: str = "Its menu has closed, or another one is open now."
+
+priv fn unread(e: AxError) -> str { if e == .Gone { CLOSED } else { "Its menu doesn't answer." } }
+
+/// The menu has to be open still, and the same one, with the choice in it.
+pub fn check_choice(c: Choice) needs { Ax } fails { Refused } {
+    if menu_at(c.window) != .Some(c.menu) { fail Refused { why: CLOSED } }
+    let what = quoted(c.name, MOST_NAME)
+    let now = ask(c.item, what)?
+    if name_of(now) != c.name { fail Refused { why: "$what is called ${quoted(name_of(now), MOST_NAME)} now." } }
+    if now.node.disabled { fail Refused { why: "$what is disabled." } }
+    if !is_inside(c.item, c.menu) { fail Refused { why: "$what isn't in its menu any more." } }
+}

@@ -1,0 +1,82 @@
+# What comes of each command in the native window. scripts/act.py explains the format.
+
+# Things that say how they are.
+> set {Dark mode} off
+Worked: {Dark mode} is off.
+~ change Dark mode = off
+> set {Dark mode} off
+Not sent: {Dark mode} is already off.
+> press {Dark mode}
+Worked: {Dark mode} is on.
+~ change Dark mode = on
+
+# Fields.
+> set {Name} "Grace Hopper"
+Worked: {Name} says "Grace Hopper".
+~ input Name = Grace Hopper
+> set {Name} ""
+Worked: {Name} is empty.
+~ input Name = 
+> set {Search} "notes"
+Worked: {Search} says "notes".
+~ input Search = notes
+> set {Password} "correct horse"
+Unclear: `set {Password} "correct horse"` was sent. A password field doesn't say what's in it. Nothing has changed in the window since.
+~ input Password = correct horse
+
+# Rows. Only the new one is selected then.
+> press {Note 1498}
+Worked: {Note 1498} is selected.
+~ select Note 1498
+> press {Note 1498}
+Not sent: {Note 1498} is already selected.
+> press {Edit 3}
+Unclear: `press {Edit 3}` was sent. You didn't say what to expect, so I can't tell whether it worked. Nothing has changed in the window since.
+~ press Edit in Note 1497
+
+# The same button in another row is something else.
+> press {Edit 4}
+Unclear: `press {Edit 4}` was sent. You didn't say what to expect, so I can't tell whether it worked. Nothing has changed in the window since.
+~ press Edit in Note 1498
+> press {Edit 3}
+I can't tell whether "Edit" worked. Press it again? no
+Not sent: You didn't say yes.
+
+# The titles of the columns cover the first row.
+> press {Edit}
+Not sent: {Edit} is out of sight, or something lies over it.
+
+# A sheet comes and goes.
+> press {New Project} expect "New project"
+Worked: a sheet opened, "New project".
+~ press New Project
+> set {Project name} "Borealis"
+Worked: {Project name} says "Borealis".
+~ input Project name = Borealis
+> press {Create} expect no "New project"
+Worked: the sheet with "New project" closed.
+~ press Create
+
+# Nothing can be seen of it, so it has to be asked for twice.
+> press {Share this project}
+Unclear: `press {Share this project}` was sent. You didn't say what to expect, so I can't tell whether it worked. Nothing has changed in the window since.
+~ press Share this project
+> press {Share this project} → yes
+I can't tell whether "Share this project" worked. Press it again? yes
+Unclear: `press {Share this project}` was sent. You didn't say what to expect, so I can't tell whether it worked. Nothing has changed in the window since.
+~ press Share this project
+> press {Delete}
+Not sent: {Delete} is disabled.
+
+# Only on a virtual Mac
+# A popup opens its menu, and the choice is pressed there. Capitals don't matter.
+> set {Size} "large"
+Worked: {Size} says "Large".
+~ change Size = Large
+> set {Size} "Large"
+Not sent: {Size} already says that.
+> set {Size} "Huge"
+Unclear: {Size} was pressed, but nothing was chosen. There's no "Huge" in its menu.
+> press {Small} expect no "Large"
+Worked: "Large" is gone. | Worked: the menu with "Large" closed.
+~ change Size = Small

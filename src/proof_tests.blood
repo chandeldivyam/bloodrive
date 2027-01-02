@@ -1,0 +1,1359 @@
+namespace bloodrive
+
+/// A made-up look, written as an indented list. Each line has a handle, what it is, and what
+/// it says: `3 text Hi`. `4 ~` is something that's there and out of sight. A field is
+/// `5 field Name = value`, and a page has its address. `6 table 4 100` has 100 rows, and 4
+/// of them come before the first one that's listed. `7 row@40` is 40 points from the top, and
+/// `8 group@600,20,150,30` says how far from the left, and how wide and high it is. Without
+/// that, every line in sight is 20 points below the last one, and what's inside something that
+/// has a place goes from left to right in there.
+priv fn sketch(s: str) -> Look {
+    let seen: Vec<Seen> = []
+    // For each depth, the place of what's around there.
+    let around: Vec<u64> = []
+    for line in s.split("\n") {
+        let parts = std.text.split_whitespace(line)
+        if parts.is_empty() { continue }
+        let handle = (std.num.parse_u64(parts[0]) ?? 0).to_u32()
+        around.truncate((line.len() - std.text.trim_start(line).len()) / 2)
+        let parent: u64 = if around.is_empty() { 0 } else { around[around.len() - 1] }
+        if !seen.is_empty() {
+            let o = seen[parent].order.clone() ?? Order {}
+            o.handles.push(handle)
+            seen[parent].order = .Some(o)
+        }
+        if parts[1] == "~" { continue }
+        around.push(seen.len())
+        let kind = parts[1].split("@")
+        let made = made_of(handle, parent, kind[0], std.text.join(parts[2..].to_vec(), " "))
+        if kind.len() > 1 {
+            let n = [(std.num.parse_u64(x) ?? 0).to_f64() for x in kind[1].split(",")]
+            made.node.frame = .Some(if n.len() == 4 { Rect { x: n[0], y: n[1], width: n[2], height: n[3] } } else { Rect { y: n[0], width: 300.0, height: 20.0 } })
+        }
+        seen.push(made)
+    }
+    for i in 0..seen.len() { if seen[i].order.clone() is .Some(o) { if o.total == 0 { seen[i].order = .Some(Order { total: o.handles.len(), ..o }) } } }
+    put_in_place(mut seen)
+    let front: Front = match seen[0].node.role { "AXSheet" => .Sheet, "AXMenu" => .Menu, _ => .Window }
+    Look {
+        app: App { pid: 7, started: 1, name: "Notes" }, window: seen[0].node.title.clone(), front, open: [seen[0].handle]
+        seen, extent: .Everything, unreadable: 0, unsettled: false
+    }
+}
+
+/// Gives a place on screen to everything that has none.
+priv fn put_in_place(mut seen: Vec<Seen>) {
+    // Whether it has a place because someone said so.
+    let told: Vec<bool> = []
+    let beside = Vec.filled<u64>(seen.len(), 0)
+    for i in 0..seen.len() {
+        let parent = seen[i].parent
+        let given = seen[i].node.frame.is_some()
+        if !given {
+            let f = Rect { y: 20.0 * i.to_f64(), width: 300.0, height: 20.0 }
+            if i > 0 { if told[parent] {
+                given = true
+                let p = seen[parent].node.frame ?? Rect {}
+                f = Rect { x: p.x + 40.0 * beside[parent].to_f64(), width: 40.0, ..p }
+            } }
+            seen[i].node.frame = .Some(f)
+        }
+        told.push(given)
+        beside[parent] += 1
+    }
+    for n in 0..seen.len() {
+        let i = seen.len() - 1 - n
+        let parent = seen[i].parent
+        if told[parent] { continue }
+        let f = seen[i].node.frame ?? Rect {}
+        let p = seen[parent].node.frame ?? Rect {}
+        seen[parent].node.frame = .Some(Rect { width: std.num.max(p.x + p.width, f.x + f.width) - p.x, height: std.num.max(p.bottom(), f.bottom()) - p.y, ..p })
+    }
+}
+
+priv fn made_of(handle: u32, parent: u64, kind: str, words: str) -> Seen {
+    let role = match kind {
+        "window" => "AXWindow", "sheet" => "AXSheet", "menu" => "AXMenu", "item" => "AXMenuItem", "page" => "AXWebArea"
+        "table" => "AXTable", "row" => "AXRow", "cell" => "AXCell", "list" => "AXList", "text" => "AXStaticText"
+        "button" => "AXButton", "field" => "AXTextField", _ => "AXGroup"
+    }
+    let subrole = match kind { "dialog" => "AXApplicationDialog", "section" => "AXLandmarkRegion", _ => "" }
+    let s = Seen { handle, parent, node: Node { role, subrole }, order: .Some(Order {}) }
+    let parts = words.split(" = ")
+    match kind {
+        "text" => s.value = .Text { text: words.clone(), spoken: "" }
+        "page" => s.address = words.clone()
+        "field" => {
+            s.node.title = parts[0].clone()
+            s.value = .Text { text: if parts.len() > 1 { parts[1].clone() } else { "" }, spoken: "" }
+        }
+        "table" => {
+            let numbers = [std.num.parse_u64(n) ?? 0 for n in std.text.split_whitespace(words)]
+            if numbers.len() == 2 { s.order = .Some(Order { from: numbers[0], total: numbers[1] }) }
+        }
+        _ => s.node.title = words.clone()
+    }
+    s
+}
+
+priv fn came(before: str, after: str, text: str) -> Option<Proof> { appeared(sketch(before), sketch(after), text) }
+
+priv fn went(before: str, after: str, text: str) -> Option<Proof> { vanished(sketch(before), sketch(after), text) }
+
+priv const ITSELF: Option<Proof> = .Some(.Itself)
+
+test "a label that says something else now" {
+    let before = """
+        1 window Main
+          2 button Save
+          3 text Saving…
+          4 text 3 notes
+        """
+    let after = """
+        1 window Main
+          2 button Save
+          3 text Saved
+          4 text 3 notes
+        """
+    assert came(before, after, "Saved") == ITSELF
+    assert went(before, after, "Saving…") == ITSELF
+    // That was there all the time, and that isn't there.
+    assert came(before, after, "3 notes") == .None
+    assert came(before, after, "Sent") == .None
+    // Browsers make a new element for it.
+    assert came(before, std.text.replace(after, "3 text", "9 text"), "Saved") == ITSELF
+}
+
+test "a message shows up in an empty corner of the page" {
+    let before = """
+        1 window Mail
+          2 page a.example/inbox
+            3 button Send
+            4 section Notifications
+        """
+    let after = """
+        1 window Mail
+          2 page a.example/inbox
+            3 button Send
+            4 section Notifications
+              5 group
+                6 text Message sent
+        """
+    assert came(before, after, "message sent") == ITSELF
+    // It's part of a longer word.
+    assert came(before, after, "Mess") == .None
+    // The corner itself can be new as well.
+    assert came(std.text.replace(before, "4 section Notifications", ""), after, "Message sent") == ITSELF
+}
+
+priv const CHAT: str = """
+    1 window Chat
+      2 page a.example
+        3 group
+          10 ~
+          11 ~
+          12 text Hi
+          13 text Are you there?
+          14 text Yes
+        4 field Message = OK
+        5 button Send
+    """
+
+test "a sent message comes after the last one" {
+    let after = """
+        1 window Chat
+          2 page a.example
+            3 group
+              10 ~
+              11 ~
+              12 ~
+              13 text Are you there?
+              14 text Yes
+              15 text OK
+            4 field Message
+            5 button Send
+        """
+    assert came(CHAT, after, "OK") == ITSELF
+    // It was only typed, and nothing was sent.
+    assert came(std.text.replace(CHAT, " = OK", ""), CHAT, "OK") == ITSELF
+    assert came(CHAT, CHAT, "OK") == .None
+}
+
+test "an old message that comes into sight isn't a new one" {
+    let scrolled = """
+        1 window Chat
+          2 page a.example
+            3 group
+              10 text OK
+              11 text Hello
+              12 text Hi
+              13 ~
+              14 ~
+            4 field Message = OK
+            5 button Send
+        """
+    assert came(CHAT, scrolled, "OK") == .None
+    // Not even if an unrelated one has arrived at the same time.
+    let arrived = """
+        1 window Chat
+          2 page a.example
+            3 group
+              10 text OK
+              11 text Hello
+              12 text Hi
+              13 ~
+              14 ~
+              15 ~
+            4 field Message = OK
+            5 button Send
+        """
+    assert came(CHAT, arrived, "OK") == .None
+}
+
+test "some lists only have the rows that are in sight, and a few more" {
+    let before = """
+        1 window Chat
+          2 group
+            14 ~
+            15 text Hi
+            16 text Are you there?
+            17 text Yes
+            18 ~
+        """
+    // The app has scrolled up, and then down.
+    let up = """
+        1 window Chat
+          2 group
+            12 ~
+            13 text OK
+            14 text Hello
+            15 text Hi
+            16 ~
+        """
+    let down = """
+        1 window Chat
+          2 group
+            16 ~
+            17 text Yes
+            18 text Sure
+            19 text OK
+            20 ~
+        """
+    assert came(before, up, "OK") == .None
+    assert came(before, down, "OK") == .None
+    // Far away from there, it has nothing in common with what it was.
+    let far = """
+        1 window Chat
+          2 group
+            52 ~
+            53 text OK
+            54 text Yes
+            55 text See you
+            56 ~
+        """
+    assert came(before, far, "OK") == .None
+    // If the last one was in sight, something after it is new. The app can drop rows on top.
+    let at_the_end = """
+        1 window Chat
+          2 group
+            16 ~
+            17 text Yes
+            18 text Sure
+            19 text See you
+        """
+    let sent = """
+        1 window Chat
+          2 group
+            17 ~
+            18 text Sure
+            19 text See you
+            20 text OK
+        """
+    assert came(at_the_end, sent, "OK") == ITSELF
+
+    // Others have nothing but the rows that are in sight. There, a new row looks the same as
+    // one that was scrolled to.
+    let bare = """
+        1 window Chat
+          2 group
+            15 text Hi
+            16 text Yes
+        """
+    let bare_up = """
+        1 window Chat
+          2 group
+            14 text OK
+            15 text Hi
+        """
+    let bare_down = """
+        1 window Chat
+          2 group
+            16 text Yes
+            17 text OK
+        """
+    assert came(bare, bare_up, "OK") == .None && came(bare, bare_down, "OK") == .None
+    assert went(bare_up, bare, "OK") == .None && went(bare_down, bare, "OK") == .None
+    // If nothing has given way to it, it's new.
+    let one_more = """
+        1 window Chat
+          2 group
+            15 text Hi
+            16 text Yes
+            17 text OK
+        """
+    assert came(bare, one_more, "OK") == ITSELF && went(one_more, bare, "OK") == ITSELF
+}
+
+test "rows of a table, by their numbers" {
+    let before = """
+        1 window People
+          2 table 4 7
+            15 row Cy
+            16 row Dan
+            17 row Eve
+        """
+    // One more at the end, in the middle, and one that was above.
+    assert came(before, """
+        1 window People
+          2 table 5 8
+            16 row Dan
+            17 row Eve
+            18 row Flo
+        """, "Flo") == ITSELF
+    assert came(before, """
+        1 window People
+          2 table 4 8
+            15 row Cy
+            18 row Daisy
+            16 row Dan
+        """, "Daisy") == ITSELF
+    assert came(before, """
+        1 window People
+          2 table 3 7
+            14 row Bob
+            15 row Cy
+            16 row Dan
+        """, "Bob") == .None
+    // After loading it again, every row is another element.
+    assert came(before, """
+        1 window People
+          2 table 5 8
+            26 row Dan
+            27 row Eve
+            28 row Flo
+        """, "Flo") == ITSELF
+    assert came(before, """
+        1 window People
+          2 table 3 7
+            24 row Bob
+            25 row Cy
+            26 row Dan
+        """, "Bob") == .None
+    // It was deleted, or it's only out of sight.
+    assert went(before, """
+        1 window People
+          2 table 4 6
+            15 row Cy
+            17 row Eve
+        """, "Dan") == ITSELF
+    assert went(before, """
+        1 window People
+          2 table 0 7
+            11 row Ada
+            12 row Al
+            13 row Ann
+        """, "Dan") == .None
+    assert went(before, """
+        1 window People
+          2 table 3 7
+            14 row Bob
+            15 row Cy
+            16 row Dan
+        """, "Eve") == .None
+}
+
+test "a list whose rows are used again for something else" {
+    let before = """
+        1 window Chat
+          2 group
+            3 group
+              13 text Hi
+            4 group
+              14 text Are you there?
+            5 group
+              15 text Yes
+        """
+    let after = """
+        1 window Chat
+          2 group
+            3 group
+              23 text OK
+            4 group
+              24 text Hello
+            5 group
+              25 text Hi
+        """
+    assert came(before, after, "OK") == .None
+    // If only one of them says something else, it's that one.
+    let more = "$before\n    6 group\n      16 text Fine\n    7 group\n      17 text Bye"
+    assert came(more, std.text.replace(more, "15 text Yes", "15 text OK"), "OK") == ITSELF
+    // Except at the end. The last message can have been deleted, and the next one is there now.
+    assert came(more, std.text.replace(more, "17 text Bye", "17 text OK"), "OK") == .None
+    // That goes for the first two as well, because the first one can be a date that stays there.
+    assert came(more, std.text.replace(more, "14 text Are you there?", "14 text OK"), "OK") == .None
+}
+
+test "a list that uses rows again once they're out of sight" {
+    let before = """
+        1 window Chat
+          2 group
+            3 group@0
+              13 text Hi
+            4 group@20
+              14 text Are you there?
+            5 group@40
+              15 text Yes
+        """
+    // The last row has gone out of sight. Now it's on top, for an older message.
+    let scrolled = """
+        1 window Chat
+          2 group
+            3 group@20
+              13 text Hi
+            4 group@40
+              14 text Are you there?
+            5 group@0
+              25 text OK
+        """
+    assert came(before, scrolled, "OK") == .None
+    assert went(before, scrolled, "Yes") == .None
+    // Or there's another one for it, which comes last in the list and first on screen.
+    let spare = """
+        1 window Chat
+          2 group
+            3 group@20
+              13 text Hi
+            4 group@40
+              14 text Are you there?
+            5 group@60
+              15 text Yes
+            6 group@0
+              16 text OK
+        """
+    assert came(before, spare, "OK") == .None
+    // Two rows are used again, and there's one more.
+    let down = """
+        1 window Chat
+          2 group
+            3 group@20
+              23 text Fine
+            4 group@40
+              24 text See you
+            5 group@0
+              15 text Yes
+            6 group@60
+              16 text OK
+        """
+    assert came(before, down, "OK") == .None
+    assert went(before, down, "Hi") == .None
+    // But nothing can hide between two rows that are both in sight.
+    let more = "$before\n    7 group@60\n      17 text Fine\n    8 group@80\n      18 text Bye"
+    let between = """
+        1 window Chat
+          2 group
+            3 group@0
+              13 text Hi
+            4 group@20
+              14 text Are you there?
+            8 group@40
+              28 text OK
+            5 group@60
+              15 text Yes
+            7 group@80
+              17 text Fine
+        """
+    assert came(more, between, "OK") == ITSELF
+    assert went(between, more, "OK") == ITSELF
+}
+
+test "a message whose row was used for another one of the same person" {
+    // The list has scrolled up by a row. Hello was first, and its row comes last now. It isn't
+    // gone, and OK isn't new.
+    let before = """
+        1 window Chat
+          2 list
+            3 group@0
+              30 group
+                31 text Ada
+                32 text 10:05
+                33 text Hello
+            4 group@20
+              40 group
+                41 text Bob
+                42 text 10:05
+                43 text Bye
+            5 group@40
+              50 group
+                51 text Ada
+                52 text 10:05
+                53 text Fine
+        """
+    let after = """
+        1 window Chat
+          2 list
+            3 group@40
+              30 group
+                31 text Ada
+                32 text 10:05
+                33 text OK
+            4 group@0
+              40 group
+                41 text Bob
+                42 text 10:05
+                43 text Bye
+            5 group@20
+              50 group
+                51 text Ada
+                52 text 10:05
+                53 text Fine
+        """
+    assert came(before, after, "OK") == .None
+    assert went(before, after, "Hello") == .None
+}
+
+test "what stays in its place while a list scrolls" {
+    // A date on top, and a button below. Without rows, it's all in the same group.
+    let before = """
+        1 window Chat
+          2 group@0,0,300,100
+            3 text@0,0,300,20 Today
+            13 text@0,20,20,20 Hi
+            14 text@0,40,100,20 Are you there?
+            15 text@0,60,30,20 Yes
+            4 button@0,80,300,20 Send
+        """
+    let scrolled = """
+        1 window Chat
+          2 group@0,0,300,100
+            3 text@0,0,300,20 Today
+            12 text@0,20,20,20 OK
+            13 text@0,40,20,20 Hi
+            14 text@0,60,100,20 Are you there?
+            4 button@0,80,300,20 Send
+        """
+    assert came(before, scrolled, "OK") == .None
+    assert went(before, scrolled, "Yes") == .None
+    // If all the others are where they were, it's new.
+    assert came(std.text.replace(before, "    15 text@0,60,30,20 Yes\n", ""), before, "Yes") == ITSELF
+}
+
+test "what makes room for itself is new" {
+    let before = """
+        1 window Shop
+          2 group@0,0,800,600
+            3 text@20,20,300,20 Your cart
+            4 text@20,60,300,20 Two apples
+            5 button@20,100,100,20 Pay
+        """
+    // A line on top moves the whole page down.
+    let pushed = """
+        1 window Shop
+          2 group@0,0,800,600
+            6 text@20,20,300,20 You are offline
+            3 text@20,50,300,20 Your cart
+            4 text@20,90,300,20 Two apples
+            5 button@20,130,100,20 Pay
+        """
+    assert came(before, pushed, "You are offline") == ITSELF
+    assert went(pushed, before, "You are offline") == ITSELF
+    // The button has stayed, so this is a list that has scrolled by a part of a row.
+    assert came(before, std.text.replace(pushed, "20,130,100,20", "20,100,100,20"), "You are offline") == .None
+    // A few messages are at the bottom of the list, and the next one moves them up.
+    let few = """
+        1 window Chat
+          2 group@0,0,300,200
+            3 group@0,160,300,20
+              13 text Hi
+            4 group@0,180,300,20
+              14 text Are you there?
+        """
+    let more = """
+        1 window Chat
+          2 group@0,0,300,200
+            3 group@0,140,300,20
+              13 text Hi
+            4 group@0,160,300,20
+              14 text Are you there?
+            5 group@0,180,300,20
+              15 text Yes
+        """
+    assert came(few, more, "Yes") == ITSELF
+}
+
+test "a row that's as high as the whole list" {
+    let before = """
+        1 window Chat
+          2 group@0,0,300,100
+            3 group@0,10,300,170
+              13 text Ada
+              14 text A long letter
+        """
+    let scrolled = """
+        1 window Chat
+          2 group@0,0,300,100
+            4 group@0,10,300,170
+              15 text Bob
+              16 text Another one
+        """
+    assert came(before, scrolled, "Another one") == .None
+    // The same if the list uses its rows again.
+    assert came(before, std.text.replace(scrolled, "4 group", "3 group"), "Another one") == .None
+}
+
+test "the same time in two lines" {
+    // The texts of all messages are side by side. The list has scrolled from Bob's message to
+    // Cleo's, and uses the same elements. That both are from 10:05 says nothing.
+    let before = """
+        1 window Chat
+          2 group@0,0,300,200
+            3 text@0,0,300,20 Today
+            4 ~
+            5 ~
+            11 text@0,40,60,20 Ada
+            12 text@80,40,60,20 10:04
+            13 text@160,40,60,20 Hello
+            14 text@0,60,60,20 Bob
+            15 text@80,60,60,20 10:05
+            16 text@160,60,60,20 Bye
+            6 button@0,180,300,20 Send
+        """
+    let after = """
+        1 window Chat
+          2 group@0,0,300,200
+            3 text@0,0,300,20 Today
+            4 ~
+            5 ~
+            21 text@0,40,60,20 Cleo
+            15 text@80,40,60,20 10:05
+            23 text@160,40,60,20 Fine
+            24 text@0,60,60,20 Dan
+            25 text@80,60,60,20 10:06
+            26 text@160,60,60,20 OK
+            6 button@0,180,300,20 Send
+        """
+    assert came(before, after, "OK") == .None
+    // Here the whole line is the same, and this one comes after it.
+    let sent = std.text.replace(before, "    6 button", "    24 text@0,80,60,20 Dan\n    25 text@80,80,60,20 10:06\n    26 text@160,80,60,20 OK\n    6 button")
+    assert came(before, sent, "OK") == ITSELF
+}
+
+test "a few words in the place of a list" {
+    let found = """
+        1 window Notes
+          2 group@0,0,300,200
+            3 field@0,0,300,20 Search = a
+            4 group@0,40,300,20
+              14 text Apples
+            5 group@0,60,300,20
+              15 text Bananas
+        """
+    let nothing = """
+        1 window Notes
+          2 group@0,0,300,200
+            3 field@0,0,300,20 Search = ab
+            6 text@0,40,300,20 Nothing found
+        """
+    assert came(found, nothing, "Nothing found") == ITSELF && went(found, nothing, "Bananas") == ITSELF
+    assert came(nothing, found, "Bananas") == ITSELF && went(nothing, found, "Nothing found") == ITSELF
+    // If one of them is there still, the others can be out of sight.
+    let covered = """
+        1 window Notes
+          2 group@0,0,300,200
+            3 field@0,0,300,20 Search = a
+            6 text@0,40,300,20 You are offline
+            5 group@0,60,300,20
+              15 text Bananas
+        """
+    assert went(found, covered, "Apples") == .None
+}
+
+test "a row that's cut off at the edge" {
+    // The list has moved by half a row. Nothing has gone yet, and there's one more.
+    let before = """
+        1 window Chat
+          2 group@0,20,300,50
+            13 group@0,20,300,20
+              23 text Hi
+            14 group@0,40,300,20
+              24 text Are you there?
+            15 group@0,60,300,20
+              25 text Yes
+        """
+    let scrolled = """
+        1 window Chat
+          2 group@0,20,300,50
+            12 group@0,10,300,20
+              22 text OK
+            13 group@0,30,300,20
+              23 text Hi
+            14 group@0,50,300,20
+              24 text Are you there?
+            15 group@0,69,300,20
+              25 text Yes
+        """
+    assert came(before, scrolled, "OK") == .None
+    // With room for everything, there's nothing above it that we can't see.
+    let roomy = std.text.replace(before, "20,300,50", "20,300,100")
+    let pushed = """
+        1 window Chat
+          2 group@0,20,300,100
+            12 group@0,20,300,20
+              22 text OK
+            13 group@0,40,300,20
+              23 text Hi
+            14 group@0,60,300,20
+              24 text Are you there?
+            15 group@0,80,300,20
+              25 text Yes
+        """
+    assert came(roomy, pushed, "OK") == ITSELF
+    assert went(pushed, roomy, "OK") == ITSELF
+}
+
+test "another part of a list that uses its rows again" {
+    let before = """
+        1 window Chat
+          2 group
+            3 group@0
+              13 text Hi
+              14 button Reply
+              15 button Share
+              16 button More
+            4 group@20
+              17 text Are you there?
+              18 button Reply
+              19 button Share
+              20 button More
+            5 group@40
+              21 text Yes
+              31 button Reply
+              32 button Share
+              33 button More
+        """
+    // It needs one more row than before. The buttons are the same everywhere.
+    let after = """
+        1 window Chat
+          2 group
+            3 group@0
+              23 text Hello
+              14 button Reply
+              15 button Share
+              16 button More
+            4 group@20
+              27 text Fine
+              18 button Reply
+              19 button Share
+              20 button More
+            5 group@40
+              41 text See you
+              31 button Reply
+              32 button Share
+              33 button More
+            6 group@60
+              42 text OK
+              43 button Reply
+              44 button Share
+              45 button More
+        """
+    assert came(before, after, "OK") == .None
+    assert came(before, after, "Fine") == .None
+}
+
+test "something else can change at the same time" {
+    // A message gets sent, and everything around the conversation says something else, too.
+    let before = """
+        1 window Chat
+          2 group@0,0,800,60
+            12 text Ada, online
+          3 group@0,60,200,500
+            13 text Hi · 10:01
+          4 group@200,60,600,500
+            14 text Hello
+            15 text Hi
+            16 text How are you?
+          5 group@600,20,150,30
+        """
+    let after = """
+        1 window Chat
+          2 group@0,0,800,60
+            22 text Ada, typing…
+          3 group@0,60,200,500
+            23 text OK · 10:02
+          4 group@200,60,600,500
+            14 text Hello
+            15 text Hi
+            16 text How are you?
+            17 text OK
+          5 group@600,20,150,30
+            18 text Sent
+        """
+    assert came(before, after, "OK") == ITSELF
+    // This lies over the rest, so it isn't one of several rows.
+    assert came(before, after, "Sent") == ITSELF
+}
+
+test "a label that changes together with the list below it" {
+    // Two rows of buttons, and a list in between that has gone on to other messages.
+    let before = """
+        1 window Chat
+          3 group@0,0,600,20
+            10 button Latest
+            11 button Older
+            12 text Round 2
+          4 group@0,30,300,40
+            13 text@0,30,300,20 Message 33
+            14 text@0,50,300,20 Message 34
+          5 group@0,80,600,20
+            15 button Send
+            16 button Delete
+        """
+    let after = """
+        1 window Chat
+          3 group@0,0,600,20
+            10 button Latest
+            11 button Older
+            22 text Round 3
+          4 group@0,30,300,40
+            23 text@0,30,300,20 Message 25
+            24 text@0,50,300,20 Message 26
+          5 group@0,80,600,20
+            15 button Send
+            16 button Delete
+        """
+    assert came(before, after, "Round 3") == ITSELF
+    assert went(before, after, "Round 2") == ITSELF
+    // The messages themselves can have been there before.
+    assert came(before, after, "Message 25") == .None
+    // In the Mac's own apps, a label next to others, and a table below.
+    let notes = """
+        1 window Notes
+          2 text@10,10,100,20 Inbox
+          3 text@120,10,60,20 3 notes
+          4 table@0,40,600,60
+            5 row@0,40,600,20
+              15 text Milk
+            6 row@0,60,600,20
+              16 text Eggs
+            7 row@0,80,600,20
+              17 text Rice
+        """
+    let fewer = """
+        1 window Notes
+          2 text@10,10,100,20 Inbox
+          3 text@120,10,60,20 2 notes
+          4 table@0,40,600,60
+            5 row@0,40,600,20
+              15 text Milk
+            7 row@0,60,600,20
+              17 text Rice
+        """
+    assert came(notes, fewer, "2 notes") == ITSELF
+    assert went(notes, fewer, "3 notes") == ITSELF
+}
+
+test "rows that say most of what they said" {
+    // A list with little room uses its rows again. The first one is for another message of the
+    // same minute now, and the second one for somebody else's.
+    let before = """
+        1 window Chat
+          2 group@0,0,600,240
+            3 group@0,0,600,40
+              10 text Ada
+              11 text 10:05
+              12 text Hi
+            4 group@0,40,600,HIGH
+              13 text Bob
+              14 text Fine
+        """
+    let after = """
+        1 window Chat
+          2 group@0,0,600,240
+            3 group@0,0,600,40
+              10 text Ada
+              11 text 10:05
+              22 text OK
+            4 group@0,40,600,HIGH
+              23 text Cem
+              24 text Yes
+        """
+    // That's so if the second one is a high picture as well.
+    for high in ["40", "200"] {
+        let (one, other) = (std.text.replace(before, "HIGH", high), std.text.replace(after, "HIGH", high))
+        assert came(one, other, "OK") == .None
+        assert went(one, other, "Hi") == .None
+    }
+}
+
+test "a list with a picture in it is still a list" {
+    // It uses its rows again. The picture isn't as wide as the message below it, and has become
+    // another one.
+    let before = """
+        1 window Chat
+          2 group@0,0,600,80
+            3 group@0,0,200,40
+              10 text Ada
+              11 text The beach
+            4 group@0,40,600,40
+              12 text Bob
+              13 text 10:05
+              14 text Hi
+        """
+    let after = """
+        1 window Chat
+          2 group@0,0,600,80
+            3 group@0,0,200,40
+              20 text Cem
+              21 text The mountains
+            4 group@0,40,600,40
+              12 text Bob
+              23 text 10:09
+              24 text OK
+        """
+    assert came(before, after, "OK") == .None
+    assert went(before, after, "Hi") == .None
+    // The same with a date above two messages, and the second one says what it said before.
+    let dated = """
+        1 window Chat
+          2 group@0,0,600,120
+            3 text@250,0,100,40 Yesterday
+            4 group@0,40,600,40
+              14 text Ada
+              15 text Hi
+            5 group@0,80,600,40
+              16 text Bob
+              17 text Fine
+        """
+    let later = """
+        1 window Chat
+          2 group@0,0,600,120
+            3 text@250,0,100,40 Today
+            4 group@0,40,600,40
+              14 text Ada
+              25 text OK
+            5 group@0,80,600,40
+              16 text Bob
+              17 text Fine
+        """
+    assert came(dated, later, "OK") == .None
+    assert went(dated, later, "Hi") == .None
+}
+
+test "rows that say the same don't tell which is which" {
+    let before = """
+        1 window Chat
+          2 group
+            3 group
+              13 text Yes
+            4 group
+              14 text Yes
+            5 group
+              15 text Fine
+            6 group
+              16 text Hello
+        """
+    let after = """
+        1 window Chat
+          2 group
+            3 group
+              13 text Yes
+            4 group
+              24 text Fine
+            5 group
+              25 text Hello
+            6 group
+              26 text OK
+        """
+    assert came(before, after, "OK") == .None
+}
+
+test "only rows have to be in the same order on screen" {
+    // It comes last, and lies over the rest.
+    let before = """
+        1 window Mail
+          2 group@0,0,800,60
+            12 text Inbox
+          3 group@0,60,800,500
+            13 text Hi
+        """
+    for place in ["600,20,150,30", "600,80,150,30"] { assert came(before, "$before\n  4 group@$place\n    14 text Sent", "Sent") == ITSELF }
+    // Two columns.
+    let columns = """
+        1 window Mail
+          2 group@0,0,200,100
+            12 text Inbox
+          3 group@0,100,200,100
+            13 text Drafts
+          4 group@300,0,200,100
+            14 text Hi
+        """
+    assert came(columns, "$columns\n  5 group@300,100,200,100\n    15 text Sent", "Sent") == ITSELF
+}
+
+test "something that opens" {
+    let window = """
+        1 window Main
+          2 button New
+          3 text Projects
+        """
+    let sheet = """
+        4 sheet
+          5 text New project
+          6 field Name = Projects
+        """
+    assert came(window, sheet, "New project") == .Some(.With("sheet"))
+    // It doesn't matter that the window behind it says that as well.
+    assert came(window, sheet, "Projects") == .Some(.With("sheet"))
+    assert went(sheet, window, "New project") == .Some(.With("sheet"))
+    // The window has been there all the time. What's in it may be old.
+    let both = sketch(sheet)
+    both.open.push(1)
+    assert appeared(both, sketch(window), "Projects") == .None
+    // And it's still there when a menu lies over it.
+    let menu = sketch("""
+        7 menu
+          8 item Small
+        """)
+    menu.open.push(1)
+    assert vanished(sketch(window), menu, "Projects") == .None
+    assert appeared(sketch(window), menu, "Small") == .Some(.With("menu"))
+}
+
+priv const PAGE_WITH_DIALOG: str = """
+    1 window Shop
+      2 page shop.example/orders
+        9 dialog Delete order 7?
+          10 button Delete
+    """
+
+test "a dialog on a page hides everything else" {
+    let page = """
+        1 window Shop
+          2 page shop.example/orders
+            3 text Order 7
+            4 section
+            5 button New
+        """
+    assert came(page, PAGE_WITH_DIALOG, "Delete order 7?") == .Some(.With("dialog"))
+    assert went(PAGE_WITH_DIALOG, page, "Delete order 7?") == .Some(.With("dialog"))
+    // What was behind it isn't new, and what's behind it hasn't gone. In Chrome, it even
+    // comes back as new elements.
+    assert came(PAGE_WITH_DIALOG, page, "Order 7") == .None
+    assert went(page, PAGE_WITH_DIALOG, "Order 7") == .None
+    // A dialog that's made anew while it stays open is still the same one.
+    let again = std.text.replace(std.text.replace(PAGE_WITH_DIALOG, "9 dialog", "19 dialog"), "10 button", "20 button")
+    assert came(PAGE_WITH_DIALOG, again, "Delete order 7?") == .None
+    // In Safari, it stays as an empty group, which still has its name.
+    let closed = std.text.replace(page, "5 button New", "5 button New\n      9 group Delete order 7?")
+    for text in ["Delete order 7?", "Delete"] {
+        assert came(closed, PAGE_WITH_DIALOG, text) == .Some(.With("dialog"))
+        assert went(PAGE_WITH_DIALOG, closed, text) == .Some(.With("dialog"))
+    }
+    // If there's something in that group, it may have been open as well.
+    let open = std.text.replace(closed, "9 group Delete order 7?", "9 group Delete order 7?\n        10 button Delete")
+    for text in ["Delete order 7?", "Delete"] {
+        assert came(open, PAGE_WITH_DIALOG, text) == .None
+        assert went(PAGE_WITH_DIALOG, open, text) == .None
+    }
+    // Some corners of a page stay in sight next to a dialog.
+    let with_corner = """
+        1 window Shop
+          2 page shop.example/orders
+            4 section
+            9 dialog Delete order 7?
+              10 button Delete
+        """
+    assert came(with_corner, std.text.replace(page, "4 section", "4 section\n      6 text Order deleted"), "Order deleted") == ITSELF
+}
+
+test "another page" {
+    let first = """
+        1 window Shop
+          2 page shop.example/cart
+            3 text Your cart
+            4 button Pay
+            5 ~
+        """
+    let second = """
+        1 window Shop
+          12 page shop.example/thanks
+            13 text Thank you
+            14 button Pay
+        """
+    assert came(first, second, "Thank you") == .Some(.With("page"))
+    // Both pages have that.
+    assert came(first, second, "Pay") == .None
+    // Many pages change their address and stay. What was out of sight before isn't new.
+    let same = """
+        1 window Shop
+          2 page shop.example/thanks
+            4 button Pay
+            5 text Help
+            6 text Thank you
+            7 text Order 7
+        """
+    assert came(first, same, "Thank you") == .Some(.With("page"))
+    assert came(first, same, "Help") == .None
+}
+
+test "a page that's loaded again" {
+    let before = """
+        1 window@0,0,800,600 Forum
+          2 page@0,0,800,600 forum.example/7
+            8 ~
+            3 ~
+            4 text@20,20,300,20 Bob: Hello
+            5 text@20,40,300,20 Cy: How are you?
+            6 field@20,60,300,20 Answer = Fine
+            7 button@20,80,300,20 Post
+        """
+    // Everything is a new element. This is an answer after the last one.
+    assert came(before, """
+        1 window@0,0,800,600 Forum
+          12 page@0,0,800,600 forum.example/7
+            19 ~
+            13 ~
+            14 text@20,20,300,20 Bob: Hello
+            15 text@20,40,300,20 Cy: How are you?
+            16 text@20,60,300,20 Ada: Fine
+            17 field@20,80,300,20 Answer
+            18 button@20,100,300,20 Post
+        """, "Ada: Fine") == ITSELF
+    // And this one was there before, further up.
+    assert came(before, """
+        1 window@0,0,800,600 Forum
+          12 page@0,0,800,600 forum.example/7
+            13 text@20,0,300,20 Ada: Fine
+            14 text@20,20,300,20 Bob: Hello
+            15 text@20,40,300,20 Cy: How are you?
+            16 field@20,60,300,20 Answer
+            17 button@20,80,300,20 Post
+        """, "Ada: Fine") == .None
+}
+
+test "a row that moves and says something else" {
+    let before = """
+        1 window Chats
+          2 table
+            20 row@0
+              21 text Al
+            3 row@20
+              4 text Bob
+            5 row@40
+              6 text Carl
+            7 row@60
+              8 text Ada
+              9 text Hi
+            10 row@80
+              11 text Dora
+        """
+    // Nothing can hide between two others.
+    let between = """
+        1 window Chats
+          2 table
+            20 row@0
+              21 text Al
+            3 row@20
+              4 text Bob
+            7 row@40
+              8 text Ada
+              9 text OK
+            5 row@60
+              6 text Carl
+            10 row@80
+              11 text Dora
+        """
+    assert came(before, between, "OK") == ITSELF
+    // The whole row is one line, so this is what it says.
+    assert came(before, between, "Ada · OK") == ITSELF
+    // It has only moved.
+    assert came(before, between, "Ada") == .None
+    // But this looks the same if the list uses that row for an old message of Ada's.
+    let first = """
+        1 window Chats
+          2 table
+            7 row@0
+              8 text Ada
+              9 text OK
+            3 row@20
+              4 text Bob
+            5 row@40
+              6 text Carl
+        """
+    assert came(before, first, "OK") == .None
+}
+
+test "what isn't certain doesn't count" {
+    let before = sketch("""
+        1 window Main
+          2 text Saving…
+          3 button Save
+        """)
+    let after = sketch("""
+        1 window Main
+          2 text Saved
+          3 button Save
+        """)
+    assert appeared(before, after, "Saved") == ITSELF
+    assert appeared(before, after, "  ") == .None
+    // Something may have been missing from the look before.
+    before.unreadable = 1
+    assert appeared(before, after, "Saved") == .None
+    before.unreadable = 0
+    // And this can only be gone if the look after has everything.
+    after.extent = .CutShort
+    assert appeared(before, after, "Saved") == ITSELF
+    assert vanished(before, after, "Saving…") == .None
+    // The window has more in it than we know of.
+    before.seen[0].order = .None
+    let news = sketch("""
+        1 window Main
+          4 text Saved
+          3 button Save
+        """)
+    assert appeared(before, news, "Saved") == .None
+}
+
+test "a look that isn't all from the same moment proves nothing" {
+    let before = sketch("""
+        1 window Chat
+          2 group
+            3 text Hi
+            4 text Hello
+          5 button Send
+        """)
+    // The app makes its list anew while we're reading it. The old rows are gone already, and we
+    // never got to see the new ones.
+    let torn = sketch("""
+        1 window Chat
+          2 group
+          5 button Send
+        """)
+    assert vanished(before, torn, "Hello") == ITSELF
+    torn.unsettled = true
+    assert vanished(before, torn, "Hello") == .None
+    // And it's the same if that was the look before.
+    assert appeared(torn, before, "Hello") == .None
+    torn.unsettled = false
+    assert appeared(torn, before, "Hello") == ITSELF
+}
+
+/// What the last of two looks in a row proves. Everything in there is the same as in the one
+/// before it, except that this was at another place.
+priv fn proven_while_moving(before: str, after: str, moved: str, text: str) -> Option<Proof> {
+    let last = sketch(after)
+    let handle = (std.num.parse_u64(moved) ?? 0).to_u32()
+    for i in 0..last.seen.len() { if last.seen[i].handle == handle {
+        let f = last.seen[i].node.frame ?? Rect {}
+        last.seen[i].node.frame = .Some(Rect { y: f.y + 4.0, ..f })
+    } }
+    let now = sketch(after)
+    now.mark_moving(last)
+    if mentions(now, text) { appeared(sketch(before), now, text) } else { vanished(sketch(before), now, text) }
+}
+
+test "what's still moving proves nothing" {
+    // While a list slides up, we can have read its first rows before that, and the last ones
+    // after it. Then an old message seems to have come in between two that were next to each
+    // other.
+    let before = """
+        1 window Chat
+          2 group@0,0,300,100
+            10 ~
+            11 text@0,0,300,20 Hi
+            12 text@0,20,300,20 Hello
+            13 text@0,40,300,20 Fine
+            14 text@0,60,300,20 Bye
+            16 text@0,80,300,20 Yes
+          5 button@0,120,80,20 Send
+        """
+    let after = """
+        1 window Chat
+          2 group@0,0,300,100
+            10 ~
+            11 text@0,0,300,20 Hi
+            12 text@0,20,300,20 Hello
+            15 text@0,40,300,20 OK
+            13 text@0,60,300,20 Fine
+            14 text@0,80,300,20 Bye
+          5 button@0,120,80,20 Send
+        """
+    assert came(before, after, "OK") == ITSELF
+    // So the text itself, its neighbours and the list have to have come to rest.
+    for moved in ["15", "12", "13", "14", "2", "1"] { assert proven_while_moving(before, after, moved, "OK") == .None }
+    // What isn't in the list doesn't matter.
+    assert proven_while_moving(before, after, "5", "OK") == ITSELF
+    // The same when it goes again.
+    assert went(after, before, "OK") == ITSELF
+    for moved in ["12", "13", "14", "2", "1"] { assert proven_while_moving(after, before, moved, "OK") == .None }
+    assert proven_while_moving(after, before, "5", "OK") == ITSELF
+
+    // Two rows that have moved up together, and one that wasn't there between them.
+    let gap = """
+        1 window Chat
+          2 group@0,0,300,100
+            10 ~
+            12 text@0,20,300,20 Hello
+            13 text@0,60,300,20 Fine
+        """
+    let filled = """
+        1 window Chat
+          2 group@0,0,300,100
+            10 ~
+            12 text@0,0,300,20 Hello
+            15 text@0,20,300,20 OK
+            13 text@0,40,300,20 Fine
+        """
+    assert came(gap, filled, "OK") == ITSELF
+    for moved in ["15", "12", "13"] { assert proven_while_moving(gap, filled, moved, "OK") == .None }
+
+    // A label that says something else, and one that's new, next to others.
+    let saving = """
+        1 window Main
+          2 button@0,0,80,20 Save
+          3 text@100,0,80,20 Saving…
+          4 text@200,0,80,20 3 notes
+        """
+    for label in ["3", "9"] {
+        let saved = std.text.replace(std.text.replace(saving, "Saving…", "Saved"), "3 text", "$label text")
+        assert came(saving, saved, "Saved") == ITSELF
+        for moved in ["2", "3", "9", "4"] {
+            if moved == "3" && label == "9" || moved == "9" && label == "3" { continue }
+            assert proven_while_moving(saving, saved, moved, "Saved") == .None
+            assert proven_while_moving(saving, saved, moved, "Saving…") == .None
+        }
+    }
+}
+
+test "a sentence can be spread over several elements" {
+    let before = """
+        1 window Mail
+          2 group
+            3 text Draft
+          4 button Send
+        """
+    let after = sketch("""
+        1 window Mail
+          2 group
+            5 text Message
+            6 text sent
+          4 button Send
+        """)
+    after.seen[3].value = .Text { text: " sent", spoken: "" }
+    assert appeared(sketch(before), after, "Message sent") == ITSELF
+}
+
+test "the title of a window counts as well" {
+    assert came("1 window Untitled", "1 window Letter", "Letter") == ITSELF
+    assert came("1 window Untitled", "2 window Letter", "Letter") == .Some(.With("window"))
+    assert came("1 window Letter", "1 window Letter", "Letter") == .None
+}

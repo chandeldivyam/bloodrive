@@ -6,13 +6,17 @@ priv struct Fake {
     trusted: bool = true
     /// The app doesn't answer for this many milliseconds.
     frozen: u64 = 0
+    /// The app says right away that something went wrong.
+    broken: bool = false
     /// It's built on Chromium, like Chrome.
     chromium: bool = false
+    browser: bool = false
     /// Its web pages can list what's visible.
     searches: bool = true
     /// Its web pages answer only after this many milliseconds.
     page_after: u64 = 0
-    /// It tells whether boxes are ticked only after this many milliseconds.
+    /// It tells whether boxes are ticked, and lets itself be used, only after this many
+    /// milliseconds.
     states_after: u64 = 0
     /// Its web pages have finished loading.
     loaded: bool = true
@@ -32,6 +36,12 @@ priv struct Fake {
     apart: bool = false
     /// Its windows on screen, from front to back.
     shown: Vec<OnScreen> = []
+    /// When its process began.
+    started: u64 = 1
+    /// It says what's at a place before it has asked its page.
+    hasty: bool = false
+    /// When the time for questions is up, in nanoseconds. `.None` if `Ax.budget` decides that.
+    till: Option<u64> = .None
 }
 
 priv fn Fake.is_frozen(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.frozen * 1_000_000 }
@@ -53,28 +63,35 @@ priv struct El {
     modal: bool = false
     /// It's a window that's in the Dock.
     minimized: bool = false
+    /// Where the page is from.
+    address: str = ""
+    /// It's not there at all, and neither is what's inside it.
+    gone: bool = false
+    /// It lies over other things, and Chromium doesn't know that until it has asked its page.
+    unnoticed: bool = false
     /// What the app won't tell about it, and for how many milliseconds: names of attributes.
     secret: Vec<str> = [], secret_for: u64 = 60_000
 }
 
 priv fn Fake.tell(f: Fake, h: u32, name: str) needs { std.sys.Clock } fails { AxError } {
     if f.is_frozen() { fail .Late }
+    if f.broken { fail .Failed }
     let e = f.els[h.to_u64()]
     if e.secret.contains(name) && std.sys.Clock.now() < e.secret_for * 1_000_000 { fail .Busy }
 }
 
-priv fn Fake.add(mut f: Fake, within: u32, move node: Node) -> u32 {
+pub fn Fake.add(mut f: Fake, within: u32, move node: Node) -> u32 {
     let h = f.els.len()
     if node.frame.is_none() { node.frame = .Some(Rect { x: 10.0, y: h.to_f64() % 50.0 * 10.0, width: 80.0, height: 10.0 }) }
     f.els.push(El { within, node })
     h.to_u32()
 }
 
-priv fn Fake.titled(mut f: Fake, within: u32, role: str, title: str) -> u32 {
+pub fn Fake.titled(mut f: Fake, within: u32, role: str, title: str) -> u32 {
     f.add(within, Node { role: role.clone(), title: title.clone() })
 }
 
-priv fn Fake.text(mut f: Fake, within: u32, text: str) -> u32 {
+pub fn Fake.text(mut f: Fake, within: u32, text: str) -> u32 {
     let h = f.add(within, Node { role: "AXStaticText" })
     f.els[h.to_u64()].value = .Text { text: text.clone(), spoken: "" }
     h
@@ -88,31 +105,53 @@ priv fn app_with(title: str) -> Fake {
     f
 }
 
+/// Whether an element is there. It isn't if what's around it has gone.
+priv fn Fake.has(f: Fake, h: u32) -> bool {
+    let at = h
+    while at > 0 { if f.els[at.to_u64()].gone { return false }; at = f.els[at.to_u64()].within }
+    true
+}
+
 priv fn Fake.list(f: Fake, h: u32, name: str) -> Vec<u32> {
-    let all = [i.to_u32() for i in 1..f.els.len() if f.els[i].within == h]
+    let all = [i.to_u32() for i in 1..f.els.len() if f.els[i].within == h && !f.els[i].gone]
     if f.twice { all.append_move(all.clone()) }
     match name {
         "AXWindows" => [i for i in all if f.els[i.to_u64()].node.role == "AXWindow"]
         "AXChildren" => if f.apart { [i for i in all if f.els[i.to_u64()].node.role != "AXRow"] } else { all }
         "AXRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow"]
         "AXVisibleRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow" && !f.els[i.to_u64()].away]
+        "AXSelectedRows" | "AXSelectedChildren" => [i for i in all if f.els[i.to_u64()].node.selected]
         _ => []
     }
 }
 
-priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
+priv fn no_time() -> std.sync.Shared<std.sync.Mutex<u64>> { std.sync.Shared.new_mutex<u64>(0) }
+
+/// As on a real Mac, nothing gets an answer before there's some time for it, or after that.
+priv fn in_time(f: Fake, till: std.sync.Shared<std.sync.Mutex<u64>>) needs { std.sys.Clock } fails { AxError } {
+    let end = f.till ?? std.sync.Shared.with_mutex<u64, u64>(till, { mut t => t })
+    if std.sys.Clock.now() >= end { fail .Late }
+}
+
+pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
+    let till: std.sync.Shared<std.sync.Mutex<u64>> = no_time()
     fn trusted() -> bool { f.trusted }
     fn front() -> i32 { 7 }
-    fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: 1, name: "Notes" }) } else { .None } }
+    fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: f.started, name: "Notes" }) } else { .None } }
     fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
-    fn budget(_ms: u64) {}
-    fn late() -> bool { f.is_frozen() || f.is_stuck() }
+    fn browses(_pid: i32) -> bool { f.browser }
+    fn budget(ms: u64) {
+        let end = std.sys.Clock.now() + ms * 1_000_000
+        std.sync.Shared.with_mutex<u64, ()>(till, { mut t => { t = end } })
+    }
+    fn late() -> bool { f.is_frozen() || f.is_stuck() || (try in_time(f, till)).is_err() }
     fn turn_on(_name: std.ffi.CStr) -> Option<u64> fails { AxError } {
         if f.shy { fail .Busy }
         if f.chromium { .Some(std.sys.Clock.now() / 1_000_000) } else { .None }
     }
     fn restore() -> Vec<i32> { [] }
     fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        in_time(f, till)?
         let what = name.to_str() ?? ""
         f.tell(h, what)?
         if what == "AXHeader" { return f.header }
@@ -123,6 +162,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         .None
     }
     fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } {
+        in_time(f, till)?
         let what = name.to_str() ?? ""
         f.tell(h, what)?
         match what {
@@ -130,6 +170,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
             "AXMaxValue" => .Some(10.0)
             "AXModal" => .Some(if f.els[h.to_u64()].modal { 1.0 } else { 0.0 })
             "AXMinimized" => .Some(if f.els[h.to_u64()].minimized { 1.0 } else { 0.0 })
+            "AXFocused" => .Some(if f.els[h.to_u64()].node.focused { 1.0 } else { 0.0 })
             "AXLoaded" => .Some(if f.loaded && !f.els[h.to_u64()].loading { 1.0 } else { 0.0 })
             "AXIndex" => {
                 let rows = f.list(f.els[h.to_u64()].within, "AXRows")
@@ -139,46 +180,62 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
             _ => .None
         }
     }
-    fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can_open }
-    fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(action.to_str() ?? "") }
-    fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(name.to_str() ?? "") }
+    fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } {
+        in_time(f, till)?
+        f.els[h.to_u64()].can_open
+    }
+    fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } {
+        in_time(f, till)?
+        f.els[h.to_u64()].can.contains(action.to_str() ?? "") && std.sys.Clock.now() >= f.states_after * 1_000_000
+    }
+    fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } {
+        in_time(f, till)?
+        f.els[h.to_u64()].can.contains(name.to_str() ?? "")
+    }
     fn windows() -> Vec<OnScreen> { f.shown.clone() }
     fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        in_time(f, till)?
         let found: Option<u32> = .None
         for i in f.list(h, "AXChildren") { if f.els[i.to_u64()].node.role == (role.to_str() ?? "") { found = .Some(i) } }
         found
     }
     fn at(x: f64, y: f64) -> Option<u32> fails { AxError } {
+        in_time(f, till)?
         let found: Option<u32> = .None
         for i in 1..f.els.len() {
             let r = f.els[i].node.frame ?? continue
+            if !f.has(i.to_u32()) || (f.hasty && f.els[i].unnoticed) { continue }
             if x >= r.x && x < r.x + r.width && y >= r.y && y < r.bottom() { found = .Some(i.to_u32()) }
         }
         found
     }
     fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
+        in_time(f, till)?
         f.tell(h, name.to_str() ?? "")?
         f.list(h, name.to_str() ?? "").len()
     }
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
+        in_time(f, till)?
         if f.is_frozen() || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
         f.tell(h, name.to_str() ?? "")?
         let all = f.list(h, name.to_str() ?? "")
         [all[i] for i in from..std.num.max(from, std.num.min(all.len(), from + most))]
     }
     fn search(h: u32, most: u64) -> Vec<u32> fails { AxError } {
+        in_time(f, till)?
         if !f.searches { fail .Unsupported }
         let hits = [h]
         for i in h.to_u64() + 1..f.els.len() {
-            let there = !f.els[i].away && std.sys.Clock.now() >= f.els[i].after * 1_000_000
+            let there = !f.els[i].away && !f.els[i].gone && std.sys.Clock.now() >= f.els[i].after * 1_000_000
             if there && hits.contains(f.els[i].within) && hits.len() < most { hits.push(i.to_u32()) }
         }
         hits
     }
     fn read(h: u32) -> Node fails { AxError } {
+        in_time(f, till)?
         if f.is_frozen() { fail .Late }
         let e = f.els[h.to_u64()]
-        if std.sys.Clock.now() < e.after * 1_000_000 { fail .Gone }
+        if std.sys.Clock.now() < e.after * 1_000_000 || !f.has(h) { fail .Gone }
         if e.node.role == "AXWebArea" && std.sys.Clock.now() < f.page_after * 1_000_000 { fail .Busy }
         let n = e.node.clone()
         n.focused = false
@@ -186,12 +243,22 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         n
     }
     fn value(h: u32) -> Value fails { AxError } {
+        in_time(f, till)?
         let e = f.els[h.to_u64()]
         f.tell(h, "AXValue")?
+        if !f.has(h) { fail .Gone }
         if e.node.role == "AXCheckBox" && std.sys.Clock.now() < f.states_after * 1_000_000 { .None } else { e.value.clone() }
     }
-    fn visible(_h: u32) -> Option<Span> fails { AxError } { .Some(Span { from: 5, count: 6 }) }
+    fn address(h: u32) -> str fails { AxError } {
+        in_time(f, till)?
+        f.els[h.to_u64()].address.clone()
+    }
+    fn visible(_h: u32) -> Option<Span> fails { AxError } {
+        in_time(f, till)?
+        .Some(Span { from: 5, count: 6 })
+    }
     fn text(h: u32, s: Span) -> str fails { AxError } {
+        in_time(f, till)?
         f.tell(h, "AXStringForRange")?
         let .Text { text, .. } = f.els[h.to_u64()].value else { fail .Unsupported }
         // Like AppKit, which refuses a range that goes past the end.
@@ -237,7 +304,7 @@ test "a button is called by its title, its text, or its tooltip" {
     }
 }
 
-priv fn Fake.valued(mut f: Fake, within: u32, role: str, title: str, move value: Value) -> u32 {
+pub fn Fake.valued(mut f: Fake, within: u32, role: str, title: str, move value: Value) -> u32 {
     let h = f.titled(within, role, title)
     f.els[h.to_u64()].value = value
     h
@@ -508,6 +575,27 @@ test "a web page is read as it's nested, and says when a list goes on" {
     }
 }
 
+test "a table on a web page goes on with its rows, whatever else is in it" {
+    let f = app_with("Main")
+    let page = f.titled(1, "AXWebArea", "Main")
+    let table = f.titled(page, "AXTable", "People")
+    let rows: Vec<u32> = []
+    for name in ["Ada", "Bob", "Cy"] {
+        let row = f.titled(table, "AXRow", "")
+        f.text(row, name)
+        rows.push(row)
+    }
+    // Chromium has the columns in there as well, and makes new ones when the rows change.
+    for h in [rows[2], f.titled(table, "AXColumn", "")] { f.els[h.to_u64()].away = true }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 table \"People\"\n  #2 row \"Ada\"\n  #3 row \"Bob\"\n  more below\n"
+        let look = see(0, Limits {})?
+        let t = look.seen.find_index({ s => s.handle == table }) ?? 0
+        let order = look.seen[t].order.clone() ?? Order {}
+        assert order.handles == rows && order.total == 3
+    }
+}
+
 test "a page that can't be searched is read like a window" {
     provide { std.sys.Clock.Test, Ax.Fake(Fake { searches: false, ..page_app() }) } {
         assert listed()?.contains("#2 link \"Blue bicycle\"\n  #3 button \"Save\"\n#4 link \"Message 1\"")
@@ -591,6 +679,19 @@ test "a place for a page isn't a window without one" {
     }
 }
 
+test "what the Finder puts behind its icons isn't a place for a page" {
+    let big = Option.Some(Rect { x: 0.0, y: 20.0, width: 800.0, height: 580.0 })
+    let f = app_with("Main")
+    let section = f.add(f.add(1, Node { role: "AXList", description: "icon view", frame: big }), Node { role: "AXList", frame: big })
+    f.add(section, Node { role: "AXGroup", frame: big })
+    f.titled(section, "AXImage", "letter.txt")
+    f.add(section, Node { role: "AXGroup", frame: big })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 list \"icon view\"\n  #2 image \"letter.txt\"\n"
+        assert std.sys.Clock.now() == 0
+    }
+}
+
 test "an empty page gets a moment to fill, and is called empty if it doesn't" {
     let f = app_with("Main")
     let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { x: 0.0, y: 20.0, width: 800.0, height: 580.0 }) })
@@ -654,6 +755,12 @@ test "what can't be read is explained" {
     provide { std.sys.Clock.Test, Ax.Fake(Fake {}) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
         assert (try see(99, Limits {})).err() == .Some(SeeError.NoApp)
+    }
+    // An app in the menu bar can fail to answer without being slow. Then there's nothing to wait for.
+    let broken = Fake { broken: true, ..app_with("Main") }
+    provide { std.sys.Clock.Test, Ax.Fake(broken) } {
+        assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
+        assert std.sys.Clock.now() == 500_000_000
     }
     provide { std.sys.Clock.Test, Ax.Fake(Fake { trusted: false, ..app_with("Main") }) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NotAllowed)
@@ -1078,6 +1185,10 @@ test "a sign on a button is listed if it tells the button apart" {
     // These two do the same, and this one's name says it all.
     for _ in 0..2 { f.text(f.titled(page, "AXButton", "Close"), "×") }
     f.text(f.titled(page, "AXButton", "Menu"), "☰")
+    // The sign is only the first part of the price.
+    let buy = f.titled(page, "AXLink", "Buy now")
+    f.text(buy, "$ ")
+    f.text(buy, "49")
     f.text(f.titled(page, "AXButton", "Amount"), "+")
     f.titled(page, "AXButton", "Amount")
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
@@ -1091,9 +1202,11 @@ test "a sign on a button is listed if it tells the button apart" {
             #7 button "Close"
             #8 button "Close"
             #9 button "Menu"
-            #10 button "Amount"
-              #11 text "+"
+            #10 link "Buy now"
+              #11 text "$ 49"
             #12 button "Amount"
+              #13 text "+"
+            #14 button "Amount"
 
             """
     }
@@ -1194,6 +1307,9 @@ test "an open menu is listed without what's behind it" {
     // The submenu has a window of its own, and it's the first one.
     f.shown = in_front(101, inner)
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == wanted }
+    // Something was chosen, so it fades away.
+    f.shown[0].alpha = 0.9
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.starts_with("Notes · window \"Main\"") }
     // Something else on that layer isn't a menu.
     f.shown = in_front(101, Rect { x: 600.0, y: 300.0, width: 10.0, height: 10.0 })
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.starts_with("Notes · window \"Main\"") }

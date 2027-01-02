@@ -1,0 +1,184 @@
+// Tests the gate in hands.m with a made-up clock, keyboard and mouse. Nothing is sent, and
+// nothing is heard. scripts/test.sh runs it.
+#import <ApplicationServices/ApplicationServices.h>
+#import <Cocoa/Cocoa.h>
+
+static uint64_t g_ms;       // what time it is
+static uint64_t g_slept;    // how long the Mac has been asleep
+static int g_key = -1;      // the key that's held down
+static BOOL g_caps_lock;
+static BOOL g_button;
+static BOOL g_hears = YES;  // whether macOS has left our tap on
+
+#define clock_gettime_nsec_np(clock) ((g_ms + ((clock) == CLOCK_MONOTONIC_RAW ? g_slept : 0)) * NSEC_PER_MSEC)
+#define CGEventTapIsEnabled(tap) g_hears
+#define CGEventTapEnable(tap, on) ((void)(g_hears = (on)))
+#define CGEventSourceKeyState(source, key) ((key) == g_key || ((key) == 57 && g_caps_lock))
+#define CGEventSourceButtonState(source, button) g_button
+#define CFRunLoopRunInMode(mode, seconds, once) ((void)0)
+// A call stops here on its way, right before the gate.
+static dispatch_semaphore_t g_arrives, g_goes_on;
+#define AXUIElementSetMessagingTimeout(e, seconds) (dispatch_semaphore_signal(g_arrives), dispatch_semaphore_wait(g_goes_on, DISPATCH_TIME_FOREVER))
+#include "hands.m"
+
+id bd_element(uint32_t h) { (void)h; return NSNull.null; }
+
+static int g_failed;
+
+static void expect(const char *what, uint32_t got, uint32_t wanted) {
+    if (got == wanted) return;
+    printf("FAILED  %s: %u instead of %u\n", what, got, wanted);
+    g_failed = 1;
+}
+
+// Begins a run that may go 50 ms without a sign of life. 0 if it doesn't begin.
+static uint32_t begin(void) {
+    static uint32_t last;
+    close_gate(STOP_ENDED);
+    g_next = (Gate){ .run = ++last, .reach = 20, .quiet = 50 * NSEC_PER_MSEC };
+    listen_once();
+    uint32_t run = g_next.run ? 0 : last;
+    g_next.run = 0;
+    return run;
+}
+
+static void hear(CGEventRef e) { on_input(NULL, CGEventGetType(e), e, NULL); CFRelease(e); }
+
+static void move(double x, double y) {
+    hear(CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, CGPointMake(g_gate.start.x + x, g_gate.start.y + y), 0));
+}
+
+static void scroll(int by, int64_t momentum) {
+    CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, by);
+    CGEventSetIntegerValueField(e, kCGScrollWheelEventMomentumPhase, momentum);
+    hear(e);
+}
+
+static uint32_t try_call(uint32_t run) { uint64_t when; return pass(run, &when); }
+static void call_first(void) { try_call(g_gate.run); }
+
+int main(void) {
+    @autoreleasepool {
+        g_ms = 1000;
+        g_begun = dispatch_semaphore_create(0);
+        // Whoever comes first after 50 ms of silence, the run is over. Above all if that's the
+        // listener, which gives a sign of life right after.
+        struct { const char *who; void (*first)(void); } closers[] = {
+            { "a call", call_first }, { "the listener", listen_once }, { "the watchdog", watch_once },
+        };
+        for (int i = 0; i < 3; i++) {
+            uint32_t run = begin();
+            expect("a run begins", run != 0, 1);
+            g_ms += 50;
+            closers[i].first();
+            expect("50 ms are fine", g_gate.why, OPEN);
+            listen_once();
+            g_ms += 51;
+            closers[i].first();
+            expect(closers[i].who, g_gate.why, STOP_SILENCE);
+            expect("it's closed when that was noticed", (uint32_t)(g_gate.closed / NSEC_PER_MSEC), (uint32_t)g_ms);
+            listen_once();
+            expect("the old run, with the listener back", try_call(run), STOP_SILENCE);
+            expect("we hear again", (uint32_t)bd_hears(), 1);
+            uint32_t next = begin();
+            expect("the old run, with a new one on", try_call(run), STOP_ENDED);
+            expect("the new run", try_call(next), OPEN);
+        }
+
+        // If macOS switches off our tap, there are no signs of life, however often we look.
+        uint32_t run = begin();
+        g_hears = NO;
+        for (int i = 0; i < 11; i++) { g_ms += 5; listen_once(); }
+        expect("macOS switches us off", try_call(run), STOP_SILENCE);
+        expect("we don't hear then", (uint32_t)bd_hears(), 0);
+        // The next run can come before the listener has gone to sleep, which would turn it on.
+        expect("no run begins without a tap", begin(), 0);
+        expect("the next one turns it on again", begin() != 0, 1);
+
+        run = begin();
+        g_key = 12;
+        listen_once();
+        expect("a key", try_call(run), STOP_KEY);
+        expect("no run begins with a key down", begin(), 0);
+        g_key = -1;
+        run = begin();
+        g_button = YES;
+        listen_once();
+        expect("a button that's down", try_call(run), STOP_CLICK);
+        expect("no run begins with a button down", begin(), 0);
+        g_button = NO;
+
+        g_caps_lock = YES;
+        run = begin();
+        listen_once();
+        expect("Caps Lock was on already", try_call(run), OPEN);
+        g_caps_lock = NO;
+        listen_once();
+        expect("Caps Lock", try_call(run), STOP_KEY);
+
+        run = begin();
+        move(12, 16);
+        expect("20 points are fine", try_call(run), OPEN);
+        move(12, 17);
+        expect("a bit more isn't", try_call(run), STOP_MOVE);
+        run = begin();
+        scroll(0, 0);
+        scroll(5, 2);
+        expect("a list that rolls on by itself", try_call(run), OPEN);
+        scroll(5, 0);
+        expect("scrolling", try_call(run), STOP_SCROLL);
+        run = begin();
+        hear(CGEventCreateMouseEvent(NULL, kCGEventRightMouseDown, CGPointZero, kCGMouseButtonRight));
+        expect("a click", try_call(run), STOP_CLICK);
+        run = begin();
+        hear(CGEventCreateKeyboardEvent(NULL, 0, true));
+        expect("a key that's heard", try_call(run), STOP_KEY);
+        uint64_t closed = g_gate.closed;
+        g_ms += 5;
+        hear(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft));
+        expect("the first reason stays", try_call(run), STOP_KEY);
+        expect("and so does its time", g_gate.closed == closed, 1);
+
+        // A click that happened during the silence, and only arrives after it.
+        run = begin();
+        g_ms += 60;
+        watch_once();
+        closed = g_gate.closed;
+        g_ms += 60;
+        hear(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft));
+        expect("a click that arrives late", try_call(run), STOP_CLICK);
+        expect("the gate was closed already", g_gate.closed == closed, 1);
+
+        // The Mac was asleep, and nobody was there to hear anything.
+        for (int i = 0; i < 3; i++) {
+            run = begin();
+            g_slept += 60000;
+            g_ms += 5;
+            closers[i].first();
+            expect("after a sleep", g_gate.why, STOP_SILENCE);
+        }
+
+        // A call that had to wait before it went out. Once the gate is closed, it's too late.
+        g_arrives = dispatch_semaphore_create(0);
+        g_goes_on = dispatch_semaphore_create(0);
+        run = begin();
+        __block int reached = 0;
+        uint32_t call = make_call(run, 1, ^(AXUIElementRef e) { (void)e; reached++; });
+        dispatch_semaphore_wait(g_arrives, DISPATCH_TIME_FOREVER);
+        os_unfair_lock_lock(&g_calls_lock);
+        dispatch_semaphore_signal(g_goes_on);
+        usleep(50000);
+        g_key = 12;
+        listen_once();
+        os_unfair_lock_unlock(&g_calls_lock);
+        BDCall c = { 0 };
+        do { usleep(1000); bd_call(call, &c); } while (c.state == CALL_WAITING);
+        usleep(20000);
+        expect("a call that was still waiting", c.state, CALL_REFUSED);
+        expect("it never goes out", (uint32_t)reached, 0);
+        g_key = -1;
+
+        if (!g_failed) puts("ok: the gate");
+        return g_failed;
+    }
+}

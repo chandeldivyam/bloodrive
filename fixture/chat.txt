@@ -1,0 +1,35 @@
+# What bloodrive says about fixture/chat.html, which is there in many ways. Only "Send" sends
+# something, and only "Delete" deletes something. The others scroll, and then an old message can
+# look like a new one. A (Sparse) page has nothing but what's in sight, so there's no telling. And
+# a (Recycled) one has the row of the deleted message still, for another one that's out of sight.
+> press {Send} expect "OK"
+(Whole) Worked: "OK" appeared.
+(Sparse) Unclear: `press {Send}` was sent. "OK" is there, but I can't tell whether it's new. …
+(Recycled) Unclear: `press {Send}` was sent. "OK" is there, but I can't tell whether it's new. …
+~ click Send
+> press {Latest} expect "Round 2"
+Worked: "Round 2" appeared.
+~ click Latest
+> press {Delete} expect no "Bye"
+(Whole) Worked: "Bye" is gone.
+(Sparse) Worked: "Bye" is gone.
+(Recycled) Unclear: `press {Delete}` was sent. "Bye" isn't in sight, but I can't tell whether it's gone. …
+~ click Delete
+> press {Latest} expect "Round 3"
+Worked: "Round 3" appeared.
+~ click Latest
+> press {Up} expect "OK"
+Unclear: `press {Up}` was sent. "OK" is there, but I can't tell whether it's new. …
+~ click Up
+> press {Older} expect "Round 4"
+Worked: "Round 4" appeared.
+~ click Older
+> press {News} expect "OK"
+Unclear: `press {News}` was sent. "OK" is there, but I can't tell whether it's new. …
+~ click News
+> press {Older} expect "Round 5"
+Worked: "Round 5" appeared.
+~ click Older
+> press {Down} expect no "So long"
+Unclear: `press {Down}` was sent. "So long" isn't in sight, but I can't tell whether it's gone. …
+~ click Down
