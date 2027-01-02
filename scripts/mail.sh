@@ -15,6 +15,16 @@ go() {
 tree() { "$out/webarea" "$2" > "$out/$1.tree.txt" 2>&1; screencapture -x "$out/$1.tree.png"; }
 pid() { for _ in $(seq 100); do pgrep -x "$1" | head -1 | grep . && return; sleep 0.1; done; }
 
+# A window of our own first.
+xcrun clang -fobjc-arc -O1 -framework Cocoa -framework WebKit fixture/fixture.m -o .build/fixture || exit 1
+/usr/bin/python3 scripts/act.py serve "$out/own.log" > "$out/own.port" &
+for _ in $(seq 100); do [ -s "$out/own.port" ] && break; sleep 0.1; done
+.build/fixture letter "http://127.0.0.1:$(cat "$out/own.port")/letter.html" > "$out/own.pid" &
+sleep 5; o=$(head -1 "$out/own.pid"); echo "our window: $o"
+tree own "$o"
+/usr/bin/python3 scripts/act.py steps .build/bloodrive "$o" "$out/own.log" fixture/type.mail.txt Chrome all > "$out/own.diff" 2>&1; echo "own window: $?"; cat "$out/own.diff" "$out/own.log"
+screencapture -x "$out/own.png"; kill "$o"; open -a Mail
+
 ./mailbox/cert.sh "$out/tls"
 sudo security authorizationdb write com.apple.trust-settings.admin allow 2>&1 | tail -1
 sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$out/tls/cert.pem"; echo "trusting the certificate: $?"
@@ -31,16 +41,32 @@ tree setup "$p"
 go new "$p" <<'EOF'
 key cmd+n
 wait 3
-EOF
-tree new "$p"
-go letter "$p" <<'EOF'
 type "eve@example.com"
 key tab
-key tab
-type "Lunch"
-key tab
-type "Dear Eve,\n\nsee you at one."
+type {Subject:} "Lunch"
+type {Subject} "Lunch"
+type {message body} "Dear Eve,\n\nsee you at one.\n\nAda"
 wait 1
+type {message body} "\nPS: I'll bring cake."
+set {message body} "Dear Eve,\n\nsee you at two."
+wait 1
+key cmd+shift+d
+wait 5
 EOF
-tree letter "$p"
+tree new "$p"
+go reply "$p" <<'EOF'
+key cmd+1
+wait 1
+key down
+wait 3
+key cmd+r
+wait 3
+type "Sure!\n\nAda"
+wait 1
+type {message body} "\nPS: I'll bring cake."
+wait 1
+key cmd+shift+d
+wait 5
+EOF
+tree reply "$p"
 cp "$out/server.log" "$out/server.txt"; tail -60 "$out/server.log"; cat "$out/server.err.log" | tail -20
