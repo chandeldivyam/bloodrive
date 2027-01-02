@@ -42,6 +42,8 @@ priv struct Fake {
     hasty: bool = false
     /// The window that gets the keys. `.None` if the app isn't in front.
     ahead: Option<u32> = .None
+    /// It names what has the focus only while it's in front, like Safari.
+    hushed: bool = false
     /// The keyboard that's chosen.
     layout: str = "US"
     /// We run inside it.
@@ -167,7 +169,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         if what == "AXFocusedWindow" { return f.ahead }
         if what == "AXParent" { return if h == 0 { .None } else { .Some(f.els[h.to_u64()].within) } }
         if what == "AXEditableAncestor" { return if f.els[h.to_u64()].can.contains(what) { .Some(h) } else { .None } }
-        if what != "AXFocusedUIElement" { return .None }
+        if what != "AXFocusedUIElement" || (f.hushed && f.ahead.is_none()) { return .None }
         for i in 0..f.els.len() { if f.els[i].node.focused { return .Some(i.to_u32()) } }
         .None
     }
@@ -1557,4 +1559,16 @@ test "a number means the same thing for as long as we run" {
     // One has gone, one is new, and one is called differently.
     assert n.given([a_button(9, "Send"), a_button(8, "Send"), a_button(7, "Unmute")]) == [3, 2, 4]
     assert n.given([a_button(7, "Mute"), Line { depth: 0, kind: "more below" }]) == [1, 0]
+}
+
+test "in the background, a text box says itself that it has the focus" {
+    let (to, body, send) = (2u32, 3u32, 4u32)
+    for (at, says) in [([body].to_vec(), [body].to_vec()), ([send].to_vec(), Vec.new()), ([to, body].to_vec(), Vec.new())].to_vec() {
+        let f = Fake { hushed: true, ..app_with("Mail") }
+        f.field(1, "To", "Ada")
+        f.field(1, "Message", "")
+        f.pressable(1, "AXButton", "Send")
+        for h in at { f.els[h.to_u64()].node.focused = true }
+        provide { std.sys.Clock.Test, Ax.Fake(f) } { assert [s.handle for s in see(0, Limits {})?.seen if s.node.focused] == says }
+    }
 }

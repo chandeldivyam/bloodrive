@@ -183,7 +183,8 @@ class Act:
         said = said[:took.start()] if took else said
         # The new list mustn't contradict what we've just been told.
         state = re.fullmatch(r'Worked: (#\d+) (?:is (.*)|says (".*"))\.', said)
-        if state and (f"· {state[2]}" if state[2] else f"= {state[3]}") not in self.line(state[1]):
+        # It shortens long texts.
+        if state and (f"· {state[2]}" if state[2] else "= " + state[3].removesuffix('…"')) not in self.line(state[1]):
             said += f" But the list has: {self.line(state[1])}"
         for number, name in names.items():
             said = re.sub(re.escape(number) + r"\b", lambda _: "{" + name + "}", said)

@@ -3,9 +3,11 @@ namespace bloodrive
 /// How long an app may take to come to the front, and how long it then gets to notice that.
 priv const FRONT_MS: u64 = 500
 priv const REST_MS: u64 = 60
-/// How long what was typed may take to arrive, and how often to look for it.
+/// How long what was typed may take to arrive, how often to look for it, and how long the caret has to
+/// stand still if it isn't where it should be.
 priv const TYPED_MS: u64 = 1500
-priv const LOOK_MS: u64 = 30
+priv const LOOK_MS: u64 = 10
+priv const STILL_MS: u64 = 200
 /// How long a browser may take to complete an address.
 priv const COMPLETE_MS: u64 = 100
 
@@ -21,12 +23,11 @@ pub struct Typing { text: str, from: u64 }
 /// focus in the list.
 priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let look = shown.look
-    if Ax.holds_us(look.app.pid) { fail Refused { why: "I'm running in ${inert(look.app.name, MOST_NAME)} myself, so I press no keys there." } }
     let focus = focus_of(look)
     let target = if focus is .Some(f) { look.seen.find_index({ s => s.handle == f }) ?? 0 } else { 0 }
     let h = look.seen[target].handle
     let line = if shown.lines.find_index({ l => l.handle == .Some(h) }) is .Some(n) { shown.lines[n].clone() } else { Line { depth: 0, kind: "" } }
-    let label = if line.number > 0 { "#${line.number}" } else { "What has the focus" }
+    let label = if focus.is_none() { "The window" } else if line.number > 0 { "#${line.number}" } else { "What has the focus" }
     let way: Way = .Press
     if c.what is .Key(k) {
         let (place, held) = Ax.layout().press(k) ?? fail Refused { why: "This keyboard has no key for ${k.told()}." }
@@ -174,14 +175,14 @@ priv fn type_out(look: Look, run: u32, h: u32, text: str) -> u32 needs { Ax, Han
         }
         if n + 1 == lines.len() { break }
         // All of the line has to be there before the next key, or we couldn't tell what that one did.
-        if !lines[n].is_empty() { at = moved_from(h, at) }
+        if !lines[n].is_empty() { at = moved_from(h, at, lines[n].utf16_count()) }
         if typed > 0 { still_there(look, h, typed, total)? }
         last = Hands.key(run, RETURN_KEY, 0)
         if stopped(last) is .Some(why) { fail cut_off(typed, total, stop_words(why)) }
         typed += 1
         if typed == total { break }
-        let now = moved_from(h, at)
-        if !is_new_line(h, at, now) { fail cut_off(typed, total, "After the line break, there's no new line in the field, so I stopped.") }
+        let now = moved_from(h, at, 1)
+        if !is_new_line(h, at, now) { fail cut_off(typed, total, "After the line break, I see no new line in the field, so I stopped.") }
         at = now
     }
     last
@@ -213,7 +214,7 @@ priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs
     if stopped(last) is .Some(why) { fail Refused { why: stop_words(why) } }
     if text.is_empty() { return last }
     // A browser completes an address, and what it has added is selected then.
-    let _ = moved_from(h, .Some(0))
+    let _ = moved_from(h, .Some(0), text.utf16_count())
     std.time.sleep(std.time.millis(COMPLETE_MS.to_i64()))
     Ax.budget(CHECK_MS)
     if (selected(h) ?? return last).count > 0 && misplaced(look, .Some(h)).is_none() { last = Hands.key(run, DELETE_KEY, 0) }
@@ -231,17 +232,19 @@ priv fn selected(h: u32) -> Option<Span> needs { Ax } { Ax.range(h, c"AXSelected
 /// Where the next character goes. `.None` if the field doesn't say.
 priv fn caret(h: u32) -> Option<u64> needs { Ax } { .Some(selected(h)?.from) }
 
-/// Waits until the caret has left the place it was at and stands still, because all that was typed has
-/// arrived then. `.None` if it doesn't, or if the field doesn't say.
-priv fn moved_from(h: u32, was: Option<u64>) -> Option<u64> needs { Ax, std.sys.Clock } {
+/// Waits until the caret is `by` further than it was, because all that was typed has arrived then. Or until
+/// it stands still somewhere else: macOS makes one dash of two, and a page two line ends of one. `.None` if
+/// it doesn't move, or if the field doesn't say.
+priv fn moved_from(h: u32, was: Option<u64>, by: u64) -> Option<u64> needs { Ax, std.sys.Clock } {
     let before = was?
     let timer = std.time.Timer.start()
     Ax.budget(TYPED_MS)
-    let last = before
+    let (last, since) = (before, 0u64)
     while timer.elapsed_ms() < TYPED_MS {
         let now = caret(h)?
-        if now == last && now != before { return .Some(now) }
-        last = now
+        if now == before + by { return .Some(now) }
+        if now != last { last = now; since = timer.elapsed_ms() }
+        if now != before && timer.elapsed_ms() - since >= STILL_MS { return .Some(now) }
         std.time.sleep(std.time.millis(LOOK_MS.to_i64()))
     }
     .None

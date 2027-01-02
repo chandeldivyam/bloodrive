@@ -41,7 +41,7 @@ pub struct Script {
     does: Vec<Reaction> = []
     /// How long the app takes to answer a call, and until when it doesn't say what has the focus.
     slow: u64 = 0, mum: u64 = 0
-    /// How long typed text takes to arrive.
+    /// How long the app takes for each key that it gets. The others wait in line.
     lag: u64 = 0
     /// It's a browser: it answers a call at once, and its page gives something the focus only
     /// after this many milliseconds.
@@ -58,6 +58,8 @@ priv struct Running {
     due: Vec<Due> = [], sent: Vec<Made> = [], runs: u32 = 0, over: bool = true
     /// The window that was raised last.
     raised: u32 = 1
+    /// When the app is done with the keys it has got.
+    done: u64 = 0
     /// The place on the screen that someone has asked about, and when.
     asked: Option<(f64, f64, u64)> = .None
     /// When the time for questions is up, in nanoseconds.
@@ -150,7 +152,8 @@ priv fn Running.strike(mut r: Running, run: u32, key: str, text: str, now: u64) 
     if key == "return" && r.f.els[h.to_u64()].node.role == "AXTextArea" { typed = "\n" }
     else if key == "delete" { if (r.f.els[h.to_u64()].selected ?? Span { from: 0, count: 0 }).count == 0 { return number } }
     else if !key.is_empty() { return number }
-    r.due.push(Due { at: now + r.script.lag, change: .Insert(h, typed) })
+    r.done = std.num.max(r.done, now) + r.script.lag
+    r.due.push(Due { at: r.done, change: .Insert(h, typed) })
     r.settle(now)
     number
 }
@@ -904,12 +907,16 @@ test "what it says about a box is how the list has it" {
 }
 
 test "a new title is a change" {
-    let f = using("Draft")
-    let save = f.pressable(1, "AXButton", "Save")
-    provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 30, [.Say(1, "Saved")])] }) } {
-        let p = Person {}
-        assert p.say("press {Save}")? == "Sent: `press #1`. New since then: window title \"Saved\". Gone: window title \"Draft\"."
-        assert p.say("press {Save}")?.starts_with("Sent: ")
+    for with_page in [false, true] {
+        let f = using("Draft")
+        let save = f.pressable(1, "AXButton", "Save")
+        // An email in its window. That page keeps its title, and only a browser adds to the window's.
+        if with_page { f.text(f.add(1, Node { role: "AXWebArea", title: "Hello", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) }), "Hi Ada!") }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 30, [.Say(1, "Saved")])] }) } {
+            let p = Person {}
+            assert p.say("press {Save}")? == "Sent: `press #1`. New since then: window title \"Saved\". Gone: window title \"Draft\"."
+            assert p.say("press {Save}")?.starts_with("Sent: ")
+        }
     }
 }
 

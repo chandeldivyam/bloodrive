@@ -19,7 +19,7 @@ Sent: `key tab`. Now text box "Letter" has the focus.
 
 # Return makes a new line here. Everything arrives, and only once.
 > type "Dear Ada,\n\nRome is \"hot\" -- 35°. We're at the Caffè Greco 👩‍👩‍👧 until ten, and then we'll walk over to the Trevi Fountain.\nSee you soon!"
-Worked: {Letter} says "Dear Ada,\n\nRome is \"hot\" -- 35°. We're at the Caffè Greco 👩‍👩‍👧 until ten, and then we'll walk over to the Trevi Fountain.\nSee you soon!".
+Worked: {Letter} says "Dear Ada,\n\nRome is \"hot\" -- 35°. We're at the Caffè Greco 👩‍👩‍👧 until ten, and then we'll walk over to the Trevi Fountai…".
 ~ typed Letter = Dear Ada,\n\nRome is "hot" -- 35°. We're at the Caffè Greco 👩‍👩‍👧 until ten, and then we'll walk over to the Trevi Fountain.\nSee you soon!
 > key cmd+a
 Sent: `key cmd+a`. Nothing has changed in the window since.
@@ -31,7 +31,7 @@ Worked: {Letter} says "Ciao".
 > key tab
 Sent: `key tab`. Now text box "Message" has the focus.
 > type "Hi Eve\nAre you there?"
-Not sent: 7 of 21 characters were typed. After the line break, there's no new line in the field, so I stopped.
+Not sent: 7 of 21 characters were typed. After the line break, I see no new line in the field, so I stopped.
 ~ sent Hi Eve
 > type "Are you there?\n"
 Sent: `type "Are you there?\n"`, but {Message} is empty. New since then: text "Are you there?".
