@@ -13,8 +13,12 @@ sed -i '' 's/^priv const SEEN_MS: u64 = 5000$/priv const SEEN_MS: u64 = 600/' sr
 grep -q '^priv const SEEN_MS: u64 = 600$' src/act.blood || exit 1
 "$B" build bloodrive.main -o .build/bloodrive || exit 1
 cp .build/bloodrive .build/real
-sed -i '' 's/^        let once = .*$/        let once = false/' src/act.blood
-grep -q '^        let once = false$' src/act.blood || exit 1
+python3 -I - <<'P' || exit 1
+s = open("src/act.blood").read()
+a = "if once && found { seen = enough(c, state, got.sure, before, l, e) }"
+assert s.count(a) == 1
+open("src/act.blood", "w").write(s.replace(a, "if once { seen = enough(c, state, came, before, l, e) }"))
+P
 "$B" build bloodrive.main -o .build/bloodrive || exit 1
 cp .build/bloodrive .build/hasty
 for which in hasty real; do
