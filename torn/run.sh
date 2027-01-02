@@ -15,9 +15,9 @@ grep -q '^priv const SEEN_MS: u64 = 600$' src/act.blood || exit 1
 cp .build/bloodrive .build/real
 python3 -I - <<'P' || exit 1
 s = open("src/act.blood").read()
-a = "if once && found { seen = enough(c, state, got.sure, before, l, e) }"
+a = "if once && found { seen = enough(p, c, state, got.sure, before, l, e) }"
 assert s.count(a) == 1
-open("src/act.blood", "w").write(s.replace(a, "if once { seen = enough(c, state, came, before, l, e) }"))
+open("src/act.blood", "w").write(s.replace(a, "if once { seen = enough(p, c, state, came, before, l, e) }"))
 P
 "$B" build bloodrive.main -o .build/bloodrive || exit 1
 cp .build/bloodrive .build/hasty
