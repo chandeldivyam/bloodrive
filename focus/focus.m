@@ -39,9 +39,9 @@ static void windows(const char *when) {
     printf("  %s, its windows on screen: %s\n", when, [out componentsJoinedByString:@", "].UTF8String);
 }
 static void away(void) {
-    NSRunningApplication *finder = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"].firstObject;
-    id f = CFBridgingRelease(AXUIElementCreateApplication(finder.processIdentifier));
-    set(f, @"AXFrontmost", @YES); usleep(1200000);
+    system("open -a Calculator");
+    for (int i = 0; i < 100 && [get(app, @"AXFrontmost") boolValue]; i++) usleep(50000);
+    usleep(1000000);
 }
 static void forward(const char *how, id window, id field, id before) {
     double start = ms(), called = 0;
@@ -93,14 +93,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     printf("  focusing it: error %d\n", e);
     say("in front", field); windows("in front");
     id before = get(app, @"AXFocusedUIElement"), window = get(field, @"AXWindow");
-    away(); say("behind the Finder", field); windows("behind");
+    away(); say("behind Calculator", field); windows("behind");
     forward("only AXFrontmost", nil, field, before); say("in front again", field);
     away(); forward("AXRaise, AXMain, AXFrontmost", window, field, before); say("in front again", field); windows("in front again");
     NSArray *all = get(app, @"AXWindows");
     for (id w in all) if (![w isEqual:window] && [get(w, @"AXSubrole") isEqual:@"AXStandardWindow"]) {
         AXUIElementPerformAction((__bridge AXUIElementRef)w, CFSTR("AXRaise")); set(w, @"AXMain", @YES); usleep(500000);
         say("its other window in front", field);
-        away(); say("behind the Finder", field);
+        away(); say("behind Calculator", field);
         forward("the first window, from behind both", window, field, before); say("then", field);
         break;
     }
