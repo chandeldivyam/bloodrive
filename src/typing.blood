@@ -1,0 +1,99 @@
+namespace bloodrive
+
+/// The most UTF-16 units that macOS takes in one key event.
+priv const MOST_UNITS: u64 = 20
+
+/// How many characters are typed between two checks.
+priv const MOST_PART: u64 = 60
+
+/// A line of text, split into key events. The ones in a part go out right after each other, and
+/// everything is checked again before the next part. Line breaks aren't typed like this, because
+/// they can send a message.
+///
+/// Calculator and other apps without a text box read only the first character of an event, so short
+/// text and numbers get an event for each. Long text would arrive too slowly that way. Emoji, accents
+/// and joined letters are never cut, unless one is longer than macOS takes.
+///
+/// No event starts with a space if there's another way. macOS takes two such events in a row for a
+/// double space. It can turn that into a full stop, and in Mail and Safari the text after it arrives
+/// first. Only a gap of more than 17 spaces needs one. From the second one on, each is a part of its
+/// own. After a double space a new event starts, or Mail keeps only one of the two.
+pub fn split_up(line: str) -> Vec<Vec<str>> {
+    let all = characters_of(line)
+    let letters = [true for c in line.chars() if std.text.is_alphabetic(c)].len()
+    let alone = [true for c in line.chars() if is_control(c)].is_empty() && (all.len() <= MOST_PART || letters == 0)
+    let events: Vec<Vec<str>> = []
+    for piece in all {
+        let space = piece == " "
+        let control = is_all_control(piece)
+        let n = events.len()
+        if n == 0 { events.push([piece.clone()].to_vec()); continue }
+        let before = std.text.join(events[n - 1], "")
+        let joined = "$before$piece"
+        // There has to be room for a space and a control character after it.
+        let most: u64 = if control { MOST_UNITS } else if space { 18 } else { 17 }
+        let fits = joined.utf16_count() <= most && (joined.char_count() <= 12 || control || space)
+        if fits && (!alone || space) && (space || control || !before.ends_with("  ")) { events[n - 1].push(piece.clone()); continue }
+        let next: Vec<str> = []
+        // The last character before a gap goes along with it.
+        if space { if last_word(events[n - 1]) is .Some(k) { if k > 0 {
+            for x in events[n - 1][k..] { next.push(x.clone()) }
+            events[n - 1].truncate(k)
+        } } }
+        next.push(piece.clone())
+        events.push(next)
+    }
+    parts_of([std.text.join(e, "") for e in events])
+}
+
+/// Where the last character is that's neither a space nor a control character.
+priv fn last_word(event: Vec<str>) -> Option<u64> {
+    let out: Option<u64> = .None
+    for k in 0..event.len() { if event[k] != " " && !is_all_control(event[k]) { out = .Some(k) } }
+    out
+}
+
+priv fn parts_of(events: Vec<str>) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let part: Vec<str> = []
+    let total: u64 = 0
+    let gap = false
+    for e in events {
+        let again = gap && e.starts_with(" ")
+        let length = e.char_count()
+        if !part.is_empty() && (again || total + length > MOST_PART) { out.push(part); part = []; total = 0 }
+        part.push(e.clone())
+        total += length
+        gap = e.starts_with(" ")
+        if again { out.push(part); part = []; total = 0 }
+    }
+    if !part.is_empty() { out.push(part) }
+    out
+}
+
+/// How many milliseconds to wait after a part. The next one can start with a space as well, and macOS
+/// first has to be done with this one.
+pub fn rest_after(part: Vec<str>) -> u64 { if part[part.len() - 1].starts_with(" ") { 100 } else { 12 } }
+
+/// What a person would call characters. One that's longer than macOS takes is cut.
+priv fn characters_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < line.len() {
+        let end = std.text.next_grapheme(line, at)
+        let one = line[at..end]
+        at = end
+        if one.utf16_count() <= MOST_UNITS { out.push(one.clone()); continue }
+        let part = ""
+        for c in one.chars() {
+            if part.char_count() == 10 { out.push(part); part = "" }
+            part.push_char(c)
+        }
+        out.push(part)
+    }
+    out
+}
+
+priv fn is_control(c: std.text.Char) -> bool { c < 32 || (c >= 127 && c < 160) }
+
+priv fn is_all_control(s: str) -> bool { [true for c in s.chars() if !is_control(c)].is_empty() }

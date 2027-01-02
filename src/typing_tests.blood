@@ -1,0 +1,78 @@
+namespace bloodrive
+
+priv fn events_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in split_up(line) { for e in part { out.push(e.clone()) } }
+    out
+}
+
+test "an app that reads one character of each key event gets a whole sum" {
+    // The Calculator does this, and doesn't need the spaces.
+    for (sum, read) in [("38*12-17", "38*12-17"), ("sin(30)", "sin(30)"), ("12 + 3", "12+3"), ("1+".repeat(70), "1+".repeat(70))] {
+        assert std.text.join([e[0..std.text.next_grapheme(e, 0)].clone() for e in events_of(sum)], "") == read
+    }
+}
+
+test "emoji, accents and joined letters arrive in one piece" {
+    let whole = ["👨‍👩‍👧‍👦", "🇦🇺", "👍🏽", "e\u{301}", "ภู", "각"].to_vec()
+    assert events_of(std.text.join(whole, "")) == whole
+    // Also at the edges of events and parts of a long text.
+    for shift in 0u64..14 {
+        let text = "${"a".repeat(shift)}${std.text.join(whole, "bc").repeat(9)}"
+        assert std.text.join(events_of(text), "") == text
+        for part in split_up(text) {
+            assert std.text.join(part, "").char_count() <= 60
+            for e in part {
+                assert e.utf16_count() <= 20
+                // None of these begins a character.
+                let first = std.text.decode_char(e, 0).c
+                assert first != 0x301 && first != 0x200d && !(first >= 0x1f3fb && first <= 0x1f3ff)
+            }
+        }
+    }
+}
+
+test "a long text is fast, and everything is checked often enough" {
+    let text = "The quick brown fox. ".repeat(50)
+    let parts = split_up(text)
+    assert std.text.join(events_of(text), "") == text
+    assert events_of(text).len() <= text.len() / 12 + 1
+    assert parts.len() >= text.len() / 60 && parts.len() <= 21
+    // One endless character can't get around that either.
+    let marks = "e${"\u{301}".repeat(500)}"
+    assert std.text.join(events_of(marks), "") == marks
+    for part in split_up(marks) { assert std.text.join(part, "").utf16_count() <= 60 }
+}
+
+test "a tab is never sent as a key of its own" {
+    assert events_of("one\ttwo") == ["one\ttwo"]
+    assert events_of("Hello;\t${" ".repeat(14)}x") == ["Hello", ";\t${" ".repeat(14)}", "x"]
+}
+
+test "no key event starts with a space, or macOS can turn it into a full stop" {
+    assert events_of("a  b") == ["a  ", "b"]
+    let mail = "World War II (1939-1945) was a global conflict between the Allied Powers and the Axis Powers."
+    for text in [
+        "Hello from bloodrive, a b c", mail, mail.repeat(5), "a b c d e f g ".repeat(20)
+        "One sentence.  Two spaces after it.  And two more, all the way to the end."
+        "Apples          2              30", "        if (b) {            go();        }"[8..].clone()
+        "Grüße 👍🏽 und bis bald 👨‍👩‍👧‍👦 am Montag, wenn wir uns alle im Café wiedersehen."
+    ] {
+        assert std.text.join(events_of(text), "") == text
+        for e in events_of(text) {
+            assert !e.starts_with(" ") && e.utf16_count() <= 20
+            // Mail drops one of two spaces that have more text after them.
+            let halves = std.text.splitn(e, "  ", 2)
+            if halves.len() == 2 { assert std.text.trim(halves[1]).is_empty() }
+        }
+    }
+}
+
+test "a gap that's too long for one key event waits until macOS is done with it" {
+    let long = "a${" ".repeat(50)}b, and the rest"
+    let parts = split_up(long)
+    assert std.text.join(events_of(long), "") == long
+    // The first piece of a gap can still go out with what comes before it.
+    assert [[e.len() for e in part] for part in parts] == [[18, 18], [15], [12, 3]]
+    assert [rest_after(part) for part in parts] == [100, 100, 12]
+}

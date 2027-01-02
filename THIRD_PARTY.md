@@ -48,6 +48,9 @@ SOFTWARE.
 | What | From | Here |
 |---|---|---|
 | Counting what the person presses, so that even the shortest tap is noticed | `strokes` and `clicks` in `app/native.js` | `count_presses` and `count_clicks` in `mac/hands.m` |
+| Which characters go out together, so that macOS makes no full stop of two spaces, and how long to wait after them | `macText` and `macRest` in `app/input-guard.js`, with their tests | `split_up` and `rest_after` in `src/typing.blood` |
+| Which key has a letter on this keyboard | `findKey` in `app/mac-keys.js` | `Layout.press` in `src/keys.blood` |
+| The names of keys | `aliases` in `app/commands.js` | `ALIASES` in `src/keys.blood` |
 
 ```
 MIT License
