@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 out=$PWD/.build/mail
 mkdir -p "$out"
 xcrun clang -fobjc-arc -O1 -framework Cocoa scripts/webarea.m -o "$out/webarea" || exit 1
+xcrun clang -fobjc-arc -O1 -framework Cocoa scripts/tap.m -o "$out/tap" || exit 1
 BLOOD_TOOLCHAIN=local "$(./scripts/bootstrap.sh)" build bloodrive.main -o .build/bloodrive || exit 1
 go() {
     echo "::group::$1"
@@ -38,22 +39,30 @@ open -a Mail; p=$(pid Mail); sleep 8
 open -a Mail; sleep 1
 /usr/bin/python3 mailbox/setup.py .build/bloodrive "$p" "$out/setup" 2>&1 | tee "$out/setup.txt"
 tree setup "$p"
-go new "$p" <<'EOF'
+go compose "$p" <<'EOF'
 key cmd+n
 wait 3
+EOF
+tree compose "$p"
+go new "$p" <<'EOF'
 type "eve@example.com"
 key tab
-type {Subject:} "Lunch"
-type {Subject} "Lunch"
-type {message body} "Dear Eve,\n\nsee you at one.\n\nAda"
 wait 1
-type {message body} "\nPS: I'll bring cake."
-set {message body} "Dear Eve,\n\nsee you at two."
+type {Subject:|Subject} "Lunch"
+type {message body|Message body|Message|message} "Dear Eve,\n\nsee you at one.\n\nAda"
 wait 1
+type {message body|Message body|Message|message} "\nPS: I'll bring cake."
+wait 1
+set {message body|Message body|Message|message} "Dear Eve,\n\nsee you at two."
+wait 1
+type {message body|Message body|Message|message} "\n\nAda"
+wait 1
+EOF
+tree new "$p"
+go send "$p" <<'EOF'
 key cmd+shift+d
 wait 5
 EOF
-tree new "$p"
 go reply "$p" <<'EOF'
 key cmd+1
 wait 1
@@ -63,10 +72,12 @@ key cmd+r
 wait 3
 type "Sure!\n\nAda"
 wait 1
-type {message body} "\nPS: I'll bring cake."
+type {message body|Message body|Message|message} "\nPS: I'll bring cake."
 wait 1
+EOF
+tree reply "$p"
+go send2 "$p" <<'EOF'
 key cmd+shift+d
 wait 5
 EOF
-tree reply "$p"
 cp "$out/server.log" "$out/server.txt"; tail -60 "$out/server.log"; cat "$out/server.err.log" | tail -20

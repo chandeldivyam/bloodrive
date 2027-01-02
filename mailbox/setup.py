@@ -9,7 +9,7 @@ import act
 
 a = act.Act(sys.argv[1], sys.argv[2], "/dev/null")
 ANSWERS = [  # the first that fits a field's name
-    (r"incoming", "imap.example.com"), (r"outgoing", "smtp.example.com"), (r"password", "secret"),
+    (r"^mail\.example\.com$", "mail.example.com"), (r"password", "secret"),
     (r"e-?mail|example\.com|address", "ada@example.com"), (r"user ?name", "ada"), (r"name", "Ada"),
 ]
 BUTTONS = ["Sign In", "Continue", "Next", "Connect", "Done", "OK", "Other Mail Account"]
@@ -29,6 +29,11 @@ for turn in range(14):
             a.say(f'set {number} ""', "yes")
         print(f'> type {name or "(no name)"}:', a.say(f'type {number} "{text}"', "yes")[0], flush=True)
     a.list, _ = a.look()
+    if "Mail Privacy Protection" in a.list:  # its choices say that they're disabled
+        os.system(f"{os.path.dirname(sys.argv[3])}/tap {sys.argv[2]} MAIL_PRIVACY_PROTECTION_DISABLE")
+        time.sleep(1)
+        a.list, _ = a.look()
+        print(a.list, flush=True)
     for b in BUTTONS:
         m = re.search(rf'^ *(#\d+) button "{b}"(.*)$', a.list, re.M)
         if m and "disabled" not in m[2]:
