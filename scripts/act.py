@@ -110,9 +110,9 @@ class Act:
         new, self.read = lines[self.read:], len(lines)
         return [line.split(" ", 1) for line in new if " " in line]
 
-    def wait_for(self, count):
-        """Waits until that much more has happened in the app, for up to 3 seconds."""
-        end, read = time.time() + 3, self.read
+    def wait_for(self, count, most=3):
+        """Waits until that much more has happened in the app, for up to `most` seconds."""
+        end, read = time.time() + most, self.read
         while len(self.effects()) < count and time.time() < end:
             self.read = read
             time.sleep(0.05)
@@ -137,6 +137,8 @@ class Act:
                 chosen = re.search(r'= "(.*?)"', before)[1]
                 others.remove(chosen)
                 self.once(f'press {{{chosen}}} expect no "{others[0]}"', "yes")
+                # A native popup reports that, a moment after its menu has closed.
+                self.wait_for(1, 1)
                 self.effects()
         return out
 

@@ -69,7 +69,7 @@ There are only three outcomes:
 
 Right before anything is sent, it checks that everything around it still is as in the list you saw. If the row belongs to someone else by now, or a dialog lies over the button, nothing goes out. And it never does again what may have worked already, unless you say yes.
 
-**You can stop it at any time.** Any key, click or scrolling ends what it's doing, and so does moving the pointer more than a little. That takes about 2 milliseconds, or up to 25 in a password field, because that hides the keyboard from every app. If bloodrive itself can't tell any more whether you touch anything, it stops as well, after 50. For this, `act` also needs Input Monitoring access: System Settings > Privacy & Security > Input Monitoring.
+**You can stop it at any time.** Any key, click or scrolling ends what it's doing, and so does moving the pointer more than a little. That usually takes 1 or 2 milliseconds, or 20 to 30 in a password field, because that hides the keyboard from every app. If bloodrive itself can't tell any more whether you touch anything, it stops as well, after 50. For this, `act` also needs Input Monitoring access: System Settings > Privacy & Security > Input Monitoring.
 
 ## Known gaps
 

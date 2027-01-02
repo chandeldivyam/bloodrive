@@ -108,7 +108,8 @@ for app in $apps; do
 done
 wait "${running[@]}"
 
-# Which messages are new, in every way that a page can build a chat?
+# Which messages are new, in every way that a page can build a chat? Nine windows of Safari's
+# engine at once are too many for a virtual Mac. Then their pages don't answer in time.
 for app in webkit ${electron:+electron}; do
     running=()
     for way in keep long anew table upside feed near sight reuse; do
@@ -119,6 +120,7 @@ for app in webkit ${electron:+electron}; do
         start $app "$app-$way" "chat.html?$way"
         { steps "$app-$way" "$pid" chat.txt $kind; kill "$pid"; } &
         running+=($!)
+        [ -z "$all" ] || [ $app != webkit ] || wait $!
     done
     wait "${running[@]}"
 done
