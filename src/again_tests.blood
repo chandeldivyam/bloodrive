@@ -141,6 +141,8 @@ test "a yes only settles what was for the same one" {
         ("9 text Ada", "9 text Ada\n                12 text Bob", false)
         // The list uses the selected row for someone else.
         ("11 text Ada", "11 text Bob", false)
+        // Someone else with the same name.
+        ("9 text Ada", "12 text Ada", false)
         // The page has made the button anew.
         ("2 button Send", "99 button Send", false)
     ] {
@@ -153,6 +155,12 @@ test "a yes only settles what was for the same one" {
     // Something that says it with a number, such as which of two buttons is on.
     let to_bob = look.clone()
     to_bob.seen[1].value = .Number(1.0)
+    // Two people with the same name, each in a row that says itself that it's selected.
+    let ada = look.clone()
+    ada.seen[8].chosen = []
+    ada.seen[9].node.selected = true
+    let other_ada = ada.clone()
+    other_ada.seen[9].handle = 30
     // If we can't see whose it is, it may be someone else's: a part that couldn't be read or that was
     // changing, a value that we don't understand, or a selected row that isn't in sight.
     let torn = look.clone()
@@ -163,12 +171,28 @@ test "a yes only settles what was for the same one" {
     strange.seen[3].value = .Unknown
     let scrolled = chat("", "", 30)
     for (first, second) in [
-        (look.clone(), to_bob), (torn.clone(), look.clone()), (look.clone(), torn.clone()), (torn.clone(), torn)
+        (look.clone(), to_bob), (ada, other_ada), (torn.clone(), look.clone()), (look.clone(), torn.clone()), (torn.clone(), torn)
         (changing.clone(), changing), (strange.clone(), strange), (scrolled.clone(), scrolled)
     ] {
         let d = Doubts {}
         d.note(first, press_in(first, "Send", ""))
         d.settle(second, press_in(second, "Send", ""))
+        assert asks(d, look, "Send", "")
+    }
+    // Or only one of the other texts tells who it is.
+    for k in 0..5 {
+        let other = look.clone()
+        let who = "ada@two.example"
+        match k {
+            0 => { other.seen[2].node.title = who.clone() }
+            1 => { other.seen[2].node.description = who.clone() }
+            2 => { other.seen[2].node.placeholder = who.clone() }
+            3 => { other.seen[2].node.help = who.clone() }
+            _ => { other.seen[2].value = .Text { text: "Ada", spoken: who.clone() } }
+        }
+        let d = Doubts {}
+        d.note(look, press_in(look, "Send", ""))
+        d.settle(other, press_in(other, "Send", ""))
         assert asks(d, look, "Send", "")
     }
     // The same sheet, over another window.

@@ -16,9 +16,10 @@ pub struct Doubts { all: Vec<Doubt> = [] }
 /// `saw` is everything the window said right before it, and `entries` are those that were in the list.
 priv struct Doubt { press: Press, saw: Option<Vec<str>>, entries: Vec<Entry> }
 
-/// Everything the window says, in its fields and lists as well, and what's selected. Many apps use one
-/// button for everyone, and whom it's for can be in any of that. `.None` if we can't see all of it, or
-/// if something is selected that's out of sight.
+/// Everything that's in the window and what it says, in its fields and lists as well, and what's selected.
+/// Many apps use one button for everyone, and whom it's for can be in any of that. Two people can even
+/// have the same name, so it has to be the same element, too. `.None` if we can't see all of it, or if
+/// something is selected that's out of sight.
 priv fn all_said(look: Look) -> Option<Vec<str>> {
     if !look.is_complete() || look.unsettled { return .None }
     let out = [look.window.clone()].to_vec()
@@ -27,8 +28,14 @@ priv fn all_said(look: Look) -> Option<Vec<str>> {
             if !look.seen.any({ x => x.handle == h }) { return .None }
             out.push("#$h")
         }
-        if s.value is .Unknown { return .None }
-        out.push("${name_of(s)}\n${text_of(s)}\n${s.address}${if s.node.selected { "\nselected" } else { "" }}")
+        let value = match s.value {
+            .Text { text, spoken } => "$text\n$spoken"
+            .Number(n) => "$n"
+            .None => ""
+            .Unknown => return .None
+        }
+        let n = s.node
+        out.push("#${s.handle} ${n.selected} ${n.title}\n${n.description}\n${n.placeholder}\n${n.help}\n${s.address}\n$value")
     }
     .Some(out)
 }
