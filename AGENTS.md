@@ -16,6 +16,6 @@ Run these before a PR:
 
 CI runs the last two with `apps`, which also opens Safari, Chrome and some of Apple's apps. And it runs `./scripts/stop-test.sh`, which sends real keys and clicks. None of that works outside a virtual Mac, on purpose.
 
-What a window should look like to a model is in `fixture/*.txt`, and what should come of each command in `fixture/act*.txt` and `fixture/chat.txt`. If a change alters it, update those files in the same PR, so the review shows what the model will see.
+What a window should look like to a model is in `fixture/*.txt`, and what should come of each command in `fixture/act*.txt`, `fixture/type*.txt` and `fixture/chat.txt`. If a change alters it, update those files in the same PR, so the review shows what the model will see.
 
 Blood is pinned in `scripts/bootstrap.sh`, and Electron in `scripts/electron.sh`. Upgrade each in its own PR.

@@ -270,7 +270,6 @@ priv fn length_of(h: u32) -> Option<u64> needs { Ax } {
 
 priv fn selected(h: u32) -> Option<Span> needs { Ax } { Ax.range(h, c"AXSelectedTextRange") ?? .None }
 
-
 /// What's in a field. `.None` if it doesn't say.
 priv fn content(h: u32) -> Option<str> needs { Ax } {
     match try Ax.value(h) { .Ok(.Text { text, .. }) => .Some(text.clone()), .Ok(.None) => .Some(""), _ => .None }
