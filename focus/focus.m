@@ -28,6 +28,8 @@ static id everywhere(void) { static id all; if (!all) { AXUIElementRef e = AXUIE
 static pid_t owner(id e) { pid_t p = 0; if (e) AXUIElementGetPid((__bridge AXUIElementRef)e, &p); return p; }
 static void say(const char *when, id field) {
     id e = get(app, @"AXFocusedUIElement");
+    id page = field; while (page && ![get(page, @"AXRole") isEqual:@"AXWebArea"]) page = get(page, @"AXParent");
+    if (page) { id in = get(page, @"AXFocusedUIElement"); printf("  %s: the page says it has the focus: %s, and names %s (%s)\n", when, [get(page, @"AXFocused") description].UTF8String, what(in).UTF8String, [in isEqual:field] ? "the field" : "not the field"); }
     printf("  %s: the app names %s (%s), window %s, main %s, frontmost %s, the field says %s. macOS names app %d, %s in %d\n", when, what(e).UTF8String,
         field && [e isEqual:field] ? "the field" : "not the field", what(get(app, @"AXFocusedWindow")).UTF8String, what(get(app, @"AXMainWindow")).UTF8String, [get(app, @"AXFrontmost") description].UTF8String,
         [get(field, @"AXFocused") description].UTF8String, owner(get(everywhere(), @"AXFocusedApplication")), what(get(everywhere(), @"AXFocusedUIElement")).UTF8String, owner(get(everywhere(), @"AXFocusedUIElement")));
