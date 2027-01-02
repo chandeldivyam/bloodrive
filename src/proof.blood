@@ -16,12 +16,32 @@ pub enum Proof {
 /// has just opened. Or more lines have it, and its place tells that it wasn't there before:
 /// between the nearest two things that were, everything was in sight, without the text.
 pub fn appeared(before: Look, after: Look, text: str) -> Option<Proof> {
-    if before.is_complete() { only_in(after, before, text, false) } else { .None }
+    if before.is_complete() && !before.unsettled && !after.unsettled { only_in(after, before, text, false) } else { .None }
 }
 
 /// Whether something with this text has gone. It's the same the other way round.
 pub fn vanished(before: Look, after: Look, text: str) -> Option<Proof> {
-    if after.is_complete() { only_in(before, after, text, true) } else { .None }
+    if after.is_complete() && !before.unsettled && !after.unsettled { only_in(before, after, text, true) } else { .None }
+}
+
+/// Whether two looks in a row have the same things at the same places.
+pub fn Look.is_still(l: Look, last: Look) -> bool { l.seen.len() == last.seen.len() && !l.moved_since(last).contains(true) }
+
+/// The same look, with a mark on everything that wasn't the same in the one right before. While a
+/// list scrolls, a look can have things next to each other that never were. But what two looks
+/// in a row have in common was there all at once, in between.
+pub fn Look.without_moving(l: Look, last: Look) -> Look {
+    let moved = l.moved_since(last)
+    let out = l.clone()
+    for i in 0..out.seen.len() { out.seen[i].moving = moved[i] }
+    out
+}
+
+/// For each element, whether it wasn't there, was at another place, or said something else.
+priv fn Look.moved_since(l: Look, last: Look) -> Vec<bool> {
+    let place: Map<u32, u64> = Map.new()
+    for j in 0..last.seen.len() { place.insert(last.seen[j].handle, j) }
+    [if place.get_cloned(s.handle) is .Some(j) { s.node.frame != last.seen[j].node.frame || own_words(s) != own_words(last.seen[j]) } else { true } for s in l.seen]
 }
 
 /// Whether something in `here` says this and certainly isn't in `there`, not even out of
@@ -135,8 +155,7 @@ priv fn is_open_only_in(a: Side, b: Side, i: u64, kind: str) -> bool {
     } else if may_be_there(a, b, i) { return false }
     // Some pages make everything anew while it stays open. Then it said the same before.
     for j in 0..b.look.seen.len() {
-        let same = (layer(b.look.seen[j].node) ?? "") == kind && !a.place.contains(b.look.seen[j].handle)
-        if same && count_in(b.look, b.marks, j) > 0 { return false }
+        if (layer(b.look.seen[j].node) ?? "") == kind && count_in(b.look, b.marks, j) > 0 { return false }
     }
     true
 }
@@ -194,7 +213,8 @@ priv fn is_new(a: Side, b: Side, i: u64, mut known: Vec<Both>) -> bool {
     let same = i == 0 && twin.is_some()
     let unknown = false
     let at = i
-    while at > 0 {
+    while !a.look.seen[at].moving && !(if a.twin(b, at) is .Some(m) { b.look.seen[m].moving } else { false }) {
+        if at == 0 { return same && !unknown }
         let around = a.look.seen[at].parent
         if a.twin(b, around) is .Some(j) {
             if !known.any({ c => c.i == around }) { known.push(compare(a, b, around, j)) }
@@ -208,7 +228,7 @@ priv fn is_new(a: Side, b: Side, i: u64, mut known: Vec<Both>) -> bool {
         }
         at = around
     }
-    same && !unknown
+    false
 }
 
 /// What we know about a place, compared with the other look.
@@ -216,7 +236,7 @@ priv fn is_new(a: Side, b: Side, i: u64, mut known: Vec<Both>) -> bool {
 /// A list may show a part of something much longer, and use the same elements for any part of
 /// it. So it's not enough that nothing looks like scrolling. There has to be a reason why it
 /// can't be.
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum Place {
     /// What's there now was there before, out of sight.
     Hidden
@@ -232,9 +252,11 @@ priv enum Place {
 /// that's in sight and says anything. `pairs` are the things that say the same in both, and
 /// nothing else there does. `maybe` are those that say the same as others. If a list has used
 /// them again, nobody can tell. `new` is only in the first look, or says something else there,
-/// and `old` is only in the second.
+/// and `old` is only in the second. `restless` says that some of it was moving, and `lost` that
+/// something has come or gone out of sight. Then nobody knows what else has. With `anew`, nothing
+/// in there is the same element as before.
 priv struct Both {
-    i: u64, j: u64, here: Vec<u64>, there: Vec<u64>
+    i: u64, j: u64, here: Vec<u64>, there: Vec<u64>, restless: bool = false, lost: bool = false, anew: bool = false
     pairs: Vec<(u64, u64)> = [], maybe: Vec<(u64, u64)> = [], new: Vec<u64> = [], old: Vec<u64> = []
 }
 
@@ -248,7 +270,7 @@ priv fn Both.stayed(c: Both) -> Vec<(u64, u64)> {
 /// Compares what's in element `i` of the first look with what's in `j` of the other one.
 priv fn compare(a: Side, b: Side, i: u64, j: u64) -> Both {
     let c = Both { i, j, here: a.inside(i), there: b.inside(j) }
-    let anew = !c.here.any({ k => b.names(j, a.look.seen[k].handle) }) && !c.there.any({ m => a.names(i, b.look.seen[m].handle) })
+    let anew = if b.look.seen[j].order is .Some(o) { !o.handles.any({ h => a.names(i, h) }) } else { true }
     let says = a.lines_of(c.here)
     let said = b.lines_of(c.there)
     for k in c.here {
@@ -269,16 +291,26 @@ priv fn compare(a: Side, b: Side, i: u64, j: u64) -> Both {
     // Some apps make everything anew. Then most of it has to be there again, or it's another
     // part of a long list.
     if anew && c.pairs.len() * 2 <= std.num.max(c.here.len(), c.there.len()) { c.pairs = [] }
-    // Two messages can say the same. But then nothing else has moved as far as from one to the
-    // other.
-    if !anew {
-        let all = [p for p in c.pairs]
-        c.pairs.retain({ p => a.look.seen[p.0].handle == b.look.seen[p.1].handle || all.any({ q => q.0 != p.0 && have_moved_alike(a, b, p, q) }) })
-    }
+    // What's moving isn't evidence of anything.
+    for p in c.pairs { if a.is_moving(p.0) || b.is_moving(p.1) { c.maybe.push(p) } }
+    c.pairs.retain({ p => !a.is_moving(p.0) && !b.is_moving(p.1) })
+    c.restless = c.here.any({ k => a.look.seen[k].moving }) || c.there.any({ m => b.look.seen[m].moving })
+    c.lost = has_lost(a, b, i, j) || has_lost(b, a, j, i)
+    c.anew = anew
     c.new = [k for k in c.here if !c.pairs.any({ p => p.0 == k }) && !c.maybe.any({ p => p.0 == k })]
     c.old = [m for m in c.there if !c.pairs.any({ p => p.1 == m }) && !c.maybe.any({ p => p.1 == m })]
     c
 }
+
+/// Whether the list named something out of sight that it doesn't name in the other look.
+priv fn has_lost(a: Side, b: Side, i: u64, j: u64) -> bool {
+    let .Some(here) = a.look.seen[i].order else { return false }
+    let .Some(there) = b.look.seen[j].order else { return false }
+    here.handles.any({ h => !a.place.contains(h) && !there.handles.contains(h) })
+}
+
+/// Whether element `i`, or anything in it, wasn't the same in the look right before.
+priv fn Side.is_moving(s: Side, i: u64) -> bool { s.look.seen[i..s.look.end(i)].any({ x => x.moving }) }
 
 /// What's directly inside element `i` and says anything. That's also a field without a name that
 /// has the text in it.
@@ -321,7 +353,7 @@ priv fn is_same_line(l: Look, i: u64, j: u64) -> bool {
     let f = l.seen[i].node.frame ?? return false
     let g = l.seen[j].node.frame ?? return false
     let shared = std.num.min(f.bottom(), g.bottom()) - std.num.max(f.y, g.y)
-    !is_in_column(f, g) && shared * 2.0 > std.num.max(f.height, g.height)
+    shared * 2.0 > std.num.max(f.height, g.height)
 }
 
 /// Whether an element is directly inside element `i`, in sight or not.
@@ -336,18 +368,22 @@ priv fn place(a: Side, b: Side, c: Both, at: u64) -> Place {
         if p.0 == at { return if (twin ?? p.1) == p.1 && count_in(a.look, a.marks, at) > count_in(b.look, b.marks, p.1) { .Same } else { .Unknown } }
     }
     if twin.is_none() && b.names(c.j, a.look.seen[at].handle) { return .Hidden }
-    if is_between(a, b, c, at) { return .Empty }
+    let between = between_others(a, b, c, at)
+    if between == .Empty { return .Empty }
+    if c.restless { return .Unknown }
     if twin is .Some(m) { if b.look.seen[m].parent == c.j {
-        return if b.all(m).is_empty() || is_same(a, b, c, at, m) || (!has_moved(a, b, (at, m)) && is_quiet(a, b, c, at, twin)) { .Same } else { .Unknown }
+        if b.all(m).is_empty() { return .Same }
+        return if !c.lost && (between == .Same || is_same(a, b, c, at, m) || (!has_moved(a, b, (at, m)) && is_quiet(a, b, c, at))) { .Same } else { .Unknown }
     } }
     if is_covered(a, b, c.j) { return .Unknown }
-    // What lies over a part of the window, like a short message, isn't one of several rows.
-    if a.look.seen[at].node.role == "AXGroup" && c.here.any({ k => lies_over(a.look, at, k) && !is_small(a, k) }) {
-        if !has_likes(a, c, at) { return .Same }
-    }
+    if has_room(a, b, c, at) { return .Same }
+    // A short message can lie over a part of the window that changes at the same time. But what lies
+    // over the rows of a list can have come into sight with them.
+    if !has_likes(a, c, at) && c.here.any({ k => lies_over(a.look, at, k) && !is_small(a, k) && is_part(a, b, c, k) }) { return .Same }
     let g = gap(a, b, c, at) ?? return .Unknown
-    if is_listed(a, b, c, g, at) { return .Empty }
-    if is_quiet(a, b, c, at, .None) || has_room(a, b, c, at) { .Same } else { .Unknown }
+    if is_next(a, b, c, g) { return .Empty }
+    if (!c.lost || c.anew) && is_listed(a, b, c, g) { return .Empty }
+    if !c.lost && is_quiet(a, b, c, at) { .Same } else { .Unknown }
 }
 
 /// Whether element `at` is what it was before, though it says something else now. In the other
@@ -355,8 +391,6 @@ priv fn place(a: Side, b: Side, c: Both, at: u64) -> Place {
 priv fn is_same(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
     if has_moved(a, b, (at, m)) { return false }
     let one = a.look.seen[at].node
-    // These aren't rows of a list.
-    if one.role is "AXWebArea" | "AXScrollArea" | "AXSplitGroup" | "AXTabGroup" | "AXToolbar" { return true }
     let alone = !c.here.any({ k => k != at && same_kind(a.look.seen[k].node, one) }) && !c.there.any({ k => k != m && same_kind(b.look.seen[k].node, one) })
     if alone && is_all_in_sight(a, c.i, at) && is_all_in_sight(b, c.j, m) { return true }
     // A pane still says most of what it said, and a high row that fills the whole list doesn't.
@@ -364,15 +398,48 @@ priv fn is_same(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
     let then = b.own(c.there, m)
     let kept = count_kept(now, then)
     if kept * 2 <= std.num.max(now.len(), then.len()) || !is_near(a.width(at), b.width(m)) { return false }
-    if alone { return true }
-    // If it's as wide as the others, it could be one of several rows that say a lot alike.
-    !has_likes(a, c, at) || (kept >= 3 && !c.stayed().is_empty() && !uses_rows_again(a, b, c))
+    if !has_likes(a, c, at) { return true }
+    // It's as wide as others, so it could be one of several rows that say a lot alike. But in a
+    // list that has scrolled, the others don't stay what they were.
+    (kept >= 3 && !c.stayed().is_empty()) || have_likes_stayed(a, b, c, at, m)
+}
+
+/// Whether everything else says what it said, is still at its place or has only given way to this
+/// one, and some of it is as alike as the rows of a list. Something much higher can say something
+/// else. It's a part of the window by itself, like the list between two rows of buttons.
+priv fn have_likes_stayed(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
+    let still = c.stayed()
+    if !has_only_grown(a, b, c, (at, m)) || !still.any({ p => are_alike(a.look, at, p.0) }) { return false }
+    for k in c.new { if a.twin(b, k) is .Some(n) { if is_in_place(a, b, (k, n)) && a.height(k) > 2.0 * a.height(at) { still.push((k, n)) } } }
+    c.here.all({ k => k == at || still.any({ p => p.0 == k }) }) && c.there.all({ n => n == m || still.any({ p => p.1 == n }) })
+}
+
+/// Whether something is where it was, and as big as it was.
+priv fn is_in_place(a: Side, b: Side, p: (u64, u64)) -> bool {
+    let f = a.look.seen[p.0].node.frame ?? return false
+    let g = b.look.seen[p.1].node.frame ?? return false
+    is_same_place(f, g)
+}
+
+/// Whether element `k` is a part of the window by itself that's still at its place.
+priv fn is_apart(a: Side, b: Side, k: u64) -> bool {
+    let .Some(n) = a.twin(b, k) else { return false }
+    a.look.seen[k].node.role is "AXScrollArea" | "AXTable" | "AXOutline" | "AXList" | "AXBrowser" | "AXSplitGroup" | "AXTabGroup" | "AXToolbar" | "AXWebArea"
+        && is_in_place(a, b, (k, n))
+}
+
+/// Whether something is still at its place, and not one of several rows.
+priv fn is_part(a: Side, b: Side, c: Both, k: u64) -> bool {
+    let .Some(n) = a.twin(b, k) else { return false }
+    is_in_place(a, b, (k, n)) && !has_likes(a, c, k)
 }
 
 /// Whether it's one of several things that are as alike as the rows of a list.
 priv fn has_likes(a: Side, c: Both, at: u64) -> bool { c.here.any({ k => k != at && are_alike(a.look, at, k) }) }
 
 priv fn Side.width(s: Side, i: u64) -> f64 { (s.look.seen[i].node.frame ?? Rect {}).width }
+
+priv fn Side.height(s: Side, i: u64) -> f64 { (s.look.seen[i].node.frame ?? Rect {}).height }
 
 priv fn count_kept(now: Vec<str>, then: Vec<str>) -> u64 {
     let n: u64 = 0
@@ -385,147 +452,210 @@ priv fn count_kept(now: Vec<str>, then: Vec<str>) -> u64 {
 priv fn Side.own(s: Side, others: Vec<u64>, at: u64) -> Vec<str> {
     let around: Map<str, bool> = Map.new()
     for k in others { if k != at { for w in s.words[k..s.look.end(k)] { around.insert(w.clone(), true) } } }
-    let out: Vec<str> = []
-    for w in s.words[at..s.look.end(at)] { if !w.is_empty() && !around.contains(w) && !out.contains(w) { out.push(w.clone()) } }
+    [w.clone() for w in s.words[at..s.look.end(at)] if !w.is_empty() && !around.contains(w)]
+}
+
+/// What the nearest things above and below it tell that are there in both looks. Between those,
+/// everything was in sight.
+priv fn between_others(a: Side, b: Side, c: Both, at: u64) -> Place {
+    let p = neighbour(a.look, c.pairs, at, true) ?? return .Unknown
+    let q = neighbour(a.look, c.pairs, at, false) ?? return .Unknown
+    if !is_first(b.look, p.1, q.1) { return .Unknown }
+    let was = between(b.look, c.there, p.1, q.1)
+    if sum_in(b, was) > 0 { return .Unknown }
+    // If it was there already, it may have scrolled inside, like a shelf.
+    let stayed = if a.twin(b, at) is .Some(m) { was.contains(m) } else { false }
+    // They can be what's above and below a whole list, like a title and a field. So either there
+    // was nothing else between them, and they've moved together. Or they're rows themselves.
+    if !(was.is_empty() && have_moved_alike(a, b, p, q)) && !are_rows(a, c, p.0, q.0) { return .Unknown }
+    if stayed { .Same } else { .Empty }
+}
+
+/// What's neither above the first of two things nor below the second one.
+priv fn between(l: Look, all: Vec<u64>, i: u64, j: u64) -> Vec<u64> {
+    [k for k in all if k != i && k != j && !is_higher(l, k, i) && !is_higher(l, j, k)]
+}
+
+/// Whether one thing is above another on screen, in any column.
+priv fn is_higher(l: Look, i: u64, j: u64) -> bool {
+    let f = l.seen[i].node.frame ?? return false
+    let g = l.seen[j].node.frame ?? return false
+    is_above(f, g)
+}
+
+/// Of these, the nearest one above element `i`, or below it.
+priv fn neighbour(l: Look, all: Vec<(u64, u64)>, i: u64, up: bool) -> Option<(u64, u64)> {
+    let out: Option<(u64, u64)> = .None
+    for p in all {
+        if !(if up { is_first(l, p.0, i) } else { is_first(l, i, p.0) }) { continue }
+        if out is .Some(x) { if if up { !is_first(l, x.0, p.0) } else { !is_first(l, p.0, x.0) } { continue } }
+        out = .Some(p)
+    }
     out
 }
 
-/// Whether it's between two rows that are there in both looks. Between those, everything was
-/// in sight, and nothing said the text.
-priv fn is_between(a: Side, b: Side, c: Both, at: u64) -> bool {
-    let above: Option<(u64, u64)> = .None
-    let below: Option<(u64, u64)> = .None
-    for p in c.pairs {
-        if !are_alike(a.look, at, p.0) { continue }
-        // The nearest one on either side.
-        if is_first(a.look, p.0, at) { if above is .Some(x) { if is_first(a.look, x.0, p.0) { above = .Some(p) } } else { above = .Some(p) } }
-        if is_first(a.look, at, p.0) { if below is .Some(x) { if is_first(a.look, p.0, x.0) { below = .Some(p) } } else { below = .Some(p) } }
-    }
-    let .Some(p) = above else { return false }
-    let .Some(q) = below else { return false }
-    if !is_first(b.look, p.1, q.1) { return false }
-    // The first one can be a date that stays there while the others scroll. So either both have
-    // moved together, or there's another one behind each.
-    if !has_moved(a, b, p) || !have_moved_alike(a, b, p, q) {
-        if !c.here.any({ k => is_first(a.look, k, p.0) && are_alike(a.look, at, k) }) || !c.here.any({ k => is_first(a.look, q.0, k) && are_alike(a.look, at, k) }) { return false }
-    }
-    let f = b.look.seen[p.1].node.frame ?? return false
-    !c.there.any({ k => count_in(b.look, b.marks, k) > 0 && is_in_column(f, b.look.seen[k].node.frame ?? f) && !is_first(b.look, k, p.1) && !is_first(b.look, q.1, k) })
+/// Whether two things are rows of a list. There's another one behind each, and all of them are
+/// built alike, and just as far apart.
+priv fn are_rows(a: Side, c: Both, above: u64, below: u64) -> bool {
+    let first = nearest(a.look, c.here, above, above, true) ?? return false
+    let last = nearest(a.look, c.here, below, above, false) ?? return false
+    let built = a.look.built(first)
+    is_near(a.look.space(first, above), a.look.space(below, last)) && [above, below, last].all({ k => a.look.built(k) == built })
 }
 
-/// Whether nothing around it has moved, and nothing was at its place, or one thing that has given
-/// way to it, like "Saving…" to "Saved". If two rows have, it can just as well be another part
-/// of the same list.
-priv fn is_quiet(a: Side, b: Side, c: Both, at: u64, was: Option<u64>) -> bool {
-    if c.stayed().any({ p => has_moved(a, b, p) }) || sum_in(a, c.new) <= sum_in(b, c.old) { return false }
+/// Of these places, the nearest one above element `i`, or below it, that's as alike as a row of
+/// the list that `at` is in.
+priv fn nearest(l: Look, places: Vec<u64>, i: u64, at: u64, up: bool) -> Option<u64> {
+    let out: Option<u64> = .None
+    for k in places {
+        if !are_alike(l, at, k) || !(if up { is_first(l, k, i) } else { is_first(l, i, k) }) { continue }
+        if out is .Some(x) { if if up { !is_first(l, x, k) } else { !is_first(l, k, x) } { continue } }
+        out = .Some(k)
+    }
+    out
+}
+
+/// How much room there is between two things, one above the other.
+priv fn Look.space(l: Look, i: u64, j: u64) -> f64 {
+    let f = l.seen[i].node.frame ?? Rect {}
+    let g = l.seen[j].node.frame ?? Rect {}
+    g.y - f.bottom()
+}
+
+/// What element `i` is made of. If it's only one thing, that says little, and its height counts
+/// as well.
+priv fn Look.built(l: Look, i: u64) -> str {
+    let roles = [x.node.role.clone() for x in l.seen[i..l.end(i)]]
+    if roles.len() <= 2 { roles.push("${(l.seen[i].node.frame ?? Rect {}).height.round().to_i64()}") }
+    std.text.join(roles, " ")
+}
+
+/// Whether nothing around it has scrolled, and nothing was at its place. Or one thing has given way
+/// to others, like "Saving…" to "Saved", or a whole list to "Nothing found". If two rows have, it
+/// can just as well be another part of the same list.
+priv fn is_quiet(a: Side, b: Side, c: Both, at: u64) -> bool {
+    if sum_in(a, c.new) <= sum_in(b, c.old) { return false }
+    // A list next to it can change at the same time.
+    let apart = [k for k in c.new if k != at && is_apart(a, b, k)]
+    let new = [k for k in c.new if !apart.contains(k)]
+    let old = [m for m in c.old if !apart.any({ k => a.look.seen[k].handle == b.look.seen[m].handle })]
+    if c.stayed().any({ p => has_moved(a, b, p) }) && !(new.len() == 1 && old.len() == 1 && has_only_grown(a, b, c, (new[0], old[0]))) { return false }
     // What's cut off can be a high row that fills the whole list.
-    if !c.new.all({ k => is_all_in_sight(a, c.i, k) }) { return false }
-    if c.old.is_empty() { return true }
-    let in_list = c.new.any({ k => c.stayed().any({ p => are_alike(a.look, k, p.0) }) }) || c.old.any({ m => c.stayed().any({ p => are_alike(b.look, m, p.1) }) })
-    if c.new.len() == 1 && c.old.len() == 1 {
-        let (k, m) = (c.new[0], c.old[0])
-        // The first or the last row in sight can have been deleted, and the next one is there now.
-        // Texts are seldom rows by themselves.
-        if in_list && a.look.seen[at].node.role != "AXStaticText" { return was == .Some(m) && has_one_change(a, b, c, at, m) }
-        return is_small(a, k) || (same_kind(a.look.seen[k].node, b.look.seen[m].node) && is_all_in_sight(b, c.j, m))
-    }
-    // A few words like "Nothing found" have taken the place of a whole list, or the other way
-    // round.
-    if in_list || !c.old.all({ m => is_all_in_sight(b, c.j, m) }) { return false }
-    (c.new.len() == 1 && is_small(a, c.new[0])) || (c.old.len() == 1 && is_small(b, c.old[0]))
+    if !new.all({ k => is_all_in_sight(a, c.i, k) }) { return false }
+    if old.is_empty() { return true }
+    // When the last row in sight is deleted, the next one comes up, or what's below the list.
+    if new.any({ k => is_one_of(a, c.here, k, [p.0 for p in c.stayed()]) }) || old.any({ m => is_one_of(b, c.there, m, [p.1 for p in c.stayed()]) }) { return false }
+    old.all({ m => is_all_in_sight(b, c.j, m) }) && (new.len() == 1 || old.len() == 1)
 }
 
-priv fn has_two_of_a_kind(s: Side, all: Vec<u64>) -> bool { all.any({ k => all.any({ n => n != k && same_kind(s.look.seen[k].node, s.look.seen[n].node) }) }) }
-
-/// Whether a row says the same as before except for one thing. And some of that is only in this
-/// row.
-priv fn has_one_change(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
-    let now = [w.clone() for w in a.words[at..a.look.end(at)] if !w.is_empty()]
-    let then = [w.clone() for w in b.words[m..b.look.end(m)] if !w.is_empty()]
-    without(now, then).len() <= 1 && without(then, now).len() <= 1 && count_kept(a.own(c.here, at), b.own(c.there, m)) > 0
+/// Whether something is as alike to one of these as the rows of a list. That's in another line, with
+/// as many others next to it. A text by itself is seldom a row.
+priv fn is_one_of(s: Side, all: Vec<u64>, i: u64, others: Vec<u64>) -> bool {
+    let n = s.count_in_line(all, i)
+    if n == 1 && s.look.seen[i].node.role == "AXStaticText" { return false }
+    others.any({ k => are_alike(s.look, i, k) && !is_same_line(s.look, i, k) && s.count_in_line(all, k) == n })
 }
+
+priv fn Side.count_in_line(s: Side, all: Vec<u64>, i: u64) -> u64 { [k for k in all if k == i || is_same_line(s.look, i, k)].len() }
 
 /// The part of a list that element `at` is in, from the nearest thing before it that's there in
 /// both looks to the nearest one after it. That's `start..end` in the first look, and `from..to`
-/// in the other one. `first` and `last` say whether it goes up to the beginning or the end.
-@derive(Copy)
-priv struct Gap { me: u64, start: u64, end: u64, from: u64, to: u64, first: bool = true, last: bool = true }
+/// in the other one. `before` and `after` are these two, if there are any.
+priv struct Gap {
+    me: u64, start: u64, end: u64, from: u64, to: u64
+    before: Option<(u64, u64)> = .None, after: Option<(u64, u64)> = .None
+}
 
-/// `.None` if anything that's in this gap in the other look has been out of sight, and isn't
-/// any more.
+/// `.None` if anything in this gap of the other look was out of sight.
 priv fn gap(a: Side, b: Side, c: Both, at: u64) -> Option<Gap> {
     let .Some(here) = a.look.seen[c.i].order else { return .None }
     let .Some(there) = b.look.seen[c.j].order else { return .None }
     let me = here.handles.index_of(a.look.seen[at].handle) ?? return .None
     let g = Gap { me, start: 0, end: here.handles.len(), from: 0, to: there.handles.len() }
     for p in c.pairs {
-        let n = here.handles.index_of(a.look.seen[p.0].handle) ?? return .None
-        let k = there.handles.index_of(b.look.seen[p.1].handle) ?? return .None
-        if n < me && n >= g.start { g.first = false; g.start = n + 1; g.from = k + 1 }
-        if n > me && n < g.end { g.last = false; g.end = n; g.to = k }
+        let (n, k) = (here.handles.index_of(a.look.seen[p.0].handle) ?? return .None, there.handles.index_of(b.look.seen[p.1].handle) ?? return .None)
+        if n < me && n >= g.start { g.before = .Some(p); g.start = n + 1; g.from = k + 1 }
+        if n > me && n < g.end { g.after = .Some(p); g.end = n; g.to = k }
     }
     // There's more at that end, and we don't know what.
-    if (g.first && there.from > 0) || (g.last && there.from + there.handles.len() < there.total) || g.from > g.to { return .None }
-    for h in there.handles[g.from..g.to] { if !b.place.contains(h) && (a.place.contains(h) || !here.handles.contains(h)) { return .None } }
+    if (g.before.is_none() && there.from > 0) || (g.after.is_none() && there.from + there.handles.len() < there.total) || g.from > g.to { return .None }
+    if there.handles[g.from..g.to].any({ h => !b.place.contains(h) }) { return .None }
     .Some(g)
+}
+
+/// Whether it comes after what was the last row of a list, or before the first one. Many lists name
+/// only a few rows more than what's in sight. If this one still names a row that it has scrolled
+/// past, it would have named the next one before.
+priv fn is_next(a: Side, b: Side, c: Both, g: Gap) -> bool {
+    if !a.later || g.from != g.to { return false }
+    let .Some(here) = a.look.seen[c.i].order else { return false }
+    let .Some(there) = b.look.seen[c.j].order else { return false }
+    if !names_in_order(a, b, c, 0, here.handles.len(), 0, there.handles.len()) { return false }
+    for p in [g.before, g.after] {
+        let .Some(row) = p else { continue }
+        if a.look.seen[row.0].handle != b.look.seen[row.1].handle || !has_moved(a, b, row) || !is_all_in_sight(b, c.j, row.1) { continue }
+        let n = here.handles.index_of(a.look.seen[row.0].handle) ?? continue
+        if (if n < g.me { here.handles[..n] } else { here.handles[n..] }).any({ h => !a.place.contains(h) && b.place.contains(h) }) { return true }
+    }
+    false
 }
 
 /// Whether the list also names its rows that are out of sight, or counts them, and there was
 /// none at this place.
-priv fn is_listed(a: Side, b: Side, c: Both, g: Gap, at: u64) -> bool {
+priv fn is_listed(a: Side, b: Side, c: Both, g: Gap) -> bool {
     let .Some(here) = a.look.seen[c.i].order else { return false }
     let .Some(there) = b.look.seen[c.j].order else { return false }
-    if c.pairs.is_empty() || !names_rows(a, b, c, g, here, there) || uses_rows_again(a, b, c) { return false }
-    if there.handles[g.from..g.to].any({ h => !b.place.contains(h) }) { return false }
-    // Something new that's out of sight can be at any end. Not every list puts it there.
-    if b.later && there.handles.any({ h => !b.place.contains(h) && !here.handles.contains(h) }) { return false }
-    // Some lists name only what comes next in the direction that they've last scrolled in.
-    let beyond = if g.last { here.handles[g.me + 1..].to_vec() } else if g.first { here.handles[..g.me].to_vec() } else { [] }
-    if beyond.any({ h => !a.place.contains(h) && !there.handles.contains(h) }) { return false }
-    // It has to name them in the same order as on screen.
-    let f = a.look.seen[at].node.frame ?? return false
-    if are_mixed_up(a.look, c.here, f) || are_mixed_up(b.look, c.there, f) { return false }
-    let now = here.handles[g.start..g.end].to_vec()
-    let then = there.handles[g.from..g.to].to_vec()
-    let old = [m for m in c.old if then.contains(b.look.seen[m].handle)]
-    !has_two_of_a_kind(b, old) && sum_in(a, [k for k in c.new if now.contains(a.look.seen[k].handle)]) > sum_in(b, old)
+    if here.total > here.handles.len() { return names_in_order(a, b, c, 0, here.handles.len(), 0, there.handles.len()) }
+    // It can belong to what's before it or to what's after it, so both have to do that. What hasn't
+    // moved while others have isn't a part of the list.
+    let moved = [p ?? continue for p in [g.before, g.after] if p is .Some(q) && has_moved(a, b, q)]
+    !moved.is_empty() && moved.all({ p => is_named(a, b, c, g, p, here, there) })
 }
 
-/// Whether the list uses the same elements for other rows. Then it doesn't matter which ones it
-/// names. Either another one says now what one said before, or several say something else
-/// entirely.
-priv fn uses_rows_again(a: Side, b: Side, c: Both) -> bool {
-    if c.pairs.any({ p => a.look.seen[p.0].handle != b.look.seen[p.1].handle && (b.place.contains(a.look.seen[p.0].handle) || a.place.contains(b.look.seen[p.1].handle)) }) { return true }
-    let n: u64 = 0
-    for k in c.new {
-        let m = b.place.get_cloned(a.look.seen[k].handle) ?? continue
-        if !c.old.contains(m) { continue }
-        let now = a.own(c.here, k)
-        let then = b.own(c.there, m)
-        if count_kept(now, then) * 2 <= std.num.max(now.len(), then.len()) { n += 1 }
+/// Whether that's so for the list that row `row` is in. Everything in there has moved together,
+/// and what's above and below the list hasn't.
+priv fn is_named(a: Side, b: Side, c: Both, g: Gap, row: (u64, u64), here: Order, there: Order) -> bool {
+    let (first, last, from, to) = (0u64, here.handles.len(), 0u64, there.handles.len())
+    let both = c.stayed()
+    for k in c.new { if a.twin(b, k) is .Some(m) { if c.old.contains(m) { both.push((k, m)) } } }
+    for p in both {
+        if have_moved_alike(a, b, p, row) { continue }
+        let (n, k) = (here.handles.index_of(a.look.seen[p.0].handle) ?? continue, there.handles.index_of(b.look.seen[p.1].handle) ?? continue)
+        if n < g.me { first = std.num.max(first, n + 1); from = std.num.max(from, k + 1) } else { last = std.num.min(last, n); to = std.num.min(to, k) }
     }
-    n > 1
+    // Some lists name only a few more than what's in sight, and drop others when they scroll. So
+    // there have to be as many as before on both sides.
+    if first > g.start || from > g.from || last < g.end || to < g.to || g.start - first != g.from - from || last - g.end != to - g.to { return false }
+    // One was in sight and isn't any more, or the other way round. A single one that's hidden all
+    // the time can be there for something else, like loading more.
+    let hidden = [h for h in there.handles[from..to] if !b.place.contains(h)]
+    let moved = there.handles[from..to].any({ h => here.handles.contains(h) && b.place.contains(h) != a.place.contains(h) })
+    (moved || hidden.len() > 1) && names_in_order(a, b, c, first, last, from, to)
 }
 
-/// Whether the list around a gap names rows that are out of sight. What hasn't moved while
-/// others have isn't part of it, like what's above and below the list.
-priv fn names_rows(a: Side, b: Side, c: Both, g: Gap, here: Order, there: Order) -> bool {
-    if here.total > here.handles.len() || there.total > there.handles.len() { return true }
-    let from: u64 = 0
-    let to = there.handles.len()
-    for p in c.pairs {
-        if has_moved(a, b, p) { continue }
-        let k = there.handles.index_of(b.look.seen[p.1].handle) ?? continue
-        if k < g.from { from = std.num.max(from, k + 1) } else { to = std.num.min(to, k) }
+/// Whether it names them in the same order as on screen, as far as they're in sight.
+priv fn names_in_order(a: Side, b: Side, c: Both, first: u64, last: u64, from: u64, to: u64) -> bool {
+    let .Some(here) = a.look.seen[c.i].order else { return false }
+    let .Some(there) = b.look.seen[c.j].order else { return false }
+    !are_mixed_up(a.look, [a.place.get(h) ?? continue for h in here.handles[first..last]]) && !are_mixed_up(b.look, [b.place.get(h) ?? continue for h in there.handles[from..to]])
+}
+
+/// Whether others have moved only because one thing has become wider or higher, or the other way
+/// round: what's before it along with where it begins, and what's after it along with where it
+/// ends. So it's still at its place between them.
+priv fn has_only_grown(a: Side, b: Side, c: Both, p: (u64, u64)) -> bool {
+    let f = a.look.seen[p.0].node.frame ?? return false
+    let g = b.look.seen[p.1].node.frame ?? return false
+    let (left, right) = (f.x - g.x, f.x + f.width - g.x - g.width)
+    let (up, down) = (f.y - g.y, f.bottom() - g.bottom())
+    for q in c.stayed() {
+        let d = shift(a, b, q) ?? return false
+        let h = b.look.seen[q.1].node.frame ?? return false
+        let x = if h.bottom() <= g.y + 1.0 || h.y >= g.bottom() - 1.0 { 0.0 } else if h.x < g.x { left } else { right }
+        let y = if h.bottom() <= g.y + 1.0 { up } else if h.y >= g.bottom() - 1.0 { down } else { 0.0 }
+        if !is_near(d.0, x) || !is_near(d.1, y) { return false }
     }
-    let hidden: u64 = 0
-    for h in there.handles[from..to] {
-        // It was in sight and isn't any more, or the other way round.
-        if here.handles.contains(h) && b.place.contains(h) != a.place.contains(h) { return true }
-        if !b.place.contains(h) { hidden += 1 }
-    }
-    // A single one can be there for something else, like loading more.
-    hidden > 1
+    true
 }
 
 /// Whether it has made room for itself, like a line on top that pushes down the whole page, or a
@@ -569,7 +699,7 @@ priv fn Look.area(l: Look, i: u64) -> Rect {
     let at = i
     while true {
         // Something without a size of its own doesn't cut anything off.
-        if l.seen[at].node.frame is .Some(f) { if !l.seen[at].hollow && !f.is_empty() { out = out.within(f) } }
+        if l.seen[at].node.frame is .Some(f) { if !f.is_empty() { out = out.within(f) } }
         if at == 0 { return out }
         at = l.seen[at].parent
     }
@@ -609,11 +739,12 @@ priv fn is_small(s: Side, i: u64) -> bool { [k for k in i..s.look.end(i) if !s.w
 
 priv fn same_kind(a: Node, b: Node) -> bool { a.role == b.role && a.subrole == b.subrole }
 
-/// Whether two things are as alike as the rows of a list.
+/// Whether two things are as alike as the rows of a list. Some rows are only as wide as what they
+/// say, and either on the left or on the right. So they're in line there, or built alike.
 priv fn are_alike(l: Look, i: u64, j: u64) -> bool {
     let f = l.seen[i].node.frame ?? return false
     let g = l.seen[j].node.frame ?? return false
-    same_kind(l.seen[i].node, l.seen[j].node) && is_near(f.x, g.x) && is_near(f.width, g.width)
+    same_kind(l.seen[i].node, l.seen[j].node) && (is_near(f.x, g.x) || is_near(f.x + f.width, g.x + g.width) || l.built(i) == l.built(j))
 }
 
 /// Whether one thing is above another on screen, or to the left of it in the same line. It may
@@ -621,9 +752,11 @@ priv fn are_alike(l: Look, i: u64, j: u64) -> bool {
 priv fn is_first(l: Look, i: u64, j: u64) -> bool {
     let f = l.seen[i].node.frame ?? return false
     let g = l.seen[j].node.frame ?? return false
-    if is_in_column(f, g) { return f.y + f.height <= g.y + std.num.min(f.height, g.height) / 4.0 }
+    if is_in_column(f, g) { return is_above(f, g) }
     f.y < g.y + g.height && g.y < f.y + f.height && f.x < g.x
 }
+
+priv fn is_above(f: Rect, g: Rect) -> bool { f.bottom() <= g.y + std.num.min(f.height, g.height) / 4.0 }
 
 priv fn is_in_column(f: Rect, g: Rect) -> bool { f.x < g.x + g.width && g.x < f.x + f.width }
 
@@ -631,23 +764,18 @@ priv fn lies_over(l: Look, i: u64, j: u64) -> bool {
     if i == j { return false }
     let f = l.seen[i].node.frame ?? return false
     let g = l.seen[j].node.frame ?? return false
-    is_in_column(f, g) && f.y < g.y + g.height && g.y < f.y + f.height && !is_first(l, i, j) && !is_first(l, j, i)
+    is_in_column(f, g) && !is_above(f, g) && !is_above(g, f)
 }
 
 /// Whether a list names its rows in another order than the one on screen, as some do once
-/// they've scrolled. Only the column counts that `f` is in.
-priv fn are_mixed_up(l: Look, rows: Vec<u64>, f: Rect) -> bool {
+/// they've scrolled.
+priv fn are_mixed_up(l: Look, rows: Vec<u64>) -> bool {
     let down = false
     let up = false
-    let last: Option<u64> = .None
-    for k in rows {
-        let .Some(g) = l.seen[k].node.frame else { continue }
-        if !is_in_column(f, g) { continue }
-        if last is .Some(m) {
-            down = down || is_first(l, m, k)
-            up = up || is_first(l, k, m)
-        }
-        last = .Some(k)
+    for n in 1..rows.len() {
+        let (i, j) = (rows[n - 1], rows[n])
+        down = down || is_higher(l, i, j)
+        up = up || is_higher(l, j, i)
     }
     down && up
 }

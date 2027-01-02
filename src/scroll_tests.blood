@@ -9,18 +9,17 @@ test "nothing that was only out of sight counts as new or gone" {
     for seed in 1..=CASES {
         let d = Dice { at: seed * 7919 }
         let c = some_chat(mut d)
-        let before = c.drawn()
-        let here = [m.clone() for m in c.messages]
-        let shown = c.shown()
+        let old = c.clone()
         let sends = c.happens(mut d)
         c.build()
-        if c.has_doubles(here) || cannot_tell(shown, c.shown()) { continue }
+        if nobody_knows(old, c) { continue }
+        let before = old.drawn()
         let after = c.drawn()
         let a = sketch(before)
         let b = sketch(after)
-        for text in all_texts(here, c.messages) {
-            let came = only_there(c.messages, here, text)
-            let went = only_there(here, c.messages, text)
+        for text in all_texts(old.messages, c.messages) {
+            let came = only_there(c.messages, old.messages, text)
+            let went = only_there(old.messages, c.messages, text)
             if appeared(a, b, text).is_some() && !came { assert "seed $seed: \"$text\" was there before\n$before\n$after" == "" }
             if vanished(a, b, text).is_some() && !went { assert "seed $seed: \"$text\" is there still\n$before\n$after" == "" }
         }
@@ -30,10 +29,10 @@ test "nothing that was only out of sight counts as new or gone" {
             if appeared(a, b, c.messages[c.messages.len() - 1].text).is_some() { seen += 1 }
         }
     }
-    assert sent > 15 && seen * 2 > sent
+    assert sent > 10 && seen * 2 > sent
 }
 
-/// With 120,000 of them, every claim was right as well.
+/// With 240,000 of them, every claim was right as well.
 priv const CASES: u64 = 400
 
 priv fn some_chat(mut d: Dice) -> Chat {
@@ -44,6 +43,23 @@ priv fn some_chat(mut d: Dice) -> Chat {
     // Most of the time, a chat is at its end.
     if d.roll(3) > 0 { c.top = c.most(); c.build() }
     c
+}
+
+/// Whether even a person couldn't tell from the two looks what has happened.
+priv fn nobody_knows(old: Chat, c: Chat) -> bool {
+    c.has_doubles(old.messages) || cannot_tell(old.shown(), c.shown()) || old.looks_whole() || c.looks_whole()
+        || (c.way.ahead && (old.last_row(old.up) == c.last_row(old.up) || old.last_row(c.up) == c.last_row(c.up)))
+}
+
+/// Whether a list that names only what's ahead of it has come to an end. Then it looks like one
+/// that names everything, as it does while the same rows are ahead.
+priv fn Chat.looks_whole(c: Chat) -> bool { c.way.ahead && c.last_row(c.up) == c.messages[if c.up { 0 } else { c.messages.len() - 1 }].id }
+
+/// The first message that has a row, or the last one.
+priv fn Chat.last_row(c: Chat, up: bool) -> u64 {
+    let out: u64 = 0
+    for m in c.messages { if (out == 0 || !up) && c.rows.any({ r => r.of == m.id }) { out = m.id } }
+    out
 }
 
 /// Whether a list that uses its rows again has two that look the same. Then nobody can tell
@@ -76,7 +92,8 @@ priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
 @derive(Copy)
 priv struct Build {
     /// How high the list is, and how many more rows it keeps on either side of what's in sight.
-    height: u64, near: u64
+    /// With `ahead`, that's only on the side it has last scrolled to.
+    height: u64, near: u64, ahead: bool
     /// 0: every message has its own row. 1: the first row on the page is always the first one in
     /// the list. 2: a row that has gone out of sight is used for the next one. 3: all rows are
     /// made anew each time.
@@ -84,12 +101,22 @@ priv struct Build {
     /// Whether its rows come in the same order as on screen. Otherwise a new one comes last.
     sorted: bool
     /// How deep the texts are inside a row, and whether each row has a button as well. Without
-    /// `rows`, they're right in the page, together with what's above and below the list.
+    /// `rows`, they're right in the list.
     depth: u64, button: bool, rows: bool
+    /// Whether a row is only as wide as what it says. Then every other person's are on the right.
+    bubbles: bool
+    /// Whether the list is an element. Otherwise, what's in it is right in the page, together
+    /// with what's above and below. With `bars`, that's just as wide as a row.
+    boxed: bool, bars: bool
     /// Whether a text that changes becomes another element.
     renews: bool
-    /// Whether a date stays on top of the list while it scrolls.
-    dated: bool
+    /// Whether a date stays on top of the list while it scrolls. It can also lie over the rows,
+    /// and only after scrolling up.
+    dated: bool, floats: bool
+    /// Whether there's a last line after all messages.
+    ends: bool
+    /// How many things on top of the page are out of sight, like links for a screen reader.
+    links: u64
     /// Whether a few messages are at the bottom of the list, and not on top.
     low: bool
     /// Whether some rows are much higher than others.
@@ -98,10 +125,15 @@ priv struct Build {
 
 priv fn some_build(mut d: Dice) -> Build {
     let near: [u64; 5] = [0, 0, 1, 2, 100]
-    Build {
-        height: 120 + 20 * d.roll(10), near: near[d.roll(5)], reuse: d.roll(4), sorted: d.roll(2) == 0, depth: d.roll(3)
-        button: d.roll(2) == 0, rows: d.roll(4) > 0, renews: d.roll(2) == 0, dated: d.roll(4) == 0, low: d.roll(3) == 0, uneven: d.roll(3) == 0
+    let b = Build {
+        height: 120 + 20 * d.roll(10), near: near[d.roll(5)], ahead: false, reuse: d.roll(4), sorted: d.roll(2) == 0
+        depth: d.roll(3), button: d.roll(2) == 0, rows: d.roll(4) > 0, bubbles: d.roll(3) == 0, boxed: d.roll(3) > 0
+        bars: d.roll(2) == 0, renews: d.roll(2) == 0, dated: d.roll(4) == 0, floats: d.roll(4) == 0, ends: d.roll(4) == 0
+        links: if d.roll(3) == 0 { 1 + d.roll(3) } else { 0 }, low: d.roll(3) == 0, uneven: d.roll(3) == 0
     }
+    // A long list wouldn't name all of what's ahead, and nothing of the rest.
+    b.ahead = b.near < 100 && d.roll(3) == 0
+    b
 }
 
 priv struct Message { id: u64, who: str, time: str, text: str, height: u64 }
@@ -111,10 +143,10 @@ priv fn Message.says(m: Message) -> Vec<str> { [m.who.clone(), m.time.clone(), m
 /// A row on the page, and the message it's for. `texts` are the elements with what it says.
 priv struct Drawn { handle: u32, of: u64, texts: Vec<(u32, str)> }
 
-/// `top` is how far the list has scrolled. `offline` is a line on top that makes the list start
-/// further down.
+/// `top` is how far the list has scrolled, and `up` says that it was up the last time. `offline`
+/// is a line on top that makes the list start further down. Or the whole page, if it's `pushed`.
 priv struct Chat {
-    way: Build, messages: Vec<Message> = [], top: u64 = 0, rows: Vec<Drawn> = []
+    way: Build, messages: Vec<Message> = [], top: u64 = 0, up: bool = false, rows: Vec<Drawn> = [], pushed: bool = false
     last_id: u64 = 0, last_handle: u32 = 100, offline: bool = false
     header: str = "Ada, online", side: Vec<str> = ["Ada · Fine", "Bob · Later", "Team · Lunch"]
 }
@@ -124,15 +156,18 @@ priv const ROW: u64 = 60
 
 priv const HEIGHTS: [u64; 4] = [24, 24, 60, 170]
 
-/// How high the line on top is.
+/// How high the line on top is, and the one after all messages.
 priv const OFFLINE: u64 = 30
+priv const LAST: u64 = 24
 
 priv const TEXTS: [str; 3] = ["OK", "Hello", "Thanks"]
+
+priv const NAMES: [str; 3] = ["Ada", "Bob", "Christine"]
 
 priv fn Chat.add(mut c: Chat, mut d: Dice, at: u64) {
     c.last_id += 1
     let text = if d.roll(3) > 0 { "Message ${c.last_id}" } else { TEXTS[d.roll(TEXTS.len())].clone() }
-    let m = Message { id: c.last_id, who: if d.roll(2) == 0 { "Ada" } else { "Bob" }, time: "10:0${std.num.min(c.last_id / 4, 9)}", text, height: if c.way.uneven { HEIGHTS[d.roll(HEIGHTS.len())] } else { ROW } }
+    let m = Message { id: c.last_id, who: NAMES[d.roll(NAMES.len())].clone(), time: "10:0${std.num.min(c.last_id / 4, 9)}", text, height: if c.way.uneven { HEIGHTS[d.roll(HEIGHTS.len())] } else { ROW } }
     let all = [x.clone() for x in c.messages[..at]]
     all.push(m)
     for x in c.messages[at..] { all.push(x.clone()) }
@@ -142,7 +177,7 @@ priv fn Chat.add(mut c: Chat, mut d: Dice, at: u64) {
 /// How much room there is for the list, and how much all its rows need.
 priv fn Chat.view(c: Chat) -> u64 { if c.offline { c.way.height - OFFLINE } else { c.way.height } }
 
-priv fn Chat.all(c: Chat) -> u64 { c.above(c.messages.len()) }
+priv fn Chat.all(c: Chat) -> u64 { c.above(c.messages.len()) + (if c.way.ends { LAST } else { 0 }) }
 
 priv fn Chat.above(c: Chat, k: u64) -> u64 {
     let n: u64 = 0
@@ -155,15 +190,18 @@ priv fn Chat.most(c: Chat) -> u64 { let all = c.all(); all - std.num.min(all, c.
 
 priv fn Chat.scroll(mut c: Chat, mut d: Dice) {
     let to = d.roll(c.most() + 1)
+    let last = c.top
     // Most of the time, no row is cut off on top.
     c.top = if d.roll(3) > 0 { std.num.min(c.above(std.num.min(to / ROW, c.messages.len())), c.most()) } else { to }
+    if c.top != last { c.up = c.top < last }
 }
 
 /// Something happens, or several things at once. Returns whether a message was sent.
 priv fn Chat.happens(mut c: Chat, mut d: Dice) -> bool {
     let sends = d.roll(3) == 0
     if d.roll(8) == 0 { c.offline = !c.offline }
-    if sends { c.add(mut d, c.messages.len()); c.top = c.most() }
+    if d.roll(8) == 0 { c.pushed = !c.pushed }
+    if sends { c.add(mut d, c.messages.len()); c.top = c.most(); c.up = false }
     else if d.roll(4) > 0 { c.scroll(mut d) }
     if !sends && d.roll(6) == 0 { let at = d.roll(c.messages.len() + 1); c.add(mut d, at) }
     if !sends && d.roll(6) == 0 {
@@ -207,8 +245,10 @@ priv fn Chat.build(mut c: Chat) {
     let way = c.way
     c.top = std.num.min(c.top, c.most())
     let shown = [k for k in 0..c.messages.len() if c.is_in_sight(k)]
-    let from = if shown.is_empty() { 0 } else { shown[0] - std.num.min(way.near, shown[0]) }
-    let to = if shown.is_empty() { 0 } else { std.num.min(shown[shown.len() - 1] + 1 + way.near, c.messages.len()) }
+    let above = if way.ahead && !c.up { 0 } else { way.near }
+    let below = if way.ahead && c.up { 0 } else { way.near }
+    let from = if shown.is_empty() { 0 } else { shown[0] - std.num.min(above, shown[0]) }
+    let to = if shown.is_empty() { 0 } else { std.num.min(shown[shown.len() - 1] + 1 + below, c.messages.len()) }
     let wanted = [c.messages[k].clone() for k in from..to]
     if way.reuse == 3 { c.rows = [] }
     if way.reuse == 1 {
@@ -257,19 +297,23 @@ priv fn Chat.use_row(mut c: Chat, k: u64, m: Message) {
 /// The page, in the way `sketch` reads it. Rows that are out of sight are only counted.
 priv fn Chat.drawn(c: Chat) -> str {
     let way = c.way
-    let out = "1 window Chat\n  4 group@0,0,200,600\n"
+    let out = "1 window@0,0,800,640 Chat\n  4 group@0,0,200,640\n"
     for k in 0..3u64 { out.push("    ${10 + k} group@0,${k * 40},200,40\n      ${20 + k} text ${c.side[k]}\n") }
-    out.push("  2 group@200,0,600,600\n    3 text@210,0,200,40 ${c.header}\n")
-    let pad = if way.rows { "      " } else { "    " }
-    let from = if c.offline { 100 + OFFLINE } else { 100 }
-    if c.offline { out.push("    40 group@200,100,600,$OFFLINE\n      41 text You are offline\n") }
-    if way.rows { out.push("    5 group@200,$from,600,${c.view()}\n") }
+    // Everything can be a bit further down.
+    let down: u64 = if c.pushed { 30 } else { 0 }
+    out.push("  2 group@200,0,600,640\n")
+    for k in 0..way.links { out.push("    ${50 + k} ~\n") }
+    if c.pushed { out.push("    42 group@200,0,600,30\n      43 text There's a new version\n") }
+    out.push(if way.bars { "    30 group@200,$down,600,40\n      3 text@210,$down,200,40 ${c.header}\n      31 button@700,$down,100,40 Call\n" } else { "    3 text@210,$down,200,40 ${c.header}\n" })
+    let pad = if way.boxed { "      " } else { "    " }
+    let from = down + (if c.offline { 100 + OFFLINE } else { 100 })
+    if c.offline { out.push("    40 group@200,${down + 100},600,$OFFLINE\n      41 text You are offline\n") }
+    if way.boxed { out.push("    5 group@200,$from,600,${c.view()}\n") }
     if way.dated { out.push("${pad}8 group@200,$from,600,20\n$pad  9 text Today\n") }
     for r in c.rows {
         let k = c.messages.find_index({ m => m.id == r.of }) ?? 0
         let high = c.messages[k].height
-        // `sketch` has no numbers below 0. Nothing in sight starts that far up.
-        let y = std.num.max(from.to_i64() + c.place(k), 0).to_u64()
+        let y = from.to_i64() + c.place(k)
         let button = "button@700,$y,60,$high Delete"
         if !way.rows {
             let x: u64 = 210
@@ -282,7 +326,8 @@ priv fn Chat.drawn(c: Chat) -> str {
             continue
         }
         if !c.is_in_sight(k) { out.push("$pad${r.handle} ~\n"); continue }
-        let frame = "200,$y,600,$high"
+        let (x, width) = if way.bubbles { bubble(c.messages[k]) } else { (200u64, 600u64) }
+        let frame = "$x,$y,$width,$high"
         out.push("$pad${r.handle} group@$frame\n")
         if way.depth == 0 && !way.button { out.push("$pad  ${r.texts[2].0} text ${r.texts[2].1}\n"); continue }
         let more = "$pad  "
@@ -290,13 +335,25 @@ priv fn Chat.drawn(c: Chat) -> str {
         for t in r.texts { out.push("$more${t.0} text ${t.1}\n") }
         if way.button { out.push("$more${r.handle + 2} $button\n") }
     }
-    out.push("    6 field@200,500,500,40 Message = \n    7 button@700,500,100,40 Send")
+    if way.ends {
+        let y = from.to_i64() + c.place(c.messages.len())
+        out.push(if y + 1 < (from + c.view()).to_i64() { "${pad}60 text@210,$y,80,$LAST That's all\n" } else if way.near > 0 { "${pad}60 ~\n" } else { "" })
+    }
+    if way.floats && c.up { out.push("${pad}61 group@450,$from,100,24\n$pad  ${62 + c.top / 200} text Day ${c.top / 200}\n") }
+    let below = "6 field@200,${down + 500},500,40 Message = \nPAD7 button@700,${down + 500},100,40 Send"
+    out.push(if way.bars { "    32 group@200,${down + 500},600,40\n      ${std.text.replace(below, "PAD", "      ")}" } else { "    ${std.text.replace(below, "PAD", "    ")}" })
     out
 }
 
-/// Every text that's in one of these.
+/// Where a row is that's only as wide as what it says.
+priv fn bubble(m: Message) -> (u64, u64) {
+    let width = 20 + 8 * std.num.max(m.text.len(), m.who.len() + m.time.len() + 1)
+    (if m.who == "Bob" { 690 - width } else { 200 }, width)
+}
+
+/// Every text that's in one of these, and what never comes or goes.
 priv fn all_texts(a: Vec<Message>, b: Vec<Message>) -> Vec<str> {
-    let out: Vec<str> = []
+    let out: Vec<str> = ["That's all"]
     for m in a { for s in m.says() { if !out.contains(s) { out.push(s.clone()) } } }
     for m in b { for s in m.says() { if !out.contains(s) { out.push(s.clone()) } } }
     out

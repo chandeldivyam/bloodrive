@@ -4,7 +4,7 @@ namespace bloodrive
 /// later process that got the same id.
 pub struct App { pid: i32, started: u64, name: str }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Rect { x: f64 = 0.0, y: f64 = 0.0, width: f64 = 0.0, height: f64 = 0.0 }
 
 /// An element as macOS describes it. `.None` always means that it doesn't say.
@@ -120,6 +120,8 @@ pub struct Seen {
     address: str = ""
     /// Which entries of a list are selected, whether they're in sight or not.
     chosen: Vec<u32> = []
+    /// It wasn't the same in the look right before this one.
+    moving: bool = false
 }
 
 /// The things inside an element, one after the other. Of a long list, we may only know a

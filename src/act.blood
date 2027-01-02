@@ -238,23 +238,23 @@ priv fn looks_before(shown: Look, p: Plan, c: Command) -> Before needs { Ax, std
     Before { front, behind: if under.is_some() { looks_at(shown, under)? } else { [] } }
 }
 
-/// Looks at what's in front, or at this window behind it, until two looks in a row say the
+/// Looks at what's in front, or at this window behind it, until two looks in a row are the
 /// same. Then that's how it was between them, so the last one will do. An app can change while
 /// we're looking, and then a look is partly older than the rest. Some never stop changing, and
 /// then it takes all of these looks to know what was there.
 priv fn looks_at(shown: Look, under: Option<u32>) -> Vec<Look> needs { Ax, std.sys.Clock } fails { Refused } {
     let out: Vec<Look> = []
-    let last = if under.is_none() { phrases(shown) } else { [] }
     while out.len() <= MORE_LOOKS {
         // If the window behind can't be read, nothing in it can be called new.
         let l = if under.is_none() { look_before(shown)? } else { match try look_once(shown, under) { .Ok(l) => l, .Err(_) => return [] } }
-        let now = phrases(l)
-        if now == last && (under.is_none() || !out.is_empty()) { return [l] }
-        last = now
+        let same = if !out.is_empty() { is_same_look(out[out.len() - 1], l) } else { under.is_none() && is_same_look(shown, l) }
+        if same { return [l] }
         out.push(l)
     }
     out
 }
+
+priv fn is_same_look(a: Look, b: Look) -> bool { b.is_still(a) && phrases(a) == phrases(b) }
 
 priv fn look_before(shown: Look) -> Look needs { Ax, std.sys.Clock } fails { Refused } {
     let front = see(shown.app.pid, Limits { answer_ms: 1500, states_ms: 1000 }) catch { e => fail Refused { why: explain(e) } }
@@ -372,8 +372,8 @@ priv fn stop_words(why: Stop) -> str {
 priv struct Later {
     /// The last look, or why there's none.
     look: Option<Look> = .None, lost: Option<SeeError> = .None
-    /// How it proves what was expected, and whether the look before it did so, too.
-    came: Option<str> = .None, twice: bool = false
+    /// How it proves what was expected, and how it does so together with the look before it.
+    came: Option<str> = .None, sure: Option<str> = .None
     /// What the target says about its state is only the browser's guess.
     guess: bool = false
 }
@@ -403,26 +403,28 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         if got.guess { state = .None }
         let seen: Option<str> = .None
         if c.expect.is_none() { if state is .Some(s) { seen = .Some("$s.") } }
+        // An app can change while we're looking at it. Then a row that we've read before that
+        // seems to have stayed, and the next one to be new. So two looks in a row have to say it,
+        // and only what's the same in both of them can prove it.
+        let once = false
         if !before.front.is_empty() {
             match try look_once(shown, .None) {
                 .Ok(l) => {
                     if c.expect is .Some(e) {
                         let came = proven(before, l, e)
-                        seen = enough(c, state, came, before, l, e)
-                        got.twice = came.is_some() && got.came.is_some()
+                        got.sure = .None
+                        if came.is_some() && got.came.is_some() { if got.look is .Some(last) { got.sure = proven(before, l.without_moving(last), e) } }
+                        once = enough(c, state, came, before, l, e).is_some()
+                        if once && found { seen = enough(c, state, got.sure, before, l, e) }
                         got.came = came
                     }
                     let now = phrases(l)
                     if now != list { list = now; changed = .Some(timer.elapsed_ms()) }
                     got.look = .Some(l.clone())
                 }
-                .Err(e) => { got.look = .None; got.lost = .Some(e); got.came = .None; got.twice = false }
+                .Err(e) => { got.look = .None; got.lost = .Some(e); got.came = .None; got.sure = .None }
             }
         }
-        // An app can change while we're looking at it. Then a row that we've read before that
-        // seems to have stayed, and the next one to be new. So two looks in a row have to say it.
-        let once = c.expect.is_some() && seen.is_some() && !found
-        found = seen.is_some()
         // Only what happens before the person touches anything counts, so this comes last. If we
         // couldn't hear them for a moment, nothing more goes out. But once we can hear them
         // again, we know whether they've touched anything, so it's worth looking on.
@@ -432,11 +434,14 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         if why is .Some(w) { if w != .Silence || (silent && now >= limit + DEAF_MS) { return .Unclear("${stop_words(w)} `${c.short()}` had already been sent.") } }
         if got.lost == .Some(.NoApp) { break }
         if !silent {
-            if !once { if seen is .Some(how) { return .Worked("$how (${since(call)} ms)") } }
-            if never && got.twice && right { break }
+            if seen is .Some(how) { return .Worked("$how (${since(call)} ms)") }
+            if never && got.sure.is_some() && right { break }
             if blind { if changed is .Some(at) { if now - at >= CALM_MS { break } } }
         }
-        if once { continue }
+        // The second look comes right after the first one.
+        let first = once && !found
+        found = once
+        if first { continue }
         if now >= limit && !silent { break }
         // Looking keeps the app busy, so there's a longer pause each time.
         std.time.sleep(std.time.millis(std.num.min(5 + now / 10, 100).to_i64()))
@@ -550,7 +555,7 @@ priv fn so_far(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> 
         if got.lost is .Some(e) { out.push(" ${if e is .NoApp { "${inert(shown.app.name, MOST_NAME)} has quit." } else { explain(e) }}") }
         return out
     }
-    if c.expect is .Some(e) { out.push(if got.twice { " ${capital(got.came ?? "")}" } else { " ${quoted(e.text, MOST_NAME)} ${missed(e, before.front, after)}." }) }
+    if c.expect is .Some(e) { out.push(if got.sure is .Some(how) { " ${capital(how)}" } else { " ${quoted(e.text, MOST_NAME)} ${missed(e, before.front, after)}." }) }
     let last = before.front[before.front.len() - 1]
     if !last.is_complete() || !after.is_complete() { out.push(" I can't read all of the window.") }
     out.push(" ${changes(last, after)}")

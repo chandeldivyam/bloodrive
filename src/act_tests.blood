@@ -17,6 +17,8 @@ pub enum Change {
     Select(u32), Deselect(u32), Focus(u32)
     /// It's inside another element now.
     Move(u32, u32)
+    /// It's this far from the top of the window now.
+    Slide(u32, f64)
     /// It shows another page now.
     Visit(u32, str)
     /// A window with this number comes up, at this layer, fades, or goes away.
@@ -75,6 +77,7 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Deselect(h) => r.f.els[h.to_u64()].node.selected = false
         .Focus(h) => r.f.focus(h)
         .Move(h, to) => r.f.els[h.to_u64()].within = to
+        .Slide(h, y) => if r.f.els[h.to_u64()].node.frame is .Some(f) { r.f.els[h.to_u64()].node.frame = .Some(Rect { y, ..f }) }
         .Visit(h, address) => r.f.els[h.to_u64()].address = address.clone()
         .Window(number, layer) => r.f.shown.push(OnScreen { number, layer, frame: Rect { width: 300.0, height: 200.0 } })
         .Fade(number) => for i in 0..r.f.shown.len() { if r.f.shown[i].number == number { r.f.shown[i].alpha = 0.5 } }
@@ -739,6 +742,23 @@ test "an app can change while we're looking at it" {
             p.look()?
             std.time.sleep(std.time.millis(40))
             assert p.tell("press {Send} expect \"Hi Ada\"", false)?.starts_with("Unclear: ")
+        }
+    }
+}
+
+test "what's still moving doesn't count yet" {
+    // Each look finds it further down, until it rests there, or is gone again.
+    for stays in [true, false] {
+        let f = using("Chat")
+        let send = f.pressable(1, "AXButton", "Send")
+        let sent = f.hide(f.text(1, "Sent"))
+        let does: Vec<Reaction> = [on(send, "AXPress", 10, [.Show(sent)])]
+        for n in 1..=10u64 { does.push(on(sent, "next read", 0, [.Slide(sent, n.to_f64() * 10.0)])) }
+        if !stays { does.push(on(sent, "next read", 0, [.Hide(sent)])) }
+        provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+            let p = Person {}
+            let said = p.say("press {Send} expect \"Sent\"")?
+            if stays { assert said == "Worked: \"Sent\" appeared." } else { assert said.starts_with("Unclear: ") }
         }
     }
 }
