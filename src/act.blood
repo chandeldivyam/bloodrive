@@ -28,15 +28,23 @@ pub struct Times {
 /// The one way to do it, chosen before anything is sent.
 priv enum Way {
     Press
-    /// A native row can't be pressed, only selected.
-    Select
+    /// Selects an entry of a native list. Pressing it could do something else: in Reminders,
+    /// that ticks it off.
+    Select(Pick)
     Fill(str)
     /// Opens a popup and picks this choice.
     Choose(str)
 }
 
-/// What the target itself says if it worked.
-priv enum Goal { Nothing, State(str), NotState(str), Text(str), Choice(str) }
+/// The list that an entry is in, and what it calls its selected entries. Not every list lets
+/// us say which ones those are. Then `by_list` is false, and only the entry itself can be told
+/// that it's selected.
+@derive(Copy)
+priv struct Pick { list: u32, selected: std.ffi.CStr, by_list: bool }
+
+/// What the target itself says if it worked. With `Alone`, the list has to say that it's
+/// selected, and nothing else.
+priv enum Goal { Nothing, State(str), NotState(str), Text(str), Choice(str), Alone(Pick) }
 
 priv struct Plan {
     target: u64, label: str, kind: str, name: str, way: Way, goal: Goal, pins: Pins
@@ -126,10 +134,14 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let goal: Goal = .Nothing
     match c.what {
         .Press => {
-            if state is .Some(now) { if has_state(s, l.kind) { goal = .NotState(now.clone()) } }
             // Pages can have rows that do more than get selected.
-            if !in_page && l.kind is "row" | "option" | "cell" { if answer(try Ax.settable(s.handle, c"AXSelected"), label)? { way = .Select } }
-            if way is .Select && s.node.selected { fail Refused { why: "$label is already selected." } }
+            if !in_page && l.kind is "row" | "option" | "cell" {
+                let e = pick_of(look, target, label)? ?? fail Refused { why: "$label can't be selected, and pressing a ${l.kind} could do something else." }
+                if is_alone_in(e, s.handle) { fail Refused { why: "$label is already selected." } }
+                goal = .Alone(e)
+                way = .Select(e)
+            }
+            else if state is .Some(now) { if has_state(s, l.kind) { goal = .NotState(now.clone()) } }
         }
         .Turn(on) => {
             if !(l.kind is "checkbox" | "switch" | "toggle" | "radio button" | "tab") { fail Refused { why: "$label can't be on or off. It's a ${l.kind}." } }
@@ -151,14 +163,20 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
                 goal = .Text(text.clone())
             }
             if l.kind != "popup" {
-                // In Safari, a password field takes only what's typed.
-                let typed_only = in_page && l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM)
+                // In Safari, a password field takes only what's typed. And an address bar shows
+                // what it was told, but goes somewhere else.
+                let typed_only = if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { Ax.browses(look.app.pid) }
                 if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? { fail Refused { why: "$label can only be typed into, and I can't type yet." } }
                 way = .Fill(text.clone())
             }
         }
     }
-    if way is .Press | .Choose(_) { if !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } } }
+    if way is .Press | .Choose(_) {
+        // Chrome says that another tab is selected as soon as that's pressed, and can still show
+        // the same page.
+        let only_says_so = !in_page && l.kind is "tab" | "radio button" && Ax.browses(look.app.pid)
+        if only_says_so || !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } }
+    }
     let pins = pin(look, shown.lines, target, label, c.whom)?
     let guesses = pins.guesses && l.kind is "checkbox" | "switch" | "toggle" | "radio button"
     Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins, guesses }
@@ -166,6 +184,22 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
 
 priv fn answer(move given: Result<bool, AxError>, label: str) -> bool fails { Refused } {
     match given { .Ok(b) => b, .Err(.Gone) => fail Refused { why: "$label is gone." }, .Err(_) => fail Refused { why: "$label doesn't answer." } }
+}
+
+/// How to select element `i` of a native list. `.None` if nothing but a press or a click could.
+priv fn pick_of(look: Look, i: u64, label: str) -> Option<Pick> needs { Ax } fails { Refused } {
+    let at = look.seen[i].parent
+    while at > 0 && selection(look.seen[at].node, false).is_none() { at = look.seen[at].parent }
+    let selected = selection(look.seen[at].node, false) ?? return .None
+    let list = look.seen[at].handle
+    let by_list = answer(try Ax.settable(list, selected), label)?
+    if !by_list && !answer(try Ax.settable(look.seen[i].handle, c"AXSelected"), label)? { return .None }
+    .Some(Pick { list, selected, by_list })
+}
+
+/// Whether a list says that this entry is selected, and no other, in sight or not.
+priv fn is_alone_in(e: Pick, h: u32) -> bool needs { Ax } {
+    match try Ax.list(e.list, e.selected, 0, 2) { .Ok(all) => all == [h], .Err(_) => false }
 }
 
 /// Whether something is on, selected or open, in words. `.None` if it doesn't say.
@@ -246,7 +280,7 @@ priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Before, mut tim
     times.check = timer.elapsed_ns().to_f64() / 1.0e6
     let call = match p.way {
         .Press | .Choose(_) => Hands.press(run, h, c"AXPress")
-        .Select => Hands.set_flag(run, h, c"AXSelected", true)
+        .Select(e) => if e.by_list { Hands.select(run, e.list, e.selected, h) } else { Hands.set_flag(run, h, c"AXSelected", true) }
         .Fill(text) => if focused { Hands.set_text(run, h, c"AXValue", text) } else { Hands.set_flag(run, h, c"AXFocused", true) }
     }
     if stopped(call) is .Some(why) { fail Refused { why: stop_words(why) } }
@@ -443,16 +477,18 @@ priv fn reached(p: Plan, h: u32) -> Option<str> needs { Ax } {
             else if (try Ax.value(h)) is .Ok(.Text { text: all, .. }) { all == text } else { false }
         }
         .Choice(name) => tidy(text_of(now)) == name
+        .Alone(e) => is_alone_in(e, h)
     }
     if there { .Some(p.says(now)) } else { .None }
 }
 
 /// What the target says about itself, as in "#3 is on".
-priv fn Plan.says(p: Plan, now: Seen) -> str {
+priv fn Plan.says(p: Plan, now: Seen) -> str needs { Ax } {
     if p.goal is .Text(_) | .Choice(_) {
         let text = text_of(now)
         return if text.is_empty() { "${p.label} is empty" } else { "${p.label} says ${quoted(text, MOST_NAME)}" }
     }
+    if p.goal is .Alone(e) { if now.node.selected && !is_alone_in(e, now.handle) { return "${p.label} may not be the only one that's selected" } }
     "${p.label} ${if state_of(now, p.kind) is .Some(state) { "is $state" } else { "doesn't say how it is" }}"
 }
 

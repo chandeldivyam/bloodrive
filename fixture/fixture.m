@@ -185,8 +185,11 @@ static NSView *nativeContent(void) {
     table.dataSource = hands;
     table.delegate = hands;
     [table reloadData];
-    // Scrolled to row 1,500, which ends up as the last one in view.
+    // Scrolled to row 1,500, which ends up as the last one in view. Another row is selected as
+    // well, and out of sight.
+    table.allowsMultipleSelection = YES;
     [table selectRowIndexes:[NSIndexSet indexSetWithIndex:1498] byExtendingSelection:NO];
+    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:2] byExtendingSelection:YES];
     dispatch_async(dispatch_get_main_queue(), ^{ [table scrollRowToVisible:1499]; });
 
     NSStackView *all = [NSStackView stackViewWithViews:@[

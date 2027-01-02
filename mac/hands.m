@@ -340,6 +340,17 @@ uint32_t bd_set_flag(uint32_t run, uint32_t h, const char *attribute, int32_t on
     }
 }
 
+// Selects this entry of a list, and no other.
+uint32_t bd_select(uint32_t run, uint32_t list, const char *attribute, uint32_t entry) {
+    @autoreleasepool {
+        NSString *name = @(attribute);
+        id only = bd_element(entry);
+        return make_call(run, only ? list : UINT32_MAX, ^(AXUIElementRef e) {
+            AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, (__bridge CFArrayRef)@[only]);
+        });
+    }
+}
+
 uint32_t bd_set_text(uint32_t run, uint32_t h, const char *attribute, const uint8_t *text, size_t length) {
     @autoreleasepool {
         NSString *name = @(attribute);

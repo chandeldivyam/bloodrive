@@ -40,5 +40,8 @@ pub service Hands {
     fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: bool) -> u32
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: str) -> u32
+    /// Selects this entry of a list, and no other. `name` is what the list calls its selected
+    /// entries.
+    fn select(run: u32, list: u32, name: std.ffi.CStr, entry: u32) -> u32
     fn call(number: u32) -> Call
 }

@@ -54,6 +54,7 @@ priv extern service Gate {
     fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 = "bd_press"
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: i32) -> u32 = "bd_set_flag"
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: [u8]) -> u32 = "bd_set_text"
+    fn select(run: u32, list: u32, name: std.ffi.CStr, entry: u32) -> u32 = "bd_select"
     fn call(number: u32, mut out: CallFacts) = "bd_call"
     fn forget() = "bd_forget_typed"
 }
@@ -254,6 +255,7 @@ layer Hands.Mac: Hands needs { Gate } {
     fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 { Gate.press(run, h, action) }
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: bool) -> u32 { Gate.set_flag(run, h, name, if on { 1 } else { 0 }) }
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: str) -> u32 { Gate.set_text(run, h, name, std.bytes.of_str(text)) }
+    fn select(run: u32, list: u32, name: std.ffi.CStr, entry: u32) -> u32 { Gate.select(run, list, name, entry) }
     fn call(number: u32) -> Call {
         let c = CallFacts {}
         Gate.call(number, mut c)
