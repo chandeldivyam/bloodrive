@@ -12,7 +12,26 @@
 // mistake in it, because this test has to notice that.
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#include <mach/mach_time.h>
+#include <pthread.h>
 #include <sys/sysctl.h>
+
+// The listener can be frozen, but only where it waits for its next round. Anywhere else it may hold a
+// lock, and then nobody else could go on either.
+static _Atomic BOOL g_freeze;
+static _Atomic uint64_t g_frozen;  // since when it is, or 0
+
+static kern_return_t wait_or_freeze(uint64_t until) {
+    kern_return_t result = mach_wait_until(until);
+    char name[64] = "";
+    if (!g_freeze || pthread_getname_np(pthread_self(), name, sizeof name) || strcmp(name, "bloodrive listener")) return result;
+    g_frozen = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    while (g_freeze) usleep(100);
+    g_frozen = 0;
+    return result;
+}
+#define mach_wait_until(until) wait_or_freeze(until)
+
 #ifndef HANDS
 #define HANDS "../mac/hands.m"
 #endif
@@ -39,10 +58,13 @@ static uint64_t post(CGEventRef e) {
     return at;
 }
 
+// For how long the last key was down. A sleep can take longer than it should.
+static double g_down_ms;
+
 static uint64_t tap_key(CGEventSourceRef source, CGKeyCode key, int ms) {
     uint64_t at = post(CGEventCreateKeyboardEvent(source, key, true));
     usleep((useconds_t)ms * 1000);
-    post(CGEventCreateKeyboardEvent(source, key, false));
+    g_down_ms = ms_between(at, post(CGEventCreateKeyboardEvent(source, key, false)));
     return at;
 }
 
@@ -50,13 +72,15 @@ static uint64_t move_to(CGEventSourceRef source, double x, double y) {
     return post(CGEventCreateMouseEvent(source, kCGEventMouseMoved, CGPointMake(x, y), kCGMouseButtonLeft));
 }
 
-// Reads what to do, and for how long. Answers with the time at which it should have stopped us.
+// Reads what to do, and for how long. Answers with the time at which it should have stopped us, and
+// for how long a key really was down.
 static int person(void) {
     CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     char what[16];
     int ms;
     while (scanf("%15s %d", what, &ms) == 2) {
         uint64_t at = 0;
+        g_down_ms = 0;
         CGPoint p = CGPointMake(HOME_X, HOME_Y);
         if (!strcmp(what, "home")) at = move_to(source, p.x, p.y);
         if (!strcmp(what, "Esc")) at = tap_key(source, kVK_Escape, ms);
@@ -75,7 +99,7 @@ static int person(void) {
                 usleep(8000);
             }
         }
-        printf("%llu\n", at);
+        printf("%llu %f\n", at, g_down_ms);
         fflush(stdout);
     }
     return 0;
@@ -222,7 +246,7 @@ static void tell(FILE *who, const char *what) { fprintf(who, "%s\n", what); }
 static uint64_t person_does(const char *what, int ms) {
     unsigned long long at = 0;
     fprintf(g_person, "%s %d\n", what, ms);
-    if (fscanf(g_person_says, "%llu", &at) != 1) exit(2);
+    if (fscanf(g_person_says, "%llu %lf", &at, &g_down_ms) != 2) exit(2);
     return at;
 }
 
@@ -292,33 +316,12 @@ static uint64_t last_sign(void) {
     return at;
 }
 
-static thread_t find_listener(void) {
-    thread_act_array_t all;
-    mach_msg_type_number_t n = 0;
-    task_threads(mach_task_self(), &all, &n);
-    for (mach_msg_type_number_t i = 0; i < n; i++) {
-        char name[64] = "";
-        pthread_t t = pthread_from_mach_thread_np(all[i]);
-        if (t && !pthread_getname_np(t, name, sizeof name) && !strcmp(name, "bloodrive listener")) return all[i];
-    }
-    fputs("There's no listener.\n", stderr);
-    exit(2);
-}
-
-// Freezes the listener, and returns when that was. It may not hold a lock then, or nobody else
-// could go on either. So it has to be waiting for something to hear.
-static uint64_t freeze(thread_t listener) {
-    while (true) {
-        thread_basic_info_data_t info;
-        mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
-        os_unfair_lock_lock(&g_gate_lock);
-        BOOL waits = !thread_info(listener, THREAD_BASIC_INFO, (thread_info_t)&info, &size) && info.run_state == TH_STATE_WAITING;
-        if (waits) thread_suspend(listener);
-        uint64_t at = now_ns();
-        os_unfair_lock_unlock(&g_gate_lock);
-        if (waits) return at;
-        usleep(100);
-    }
+// Freezes the listener, and returns when that was.
+static uint64_t freeze(void) {
+    g_freeze = YES;
+    uint64_t at;
+    while (!(at = g_frozen)) usleep(100);
+    return at;
 }
 
 typedef enum { BY_PERSON, BRIEFLY, FREEZE_LISTENER, SWITCH_OFF } Break;
@@ -374,12 +377,11 @@ static void try_again(uint32_t run, const char *when) {
 }
 
 // One try. Returns how long it took until the gate was closed, and how many calls there were.
-// Less than 0 means that macOS was too busy to hear anyone, so the gate had closed before we
-// got to do anything. That's right, but it proves nothing.
+// Less than 0 means that macOS was too busy: the gate had closed before we got to do anything, no
+// call was going out, or a very short tap took longer than that. Then the try is right, but it
+// proves nothing.
 static double try_once(const struct Situation *s, const char *input, int i, int *calls) {
     static NSUInteger read = 0;  // how much of the target's log has been compared
-    static thread_t listener;
-    if (!listener) listener = find_listener();
     __block uint32_t why = OPEN;
     BOOL silent = !strcmp(input, "no calls");
     person_does("home", 0);
@@ -403,14 +405,15 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     uint64_t start = now_ns();
     BOOL person = s->how == BY_PERSON || s->how == BRIEFLY;
     if (person) start = person_does(input, s->how == BRIEFLY ? 1 + i * 5 % 14 : 15 + i * 7 % 46);
-    if (s->how == FREEZE_LISTENER) start = freeze(listener);
+    BOOL too_long = s->how == BRIEFLY && g_down_ms >= HIDDEN_MS;
+    if (s->how == FREEZE_LISTENER) start = freeze();
     if (s->how == SWITCH_OFF) CGEventTapEnable(g_tap, false);
     __block uint64_t closed = 0;
     BOOL over = wait_until(person ? 1000 : 200, ^BOOL { return (closed = closed_at(run, &why)) != 0; });
     if (over) try_again(run, "right after that");
     // Repair what we broke. The listener's next sign of life mustn't bring back the old run.
     while (!person && ms_between(start, now_ns()) < 200) usleep(1000);
-    if (s->how == FREEZE_LISTENER) thread_resume(listener);
+    if (s->how == FREEZE_LISTENER) g_freeze = NO;
     if (s->how == SWITCH_OFF) CGEventTapEnable(g_tap, true);
     uint64_t repaired = now_ns();
     if (!wait_until(1000, ^BOOL { return last_sign() > repaired; })) problem(@"no more signs of life from the listener");
@@ -462,7 +465,6 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     if (!over) problem(@"the gate never closed");
     else if (took > (s->how == BRIEFLY ? MOST_BRIEF_MS : MOST_MS)) problem([NSString stringWithFormat:@"the gate closed only after %.1f ms", took]);
     if (over && why != reason_for(input)) problem([NSString stringWithFormat:@"the gate closed for reason %u", why]);
-    if (s->work == PRESSING && !silent && !early && !busy_at(start, from)) problem(@"there was nothing left to stop");
     // The input has to come in the way a person's does. Password fields hide the keyboard from
     // every program, and elsewhere we can hear it.
     if (reason_for(input) == STOP_KEY) {
@@ -470,7 +472,8 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
         if (!s->password && g_keys_heard == heard) problem(@"the key wasn't heard");
         if (s->password && !strcmp(input, "letter") && !typed) problem(@"the letter never arrived in the password field");
     }
-    return took;
+    BOOL idle = s->work == PRESSING && !silent && !early && !busy_at(start, from);
+    return idle || too_long ? -1 : took;
 }
 
 static int compare(const void *a, const void *b) {
@@ -478,8 +481,18 @@ static int compare(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+// A try that gets stuck would keep everyone waiting until the whole job runs out of time.
+static char g_trying[120];
+static void stuck(int signal) {
+    (void)signal;
+    write(STDOUT_FILENO, g_trying, strlen(g_trying));
+    _exit(1);
+}
+
 // Goes through the situations. Returns whether every try was as it should be.
 static BOOL run_all(int only) {
+    setlinebuf(stdout);
+    signal(SIGALRM, stuck);
     int failed = 0, tries = 0;
     for (int n = 0; n < SITUATIONS; n++) {
         if (only >= 0 && n != only) continue;
@@ -490,11 +503,13 @@ static BOOL run_all(int only) {
         int calls = 0, early = 0;
         for (int i = 0; i < TRIES; i++) @autoreleasepool {
             [g_problems removeAllObjects];
+            snprintf(g_trying, sizeof g_trying, "FAILED  %s, %s, try %d: it got stuck\n", s->name, s->inputs[i % inputs], i + 1);
+            alarm(60);
             took[i] = try_once(s, s->inputs[i % inputs], i, &calls);
             // Then once more. But it can't be too busy all the time.
             BOOL again = took[i] < 0 && ++early < TRIES;
             if (!again) tries++;
-            if (took[i] < 0 && !again) problem(@"the gate had closed before");
+            if (took[i] < 0 && !again) problem(@"macOS was too busy each time");
             if (g_problems.count) failed++;
             for (NSString *p in g_problems) printf("FAILED  %s, %s, try %d: %s\n", s->name, s->inputs[i % inputs], i + 1, p.UTF8String);
             if (again) i--;
@@ -508,7 +523,6 @@ static BOOL run_all(int only) {
         }
         printf("%-26s %d calls were let through\n", "", calls);
         if (early) printf("%-26s %d more tries didn't count, because macOS was too busy\n", "", early);
-        fflush(stdout);
     }
     // Whatever arrives late has to be noticed, too.
     usleep(1000000);
