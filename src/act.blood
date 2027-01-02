@@ -109,7 +109,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let target = look.seen.find_index({ s => s.handle == h }) ?? fail Refused { why: "There's no $label in the list." }
     let s = look.seen[target]
     if s.node.disabled { fail Refused { why: "$label is disabled." } }
-    let in_page = page_around(look, target).is_some()
+    let in_page = look.page(target).is_some()
     let state = state_of(s, l.kind)
     let way: Way = .Press
     let goal: Goal = .Nothing

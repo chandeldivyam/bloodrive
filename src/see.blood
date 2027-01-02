@@ -188,6 +188,13 @@ pub fn Look.entry(l: Look, i: u64) -> Option<u64> {
     .None
 }
 
+/// The web page that element `i` is on, or is. Of several around each other, the innermost.
+pub fn Look.page(l: Look, i: u64) -> Option<u64> {
+    let at = i
+    while at > 0 && l.seen[at].node.role != "AXWebArea" { at = l.seen[at].parent }
+    if at > 0 { .Some(at) } else { .None }
+}
+
 /// The place after the last thing inside element `i`.
 pub fn Look.end(l: Look, i: u64) -> u64 {
     let at = i + 1
@@ -273,7 +280,7 @@ pub fn see_to_use(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } 
     if waited { see(found.app.pid, limits)? } else { found }
 }
 
-priv fn is_in_page(l: Look, s: Seen) -> bool { l.seen[0].handle != s.handle && page_around(l, s.parent).is_some() }
+priv fn is_in_page(l: Look, s: Seen) -> bool { l.seen[0].handle != s.handle && l.page(s.parent).is_some() }
 
 /// Whether less than `most` milliseconds have passed since this was first asked.
 priv fn is_within(mut since: Option<u64>, now: u64, most: u64) -> bool {

@@ -156,21 +156,15 @@ priv fn may_be_there(a: Side, b: Side, i: u64) -> bool {
 /// Whether the page around element `i` has gone on to another address, and that's where the
 /// element is from.
 priv fn is_on_another_page(a: Side, b: Side, i: u64) -> bool {
-    let .Some(page) = page_around(a.look, i) else { return false }
+    let .Some(page) = a.look.page(i) else { return false }
     let .Some(j) = b.place.get_cloned(a.look.seen[page].handle) else { return false }
     a.look.seen[page].address != b.look.seen[j].address && !may_be_there(a, b, i)
-}
-
-priv fn page_around(l: Look, i: u64) -> Option<u64> {
-    let at = i
-    while at > 0 && l.seen[at].node.role != "AXWebArea" { at = l.seen[at].parent }
-    if at > 0 { .Some(at) } else { .None }
 }
 
 /// Whether something inside element `j` of the second look lies over the rest of its page, and
 /// isn't open in the first. Browsers don't say then that there's anything behind it.
 priv fn is_covered(a: Side, b: Side, j: u64) -> bool {
-    let .Some(page) = page_around(b.look, j) else { return false }
+    let .Some(page) = b.look.page(j) else { return false }
     for k in j + 1..b.look.end(j) {
         let s = b.look.seen[k]
         // A list to choose from can lie over everything as well.

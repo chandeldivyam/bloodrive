@@ -68,7 +68,7 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
         let name = names.get(look.seen[i].handle) ?? ""
         pins[n].called = if i == target { label.clone() } else if i == 0 { "The window" } else if look.seen[i].node.role == "AXWebArea" { "The page" } else if name.is_empty() { called_now(look.seen[i]) } else { quoted(name, MOST_NAME) }
     }
-    let in_page = page_around(look, target).is_some()
+    let in_page = look.page(target).is_some()
     Pins { target, label: label.clone(), in_page, guesses: in_page && Ax.has(look.app.pid, CHROMIUM), from, to, pins }
 }
 
@@ -77,9 +77,9 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
 /// memory it takes to the name of a tab, and to the title of the window. Elsewhere, what's
 /// around a page can tell whose it is, as with an email.
 priv fn page_browsed(look: Look, i: u64) -> Option<u64> needs { Ax } {
-    let page = page_around(look, i) ?? return .None
+    let page = look.page(i) ?? return .None
     // Of several around each other, the outermost.
-    while page_around(look, look.seen[page].parent) is .Some(outer) { page = outer }
+    while look.page(look.seen[page].parent) is .Some(outer) { page = outer }
     let address = look.seen[page].address
     if (address.starts_with("https://") || address.starts_with("http://")) && Ax.browses(look.app.pid) { .Some(page) } else { .None }
 }
