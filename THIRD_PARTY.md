@@ -16,6 +16,8 @@ bloodrive is under the [MIT licence](LICENSE). These parts started out in other 
 | How a text can come back a little different | `normalizeAXText`, there | `plain_text` in `src/act.blood` |
 | An address takes the place of the old one | `typesAsKeys` and `selectWholeText`, there | `type_over` in `src/keyboard.blood` |
 | Which key goes to the end of a text | `macDocumentEnds` in `app/Sources/FreefallCore/EventPlan.swift` | `to_end` in `src/keyboard.blood` |
+| The body of a message in Mail is a page that can be edited | `MailComposeBody.swift` and `MailBodyFocus.swift` in `app/Sources/FreefallClient` | `is_writable` in `mac/ax.m` |
+| What's written in such a page | `WebAreaText.swift`, there | `page_text` in `mac/ax.m` |
 | Whether a text has arrived, and how long to wait for it | `textLanded` in `app/Sources/FreefallClient/InputFocus.swift` | `Typing.has_arrived` and `watch` in `src/keyboard.blood` and `src/act.blood` |
 | A name that ends in "…" | `normalizedName` in `app/Sources/FreefallClient/LiveSupport.swift` | `without_dots` in `src/choose.blood` |
 | Reports of modifier keys that haven't changed | `InputArbiter` in `app/Sources/FreefallCore/Safety.swift` | `on_input` in `mac/hands.m` |
