@@ -54,11 +54,12 @@ test "a key can be written in many ways" {
         ("cmd+s", "cmd+s"), ("Command+Shift+T", "shift+cmd+t"), ("shift+command+t", "shift+cmd+t"), ("⌘+c", "cmd+c")
         ("ctrl + alt + del", "ctrl+alt+delete"), ("Enter", "return"), ("esc", "escape"), ("PageDown", "pagedown"), ("page_up", "pageup")
         ("cmd+plus", "cmd+="), ("cmd+-", "cmd+-"), ("f5", "f5"), ("shift+F12", "shift+f12"), ("arrow_left", "left"), ("7", "7")
+        ("plus", "+"), ("+", "+"), ("cmd++", "cmd+="), ("ctrl++", "ctrl++"), ("?", "?"), ("shift+?", "shift+?"), ("*", "*")
     ] {
         assert (chord_in(text) ?? Chord { key: "?" }).told() == told
     }
     // None of these is cut down to another key.
-    for text in ["", "cmd", "cmd+", "+", "cmd++", "a+b", "cmd+s+", "cmd+a+c", "cmd+é", "f0", "f21", "hello", "return return"] { assert chord_in(text) == .None }
+    for text in ["", "cmd", "cmd+", "a+b", "a++", "+cmd", "+++", "cmd+s+", "cmd+a+c", "cmd+é", "f0", "f21", "hello", "return return"] { assert chord_in(text) == .None }
 }
 
 test "only what moves, selects or copies can be done again without asking" {
@@ -80,6 +81,11 @@ test "what's held down goes out with the key" {
     ] {
         assert us.press(chord_in(text) ?? Chord { key: "?" }) == .Some((place, held))
     }
+    // Some are typed with Shift, and not on the same key everywhere.
+    for (layout, name, place, held) in [("US", "+", 24u32, shift), ("US", "?", 44, shift), ("US", "*", 28, shift), ("German", "+", 30, 0u64), ("German", "?", 27, shift), ("French", "?", 46, shift)] {
+        assert layout_of(layout).press(chord_in(name) ?? Chord { key: "" }) == .Some((place, held))
+    }
+    assert layout_of("Turkish").press(Chord { key: "~" }) == .None
     // On a German keyboard, / is on the 7, with Shift.
     assert layout_of("German").press(Chord { key: "/", command: true }) == .Some((26u32, shift + command))
     assert layout_of("Turkish").press(Chord { key: "[", command: true }) == .None

@@ -42,6 +42,8 @@ priv struct Fake {
     hasty: bool = false
     /// The window that gets the keys. `.None` if the app isn't in front.
     ahead: Option<u32> = .None
+    /// It says that none of its windows has the focus, like the Finder while a name is changed.
+    adrift: bool = false
     /// It names what has the focus only while it's in front, like Safari.
     hushed: bool = false
     /// The keyboard that's chosen.
@@ -166,7 +168,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         f.tell(h, what)?
         if what == "AXHeader" { return f.header }
         if what == "AXMainWindow" { return f.main }
-        if what == "AXFocusedWindow" { return f.ahead }
+        if what == "AXFocusedWindow" { return if f.adrift { .None } else { f.ahead } }
         if what == "AXParent" { return if h == 0 { .None } else { .Some(f.els[h.to_u64()].within) } }
         if what == "AXEditableAncestor" { return if f.els[h.to_u64()].can.contains(what) { .Some(h) } else { .None } }
         if what != "AXFocusedUIElement" || (f.hushed && f.ahead.is_none()) { return .None }

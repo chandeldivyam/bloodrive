@@ -213,9 +213,9 @@ test "typing needs a field that has the focus" {
     let myself = "I'm running in Notes myself, so I press no keys there."
     // Of the window itself and the button, the button has the focus for a space to press it.
     for (at, ours, line, says) in [
-        (99u32, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
-        (1, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
-        (page, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
+        (99u32, false, "type \"Hi\"", "I see nothing that has the focus. $instead")
+        (1, false, "type \"Hi\"", "I see nothing that has the focus. $instead")
+        (page, false, "type \"Hi\"", "I see nothing that has the focus. $instead")
         (send, false, "type \"Hi Ada\"", "#3 has the focus, and it's a button. $instead")
         (3, false, "type \"\"", "There's nothing to type.")
         (3, true, "type \"Hi\"", myself.clone())
@@ -262,7 +262,7 @@ test "a key goes to whatever has the focus, or to the whole window" {
 priv fn calculating() -> Fake {
     let f = Fake { ahead: .Some(1), ..using("Calculator") }
     f.pressable(1, "AXButton", "7")
-    let digits = f.add(0, Node { role: "AXScrollArea" })
+    let digits = f.add(1, Node { role: "AXScrollArea" })
     f.add(0, Node { role: "AXUnknown" })
     f.field(0, "", "")
     f.focus(digits)
@@ -279,9 +279,39 @@ test "a key goes to something that isn't in the list, too" {
             assert p.tell("key 7", false)? == (if goes { "Sent: `key 7`. Nothing has changed in the window since." } else { "Not sent: Something else has the keyboard now." })
         }
     }
-    provide { std.sys.Clock.Test, Live(calculating(), Script {}) } {
+    // It still isn't in the list, so there's nothing to say about it.
+    provide { std.sys.Clock.Test, Live(calculating(), Script { does: [on(digits, "key 7", 20, [.Focus(anew)])] }) } {
         let p = Person {}
-        assert p.say("type \"7\"")? == "Not sent: Nothing in the list has the focus. Say which field it's for, such as type #3 \"text\"."
+        assert p.say("key 7")? == "Sent: `key 7`. Nothing has changed in the window since."
+    }
+    // So can a text. It can change what has the focus there, too, but not to a field.
+    for (to, says) in [(anew, "Sent: `type \"$LONG_LINE\"`. Nothing has changed in the window since."), (field, "Not sent: 48 of 91 characters were typed. Something else has the keyboard now.")] {
+        provide { std.sys.Clock.Test, Live(calculating(), Script { does: [on(digits, "type", 5, [.Focus(to)])] }) } {
+            let p = Person {}
+            assert p.say("type \"$LONG_LINE\"")? == says
+        }
+    }
+}
+
+test "a name can be changed in the Finder" {
+    let f = Fake { ahead: .Some(1), adrift: true, ..using("Documents") }
+    f.titled(1, "AXImage", "untitled folder")
+    let name = f.field(0, "", "untitled folder")
+    f.focus(name)
+    f.els[name.to_u64()].selected = .Some(Span { from: 0, count: 15 })
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("type \"Rome\"")? == "Worked: #2 says \"Rome\"."
+        assert p.say("key return")? == "Sent: `key return`. Nothing has changed in the window since."
+        // Bringing the window forward would end it.
+        assert Stage.log() == ["types Rome", "key return"]
+    }
+    // Something else has the focus now, and it still names no window.
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(0, "AXFrontmost", 10, [.Front(0)])] }) } {
+        let p = Person {}
+        p.look()?
+        Stage.change(.Focus(1))
+        assert p.tell("key return", false)? == "Not sent: Notes didn't come to the front."
     }
 }
 
@@ -360,9 +390,13 @@ test "the same text or key again asks first if nothing has changed" {
         p.say("key return")?
         assert p.say("key return")? == "I saw no change after return. Press it again?"
         assert p.say("key shift+return")?.starts_with("Sent: ")
-        // These only move, select or copy.
+        // These only move, select or copy. The last two show nothing, so there's no long wait.
         for key in ["down", "shift+left", "tab", "pagedown", "cmd+a", "cmd+c"] {
-            for _ in 0..2u64 { assert p.say("key $key")?.starts_with("Sent: ") }
+            for _ in 0..2u64 {
+                let start = ms()
+                assert p.say("key $key")?.starts_with("Sent: ")
+                assert (ms() - start < 500) == key.starts_with("cmd+")
+            }
         }
         // In another field, it's something else.
         Stage.change(.Focus(2))

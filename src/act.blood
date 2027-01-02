@@ -424,7 +424,9 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     // should get, and the page's answer comes together with the focus, because a press gives
     // something the focus first. If it had the focus already, nothing tells us about that.
     let never = p.kind == "password field" || (p.guesses && focused)
-    let limit = if blind { WATCH_MS } else if never && c.expect.is_none() { GUESS_MS } else if p.goal is .Typed(_) { TYPED_MS } else { SEEN_MS }
+    // Selecting all and copying rarely show anything.
+    let quick = if c.what is .Key(k) { k.command && k.is_harmless() } else { false }
+    let limit = if blind { if quick { GUESS_MS } else { WATCH_MS } } else if never && c.expect.is_none() { GUESS_MS } else if p.goal is .Typed(_) { TYPED_MS } else { SEEN_MS }
     let list = noticed(before.front[0], c)
     let changed: Option<u64> = .None
     let found = false

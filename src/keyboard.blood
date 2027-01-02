@@ -23,12 +23,10 @@ pub struct Typing { text: str, from: u64 }
 /// focus in the list.
 priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let look = shown.look
-    // What has it may not be in the list. A key goes there all the same, such as in Calculator.
-    let listed = look.seen.find_index({ s => look.focus == .Some(s.handle) })
-    let target = listed ?? 0
-    let h = look.seen[target].handle
-    let line = if shown.lines.find_index({ l => l.handle == .Some(h) }) is .Some(n) { shown.lines[n].clone() } else { Line { depth: 0, kind: "" } }
-    let label = if target == 0 { "The window" } else if line.number > 0 { "#${line.number}" } else { "What has the focus" }
+    // What has it may not be in the list. Keys go there all the same, such as in Calculator.
+    let line = if line_of(shown.lines, look.focus) is .Some(n) { shown.lines[n].clone() } else { Line { depth: 0, kind: "" } }
+    let target = if line.handle is .Some(h) { look.seen.find_index({ s => s.handle == h }) ?? 0 } else { 0 }
+    let label = if line.handle.is_some() { "#${line.number}" } else { "The window" }
     let way: Way = .Press
     if c.what is .Key(k) {
         let (place, held) = Ax.layout().press(k) ?? fail Refused { why: "This keyboard has no key for ${k.told()}." }
@@ -38,7 +36,7 @@ priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused
         let instead = "Say which field it's for, such as type #3 \"text\"."
         if text.is_empty() { fail Refused { why: "There's nothing to type." } }
         if look.front == .Menu { fail Refused { why: "A menu is open. Press the item you want." } }
-        if listed.is_none() { fail Refused { why: "Nothing in the list has the focus. $instead" } }
+        if look.focus.is_none() { fail Refused { why: "I see nothing that has the focus. $instead" } }
         // A space would press it.
         if line.kind is "button" | "link" | "checkbox" | "switch" | "toggle" | "radio button" | "popup" | "tab" | "slider" | "stepper" | "disclosure triangle" {
             fail Refused { why: "$label has the focus, and it's a ${line.kind}. $instead" }
@@ -53,7 +51,7 @@ priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused
 /// around it has just been checked, and from here on, only this and the gate decide.
 priv fn use_keyboard(shown: Look, p: Plan, c: Command, run: u32, before: Before) -> Done
     needs { Ax, Hands, std.sys.Clock } fails { Refused } {
-    let h = shown.seen[p.target].handle
+    let h = p.to ?? shown.seen[p.target].handle
     match p.way {
         .Key(place, held) => {
             take_keyboard(shown, p.to, FRONT_MS)?
@@ -114,10 +112,14 @@ priv fn come_forward(look: Look, run: u32) needs { Ax, Hands, std.sys.Clock } fa
     std.time.sleep(std.time.millis(REST_MS.to_i64()))
 }
 
+/// The line that's about element `h`.
+priv fn line_of(lines: Vec<Line>, h: Option<u32>) -> Option<u64> { if h.is_some() { lines.find_index({ l => l.handle == h }) } else { .None } }
+
 /// Whether the app is in front, with the window that the list is about.
 priv fn is_in_front(look: Look) -> bool needs { Ax } {
     if (Ax.number(0, c"AXFrontmost") ?? .None) != .Some(1.0) { return false }
-    let window = (Ax.get(0, c"AXFocusedWindow") ?? .None) ?? return false
+    // While a name is changed in the Finder, none of its windows has the focus. Raising one would end that.
+    let window = (Ax.get(0, c"AXFocusedWindow") ?? .None) ?? return look.focus.is_some() && (Ax.get(0, c"AXFocusedUIElement") ?? .None) == look.focus
     window == look.seen[0].handle || look.behind == .Some(window)
 }
 
@@ -134,8 +136,6 @@ priv fn take_keyboard(look: Look, to: Option<u32>, most_ms: u64) needs { Ax, std
 
 /// Why a key that's pressed now wouldn't go to `to`, or `.None` if it would.
 priv fn misplaced(look: Look, to: Option<u32>) -> Option<str> needs { Ax } {
-    // An open menu takes every key, while the app goes on naming what's behind it.
-    if look.front == .Menu { return if is_in_front(look) { .None } else { .Some("The menu isn't in front any more.") } }
     let now: Option<u32> = .None
     match try Ax.keyboard() {
         .Ok(.Some(k)) => {
@@ -151,10 +151,11 @@ priv fn misplaced(look: Look, to: Option<u32>) -> Option<str> needs { Ax } {
     if now == to { return .None }
     // If the list didn't say what has the focus, that can be anything else that isn't in there, and isn't
     // for writing. Calculator makes such a thing anew once someone asks for it.
-    if to.is_none() || !look.has(to ?? 0) {
+    let lines = describe(look)
+    if line_of(lines, to).is_none() {
         let h = now ?? return .None
         let n = Ax.read(h) ?? return .Some("I can't tell what has the keyboard.")
-        if is_backdrop(n) || !(takes_text(n) || look.has(h)) { return .None }
+        if is_backdrop(n) || !(takes_text(n) || line_of(lines, .Some(h)).is_some()) { return .None }
     }
     .Some("Something else has the keyboard now.")
 }

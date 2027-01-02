@@ -12,8 +12,7 @@ priv const ALIASES: [(str, str); 45] = [
     ("enter", "return"), ("cr", "return"), ("esc", "escape"), ("del", "delete"), ("bs", "backspace"), ("spacebar", "space")
     ("arrowup", "up"), ("arrow_up", "up"), ("arrowdown", "down"), ("arrow_down", "down"), ("arrowleft", "left"), ("arrow_left", "left")
     ("arrowright", "right"), ("arrow_right", "right"), ("pgup", "pageup"), ("page_up", "pageup"), ("pgdn", "pagedown"), ("page_down", "pagedown")
-    // "Zoom in" is on the same key as the equals sign.
-    ("plus", "="), ("equal", "="), ("equals", "="), ("minus", "-"), ("dash", "-"), ("hyphen", "-"), ("comma", ","), ("period", "."), ("dot", ".")
+    ("plus", "+"), ("equal", "="), ("equals", "="), ("minus", "-"), ("dash", "-"), ("hyphen", "-"), ("comma", ","), ("period", "."), ("dot", ".")
     ("slash", "/"), ("backslash", "\\"), ("bracketleft", "["), ("bracketright", "]")
 ]
 
@@ -21,7 +20,10 @@ priv const ALIASES: [(str, str); 45] = [
 /// there are only ones to hold down. So nothing gets shortened to another shortcut.
 pub fn chord_in(text: str) -> Option<Chord> {
     let out = Chord { key: "" }
-    for part in std.text.lower(text).split("+") {
+    let all = tidy(std.text.lower(text))
+    // The last one can be the plus key itself.
+    if all == "+" || all.ends_with("++") { all = "${all[..all.len() - 1]}plus" }
+    for part in all.split("+") {
         if !out.key.is_empty() { return .None }
         let name = tidy(part)
         for (known, short) in ALIASES { if known == name { name = short.clone(); break } }
@@ -33,10 +35,12 @@ pub fn chord_in(text: str) -> Option<Chord> {
             _ => { if !is_key(name) { return .None }; out.key = name }
         }
     }
+    // "Zoom in" is on the same key as the equals sign.
+    if out.key == "+" && out.command { out.key = "=" }
     if out.key.is_empty() { .None } else { .Some(out) }
 }
 
-priv fn is_key(name: str) -> bool { NAMED.any({ n => n.0 == name }) || function_key(name).is_some() || place_in(each_in(US), name, .None).is_some() }
+priv fn is_key(name: str) -> bool { NAMED.any({ n => n.0 == name }) || function_key(name).is_some() || usual_place(name).is_some() }
 
 /// The way it's written in a command.
 pub fn Chord.told(c: Chord) -> str {
@@ -94,8 +98,11 @@ priv fn function_key(name: str) -> Option<u32> {
     if n == 0 || n > FUNCTION_KEYS.len() { .None } else { .Some(FUNCTION_KEYS[n - 1]) }
 }
 
-/// What the places from 0 on type on a US keyboard.
+/// What the places from 0 on type on a US keyboard, and what they type with Shift.
 priv const US: str = "asdfhgzxcv\u{a7}bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm."
+priv const US_SHIFTED: str = "ASDFHGZXCV\u{b1}BQWERYT!@#$$^%+(&_*)}OU{IP\rLJ\"K:|<?NM>"
+
+priv fn usual_place(name: str) -> Option<u32> { .Some(place_in(each_in(US), name, .None) ?? place_in(each_in(US_SHIFTED), name, .None)?) }
 
 /// Many keyboards have no [ and ] of their own. Where these two keys are left of Return, macOS moves
 /// Back and Forward there, such as to cmd+ö and cmd+ä on a German one.
@@ -108,7 +115,7 @@ priv const MOVED: [str; 8] = ["öä", "æø", "øæ", "æ´", "òà", "éà", "�
 pub fn Layout.find(l: Layout, name: str, command: bool) -> Option<Key> {
     for (known, place) in NAMED { if known == name { return .Some(Key { place }) } }
     if function_key(name) is .Some(place) { return .Some(Key { place }) }
-    let usual = place_in(each_in(US), name, .None)?
+    let usual = usual_place(name)?
     // Every layout has the digits in the same places, some only with Shift. Apps expect them
     // without it.
     if name.len() == 1 && std.text.is_ascii_digit(name.byte(0)) { return .Some(Key { place: usual }) }
@@ -121,8 +128,8 @@ pub fn Layout.find(l: Layout, name: str, command: bool) -> Option<Key> {
     if place_in(l.shifted, name, .Some(usual)) is .Some(place) { return .Some(Key { place, shift: true }) }
     let (back, forward) = LEFT_OF_RETURN
     if name is "[" | "]" && MOVED.any({ m => m == "${held[back.to_u64()]}${held[forward.to_u64()]}" }) { return .Some(Key { place: if name == "[" { back } else { forward } }) }
-    // Another letter is another shortcut, such as cmd+w.
-    if has_letter(name) || has_letter(held[usual.to_u64()]) { .None } else { .Some(Key { place: usual }) }
+    // Another letter is another shortcut, such as cmd+w. And ? without Shift would be something else.
+    if has_letter(name) || has_letter(held[usual.to_u64()]) || place_in(each_in(US), name, .None).is_none() { .None } else { .Some(Key { place: usual }) }
 }
 
 priv fn has_letter(s: str) -> bool { ![true for c in s.chars() if std.text.is_alphabetic(c)].is_empty() }

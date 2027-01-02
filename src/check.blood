@@ -35,11 +35,9 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
     let page = page_browsed(look, target)
     let from = page ?? 0
     let to = look.end(from)
-    // Keys can be for a whole window or list, and not for each thing in there.
-    let whole = keys && !takes_text(look.seen[target].node)
     for i in from..to {
         let apart = look.entry(i).is_none() && !is_other_choice(look, i, target)
-        let always = i == from || look.seen[i].node.role == "AXWebArea" || is_target(look, i, target, whole) || is_beside(look, i, target) || is_chosen(look, i)
+        let always = i == from || look.seen[i].node.role == "AXWebArea" || is_target(look, i, target, keys) || is_beside(look, i, target) || is_chosen(look, i)
         if always || (whom.is_none() && apart) { pins.push(Pin { i }) }
     }
     if whom is .Some(name) {
@@ -51,7 +49,7 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
         for k in 0..lines.len() {
             let i = at[k]
             // What's typed in the field isn't about whom it's for.
-            let part = is_target(look, i, target, whole)
+            let part = is_target(look, i, target, keys)
             let value = if part { "" } else { tidy(text_of(look.seen[i])) }
             if i <= from || i >= to || !(has_part(lines[k].name, wanted) || has_part(value, wanted)) { continue }
             if look.entry(i).is_some() || part {
@@ -77,8 +75,9 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
     Pins { target, label: label.clone(), in_page, guesses: in_page && Ax.has(look.app.pid, CHROMIUM), from, to, pins, keys }
 }
 
-/// Whether element `i` is the target or belongs to it. With `whole`, what's inside doesn't.
-priv fn is_target(look: Look, i: u64, target: u64, whole: bool) -> bool { if whole { i == target } else { look.is_in(i, target) } }
+/// Whether element `i` is the target or belongs to it. Keys can be for a whole window or list, and that
+/// isn't about each thing in there.
+priv fn is_target(look: Look, i: u64, target: u64, keys: bool) -> bool { if keys { i == target } else { look.is_in(i, target) } }
 
 /// The page that element `i` is on, if it's from the web and in a browser. What's around it is
 /// the browser's own then, and changes by itself: Chrome adds "Audio playing" or how much
