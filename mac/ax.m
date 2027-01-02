@@ -1,8 +1,9 @@
 // macOS accessibility calls for bloodrive. This file makes calls and decides nothing:
 // which elements to read, and what to make of them, is decided in src/.
 //
-// Elements get a number as they're found. Number 0 is the app. Everything read after
-// bd_budget shares one time limit, so a frozen app can't hold us up.
+// Elements get a number as they're found, and keep it for as long as we run. Number 0 is the
+// app that's being read. Everything read after bd_budget shares one time limit, so a frozen
+// app can't hold us up.
 #import <ApplicationServices/ApplicationServices.h>
 #import <Cocoa/Cocoa.h>
 #include <glob.h>
@@ -27,6 +28,13 @@ typedef struct {
     uint32_t end_role, end_subrole, end_title, end_description, end_placeholder, end_help;
 } BDFacts;
 
+// A window on screen. Matches `Window` in src/mac.blood.
+typedef struct {
+    double x, y, width, height;
+    uint32_t number;
+    int32_t layer;
+} BDWindow;
+
 // Something we turned on in another app.
 @interface Switch : NSObject {
     @public id app;
@@ -41,6 +49,8 @@ typedef struct {
 
 static NSMutableArray *g_elements;
 static CFMutableDictionaryRef g_numbers;  // element to number
+static pid_t g_pid;                       // the app that's being read
+static NSMutableDictionary<NSNumber *, NSNumber *> *g_started;  // when the process of each app we've read began
 static double g_deadline;
 static NSMutableArray<Switch *> *g_switches;  // guarded by g_switching
 static os_unfair_lock g_switching = OS_UNFAIR_LOCK_INIT;
@@ -157,8 +167,23 @@ uint32_t bd_app(int32_t pid, uint64_t *started, uint8_t *name, size_t cap) {
         // So the process decides whether there's an app, and the list only has the nicer name.
         NSString *title = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].localizedName;
         if (!title.length) title = @(info.pbi_name);
-        if (!g_numbers) g_numbers = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
-        g_elements = [NSMutableArray arrayWithObject:CFBridgingRelease(AXUIElementCreateApplication(pid))];
+        if (!g_elements) {
+            g_elements = [NSMutableArray array];
+            g_numbers = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
+            g_started = [NSMutableDictionary dictionary];
+        }
+        NSNumber *before = g_started[@(pid)];
+        BOOL other = before && before.unsignedLongLongValue != *started;
+        // Its elements could pass for those of an earlier process with the same id. So from
+        // here on, everything gets a new number.
+        if (other) CFDictionaryRemoveAllValues(g_numbers);
+        g_started[@(pid)] = @(*started);
+        if (pid != g_pid || other) {
+            if (g_elements.count) CFDictionaryRemoveValue(g_numbers, (__bridge CFTypeRef)g_elements[0]);
+            g_elements[0] = CFBridgingRelease(AXUIElementCreateApplication(pid));
+            CFDictionarySetValue(g_numbers, (__bridge CFTypeRef)g_elements[0], 0);
+            g_pid = pid;
+        }
         return put(title.length ? title : @"Unnamed app", name, cap, 0, cap);
     }
 }
@@ -177,15 +202,8 @@ int32_t bd_has(int32_t pid, const char *pattern) {
     }
 }
 
-// Starts a new time limit and forgets every element but the app.
-void bd_budget(double ms) {
-    @autoreleasepool {
-        if (g_elements.count > 1) [g_elements removeObjectsInRange:NSMakeRange(1, g_elements.count - 1)];
-        CFDictionaryRemoveAllValues(g_numbers);
-        CFDictionarySetValue(g_numbers, (__bridge CFTypeRef)g_elements[0], 0);
-        g_deadline = now_ms() + ms;
-    }
-}
+// Starts a new time limit.
+void bd_budget(double ms) { g_deadline = now_ms() + ms; }
 
 int32_t bd_late(void) { return now_ms() >= g_deadline; }
 
@@ -328,6 +346,105 @@ int32_t bd_offers(uint32_t h, const char *name) {
         NSArray *all = CFBridgingRelease(names);
         if (error != kAXErrorSuccess) return status(error);
         return [all containsObject:@(name)] ? READ_OK : READ_NOTHING;
+    }
+}
+
+// Whether an element offers an action, such as being pressed. READ_NOTHING means it doesn't.
+int32_t bd_can(uint32_t h, const char *action) {
+    @autoreleasepool {
+        AXUIElementRef e = ready(h);
+        if (!e) return READ_LATE;
+        CFArrayRef names = NULL;
+        AXError error = AXUIElementCopyActionNames(e, &names);
+        NSArray *all = CFBridgingRelease(names);
+        if (is_none(error)) return READ_NOTHING;
+        if (error != kAXErrorSuccess) return status(error);
+        return [all containsObject:@(action)] ? READ_OK : READ_NOTHING;
+    }
+}
+
+// Whether others may change an attribute of an element. READ_NOTHING means they can't.
+int32_t bd_settable(uint32_t h, const char *name) {
+    @autoreleasepool {
+        AXUIElementRef e = ready(h);
+        if (!e) return READ_LATE;
+        Boolean can = false;
+        AXError error = AXUIElementIsAttributeSettable(e, (__bridge CFStringRef)@(name), &can);
+        if (is_none(error) || (error == kAXErrorSuccess && !can)) return READ_NOTHING;
+        return status(error);
+    }
+}
+
+// The element at a place on the screen, as far as this app is concerned.
+int32_t bd_at(double x, double y, uint32_t *out) {
+    @autoreleasepool {
+        AXUIElementRef app = ready(0);
+        if (!app) return READ_LATE;
+        AXUIElementRef found = NULL;
+        AXError error = AXUIElementCopyElementAtPosition(app, (float)x, (float)y, &found);
+        id e = CFBridgingRelease(found);
+        if (is_none(error) || (error == kAXErrorSuccess && !e)) return READ_NOTHING;
+        if (error == kAXErrorSuccess) *out = keep(e);
+        return status(error);
+    }
+}
+
+// What macOS says about some windows, by their number.
+static NSDictionary<NSNumber *, NSDictionary *> *describe_windows(NSArray<NSNumber *> *numbers) {
+    CFMutableArrayRef wanted = CFArrayCreateMutable(NULL, 0, NULL);
+    for (NSNumber *n in numbers) CFArrayAppendValue(wanted, (void *)(uintptr_t)n.unsignedIntValue);
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    for (NSDictionary *w in CFBridgingRelease(CGWindowListCreateDescriptionFromArray(wanted))) out[w[(__bridge id)kCGWindowNumber]] = w;
+    CFRelease(wanted);
+    return out;
+}
+
+// The app's windows that are on screen, from front to back. Returns how many there are.
+uint32_t bd_windows(BDWindow *out, size_t most) {
+    // Which app each window belongs to. Asking about all of them every time takes long.
+    static NSDictionary<NSNumber *, NSNumber *> *owners;
+    @autoreleasepool {
+        CFArrayRef shown = CGWindowListCreate(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+        NSMutableArray<NSNumber *> *all = [NSMutableArray array], *ask = [NSMutableArray array];
+        for (CFIndex i = 0; shown && i < CFArrayGetCount(shown); i++) [all addObject:@((uint32_t)(uintptr_t)CFArrayGetValueAtIndex(shown, i))];
+        if (shown) CFRelease(shown);
+        for (NSNumber *n in all) if (!owners[n] || owners[n].intValue == g_pid) [ask addObject:n];
+        NSDictionary *about = describe_windows(ask);
+        NSMutableDictionary *now = [NSMutableDictionary dictionary];
+        uint32_t count = 0;
+        for (NSNumber *n in all) {
+            NSDictionary *w = about[n];
+            NSNumber *owner = w[(__bridge id)kCGWindowOwnerPID] ?: owners[n];
+            if (owner) now[n] = owner;
+            if (!w || owner.intValue != g_pid || count >= most) continue;
+            CGRect at = CGRectZero;
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge id)kCGWindowBounds], &at);
+            out[count++] = (BDWindow){ at.origin.x, at.origin.y, at.size.width, at.size.height,
+                n.unsignedIntValue, [w[(__bridge id)kCGWindowLayer] intValue] };
+        }
+        owners = now;
+        return count;
+    }
+}
+
+// The last thing of a certain kind directly inside an element.
+int32_t bd_last(uint32_t h, const char *role, uint32_t *out) {
+    @autoreleasepool {
+        id children;
+        int32_t code = get(h, "AXChildren", &children);
+        if (code != READ_OK) return code;
+        if (![children isKindOfClass:NSArray.class]) return READ_NOTHING;
+        for (id e in [children reverseObjectEnumerator]) {
+            if (!is_element(e)) continue;
+            uint32_t child = keep(e);
+            id kind;
+            code = get(child, "AXRole", &kind);
+            if (code != READ_OK && code != READ_NOTHING && code != READ_GONE) return code;
+            if (code != READ_OK || ![kind isEqual:@(role)]) continue;
+            *out = child;
+            return READ_OK;
+        }
+        return READ_NOTHING;
     }
 }
 

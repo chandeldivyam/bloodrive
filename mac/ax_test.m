@@ -1,4 +1,5 @@
-// Tests how ax.m leaves screen reader mode, with a made-up process list and a made-up app.
+// Tests how ax.m leaves screen reader mode and numbers elements, with a made-up process list
+// and a made-up app.
 // scripts/test.sh runs it.
 #import <ApplicationServices/ApplicationServices.h>
 #import <Cocoa/Cocoa.h>
@@ -52,8 +53,29 @@ static void expect(const char *what, uint32_t left, int asked) {
     g_failed = 1;
 }
 
+// Reads the app with this process id, which began at `began`, and returns the number of an
+// element that looks the same in all of them.
+static uint32_t number_in(int32_t pid, uint64_t began) {
+    uint64_t started;
+    uint8_t name[40];
+    g_began = began;
+    bd_app(pid, &started, name, sizeof name);
+    return keep(CFBridgingRelease(AXUIElementCreateApplication(getpid())));
+}
+
+static void numbers(void) {
+    uint32_t first = number_in(42, 7);
+    uint32_t back = (number_in(43, 7), number_in(42, 7));
+    uint32_t reused = (number_in(43, 7), number_in(42, 8));
+    uint32_t again = number_in(42, 9);
+    if (back == first && reused != first && again != reused && again != first) return;
+    printf("FAILED  numbers: %u, back %u, reused %u, again %u\n", first, back, reused, again);
+    g_failed = 1;
+}
+
 int main(void) {
     @autoreleasepool {
+        numbers();
         g_began = 7;
         expect("Electron turns it off", 0, 1);
         g_answer = kAXErrorNotImplemented;
@@ -72,7 +94,7 @@ int main(void) {
         g_lookup = 0;
         g_began = 8;
         expect("another process has its number now", 0, 0);
-        if (!g_failed) puts("ok: screen reader mode");
+        if (!g_failed) puts("ok: screen reader mode and numbers");
         return g_failed;
     }
 }

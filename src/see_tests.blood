@@ -4,8 +4,8 @@ namespace bloodrive
 priv struct Fake {
     els: Vec<El> = [El { within: 0, node: Node { role: "AXApplication" } }]
     trusted: bool = true
-    /// The app doesn't answer.
-    frozen: bool = false
+    /// The app doesn't answer for this many milliseconds.
+    frozen: u64 = 0
     /// It's built on Chromium, like Chrome.
     chromium: bool = false
     /// Its web pages can list what's visible.
@@ -23,12 +23,18 @@ priv struct Fake {
     shy: bool = false
     /// The element that holds the titles of a table's columns.
     header: Option<u32> = .None
+    /// What the app calls its main window.
+    main: Option<u32> = .None
     /// The app lists everything that's inside something twice.
     twice: bool = false
     /// Its tables don't count their rows among what's inside them, like a grid on the web
     /// that only has the rows in view.
     apart: bool = false
+    /// Its windows on screen, from front to back.
+    shown: Vec<OnScreen> = []
 }
+
+priv fn Fake.is_frozen(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.frozen * 1_000_000 }
 
 priv fn Fake.is_stuck(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.stuck * 1_000_000 }
 
@@ -41,12 +47,18 @@ priv struct El {
     after: u64 = 0
     /// It's a page that hasn't finished loading.
     loading: bool = false
+    /// What can be done with it: names of actions, and of attributes that can be set.
+    can: Vec<str> = []
+    /// It's an alert that has to be closed first.
+    modal: bool = false
+    /// It's a window that's in the Dock.
+    minimized: bool = false
     /// What the app won't tell about it, and for how many milliseconds: names of attributes.
     secret: Vec<str> = [], secret_for: u64 = 60_000
 }
 
 priv fn Fake.tell(f: Fake, h: u32, name: str) needs { std.sys.Clock } fails { AxError } {
-    if f.frozen { fail .Late }
+    if f.is_frozen() { fail .Late }
     let e = f.els[h.to_u64()]
     if e.secret.contains(name) && std.sys.Clock.now() < e.secret_for * 1_000_000 { fail .Busy }
 }
@@ -80,7 +92,8 @@ priv fn Fake.list(f: Fake, h: u32, name: str) -> Vec<u32> {
     let all = [i.to_u32() for i in 1..f.els.len() if f.els[i].within == h]
     if f.twice { all.append_move(all.clone()) }
     match name {
-        "AXWindows" | "AXChildren" => if f.apart { [i for i in all if f.els[i.to_u64()].node.role != "AXRow"] } else { all }
+        "AXWindows" => [i for i in all if f.els[i.to_u64()].node.role == "AXWindow"]
+        "AXChildren" => if f.apart { [i for i in all if f.els[i.to_u64()].node.role != "AXRow"] } else { all }
         "AXRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow"]
         "AXVisibleRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow" && !f.els[i.to_u64()].away]
         _ => []
@@ -93,7 +106,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: 1, name: "Notes" }) } else { .None } }
     fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
     fn budget(_ms: u64) {}
-    fn late() -> bool { f.frozen || f.is_stuck() }
+    fn late() -> bool { f.is_frozen() || f.is_stuck() }
     fn turn_on(_name: std.ffi.CStr) -> Option<u64> fails { AxError } {
         if f.shy { fail .Busy }
         if f.chromium { .Some(std.sys.Clock.now() / 1_000_000) } else { .None }
@@ -103,6 +116,8 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         let what = name.to_str() ?? ""
         f.tell(h, what)?
         if what == "AXHeader" { return f.header }
+        if what == "AXMainWindow" { return f.main }
+        if what == "AXParent" { return if h == 0 { .None } else { .Some(f.els[h.to_u64()].within) } }
         if what != "AXFocusedUIElement" { return .None }
         for i in 0..f.els.len() { if f.els[i].node.focused { return .Some(i.to_u32()) } }
         .None
@@ -113,6 +128,8 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         match what {
             "AXMinValue" => .Some(0.0)
             "AXMaxValue" => .Some(10.0)
+            "AXModal" => .Some(if f.els[h.to_u64()].modal { 1.0 } else { 0.0 })
+            "AXMinimized" => .Some(if f.els[h.to_u64()].minimized { 1.0 } else { 0.0 })
             "AXLoaded" => .Some(if f.loaded && !f.els[h.to_u64()].loading { 1.0 } else { 0.0 })
             "AXIndex" => {
                 let rows = f.list(f.els[h.to_u64()].within, "AXRows")
@@ -123,12 +140,28 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         }
     }
     fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can_open }
+    fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(action.to_str() ?? "") }
+    fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(name.to_str() ?? "") }
+    fn windows() -> Vec<OnScreen> { f.shown.clone() }
+    fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        let found: Option<u32> = .None
+        for i in f.list(h, "AXChildren") { if f.els[i.to_u64()].node.role == (role.to_str() ?? "") { found = .Some(i) } }
+        found
+    }
+    fn at(x: f64, y: f64) -> Option<u32> fails { AxError } {
+        let found: Option<u32> = .None
+        for i in 1..f.els.len() {
+            let r = f.els[i].node.frame ?? continue
+            if x >= r.x && x < r.x + r.width && y >= r.y && y < r.bottom() { found = .Some(i.to_u32()) }
+        }
+        found
+    }
     fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
         f.tell(h, name.to_str() ?? "")?
         f.list(h, name.to_str() ?? "").len()
     }
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
-        if f.frozen || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
+        if f.is_frozen() || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
         f.tell(h, name.to_str() ?? "")?
         let all = f.list(h, name.to_str() ?? "")
         [all[i] for i in from..std.num.max(from, std.num.min(all.len(), from + most))]
@@ -143,7 +176,7 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         hits
     }
     fn read(h: u32) -> Node fails { AxError } {
-        if f.frozen { fail .Late }
+        if f.is_frozen() { fail .Late }
         let e = f.els[h.to_u64()]
         if std.sys.Clock.now() < e.after * 1_000_000 { fail .Gone }
         if e.node.role == "AXWebArea" && std.sys.Clock.now() < f.page_after * 1_000_000 { fail .Busy }
@@ -170,7 +203,10 @@ priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
 /// What `bloodrive see` prints.
 priv fn printed(limits: Limits) -> str needs { Ax, std.sys.Clock } fails { SeeError } {
     let look = see(0, limits)?
-    render(look, describe(look))
+    let lines = describe(look)
+    let numbers = Numbers {}
+    numbers.give(mut lines)
+    render(look, lines)
 }
 
 /// The same without the first line, which should say that everything visible is there.
@@ -611,8 +647,9 @@ test "running out of room is said" {
 }
 
 test "what can't be read is explained" {
-    provide { std.sys.Clock.Test, Ax.Fake(Fake { frozen: true, ..app_with("Main") }) } {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { frozen: 60_000, ..app_with("Main") }) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NotResponding { app: "Notes" })
+        assert std.sys.Clock.now() == 5_000_000_000
     }
     provide { std.sys.Clock.Test, Ax.Fake(Fake {}) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
@@ -621,6 +658,12 @@ test "what can't be read is explained" {
     provide { std.sys.Clock.Test, Ax.Fake(Fake { trusted: false, ..app_with("Main") }) } {
         assert (try see(0, Limits {})).err() == .Some(SeeError.NotAllowed)
     }
+}
+
+test "an app that hangs for a moment is asked again" {
+    let f = Fake { frozen: 3000, ..app_with("Main") }
+    f.titled(1, "AXButton", "Save")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 button \"Save\"\n" }
 }
 
 test "a list that's longer than we take is cut short, and says so" {
@@ -997,11 +1040,14 @@ test "what's written in something is listed, if it isn't called that" {
     f.text(1, " for less")
     let close = f.titled(1, "AXButton", "Close")
     f.text(close, "×")
+    for letter in ["S", "M", "L"] { f.text(f.titled(1, "AXLink", "Select size"), letter) }
     let half = f.titled(1, "AXButton", "50% off")
     for t in ["50", "%", "OFF"] { f.text(half, t) }
     // This text is its value.
     let size = f.valued(1, "AXPopUpButton", "Size", words("Medium"))
     f.text(size, "Medium")
+    assert ["S", "ress", "e", "ss s", "size dress"].all({ part => !has_part("Dress size", part) })
+    assert ["dress", "Size", "s size"].all({ part => has_part("Dress S size", part) }) && has_part("sa s", "S") && has_part("aa a a", "a a")
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         assert listed()? == """
             #1 link "View product"
@@ -1012,8 +1058,42 @@ test "what's written in something is listed, if it isn't called that" {
               #6 text "Blue shoe"
             #7 text "for less"
             #8 button "Close"
-            #9 button "50% off"
-            #10 popup "Size" = "Medium"
+            #9 link "Select size"
+              #10 text "S"
+            #11 link "Select size"
+              #12 text "M"
+            #13 link "Select size"
+              #14 text "L"
+            #15 button "50% off"
+            #16 popup "Size" = "Medium"
+
+            """
+    }
+}
+
+test "a sign on a button is listed if it tells the button apart" {
+    let f = app_with("Main")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    for sign in ["$", "€", "£"] { f.text(f.titled(page, "AXLink", "Select currency"), sign) }
+    // These two do the same, and this one's name says it all.
+    for _ in 0..2 { f.text(f.titled(page, "AXButton", "Close"), "×") }
+    f.text(f.titled(page, "AXButton", "Menu"), "☰")
+    f.text(f.titled(page, "AXButton", "Amount"), "+")
+    f.titled(page, "AXButton", "Amount")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 link "Select currency"
+              #2 text "$"
+            #3 link "Select currency"
+              #4 text "€"
+            #5 link "Select currency"
+              #6 text "£"
+            #7 button "Close"
+            #8 button "Close"
+            #9 button "Menu"
+            #10 button "Amount"
+              #11 text "+"
+            #12 button "Amount"
 
             """
     }
@@ -1056,4 +1136,234 @@ test "a kind we don't know is still listed, and so is a cell outside of a row" {
 
             """
     }
+}
+
+/// A window in front of the one from `app_with`, as macOS lists them.
+priv fn in_front(layer: i32, frame: Rect) -> Vec<OnScreen> {
+    [OnScreen { number: 2, layer, frame }, OnScreen { number: 1, frame: Rect { width: 800.0, height: 600.0 } }]
+}
+
+test "an open sheet is listed without what's behind it" {
+    let f = app_with("Main")
+    f.titled(1, "AXButton", "New")
+    let frame = Rect { width: 300.0, height: 200.0 }
+    let sheet = f.add(1, Node { role: "AXSheet", frame: .Some(frame) })
+    f.text(sheet, "Main")
+    f.titled(sheet, "AXButton", "Create")
+    f.shown = in_front(0, frame)
+    let on_top = f.add(sheet, Node { role: "AXSheet", title: "Sure?", frame: .Some(frame) })
+    f.titled(on_top, "AXButton", "Yes")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · sheet on window "Main" · everything visible
+            #1 button "Yes"
+
+            """
+    }
+    // Without the second one.
+    f.els.truncate(on_top.to_u64())
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · sheet on window "Main" · everything visible
+            #1 text "Main"
+            #2 button "Create"
+
+            """
+    }
+}
+
+test "an open menu is listed without what's behind it" {
+    let f = app_with("Main")
+    let size = f.titled(1, "AXPopUpButton", "Size")
+    let frame = Rect { x: 200.0, y: 100.0, width: 100.0, height: 60.0 }
+    let menu = f.add(size, Node { role: "AXMenu", frame: .Some(frame) })
+    f.add(menu, Node { role: "AXMenuItem", title: "Small", frame: .Some(Rect { height: 20.0, ..frame }) })
+    let more = f.add(menu, Node { role: "AXMenuItem", title: "More", frame: .Some(Rect { y: 120.0, height: 20.0, ..frame }) })
+    let inner = Rect { x: 300.0, y: 120.0, width: 100.0, height: 20.0 }
+    let submenu = f.add(more, Node { role: "AXMenu", frame: .Some(inner) })
+    f.add(submenu, Node { role: "AXMenuItem", title: "Huge", frame: .Some(inner) })
+    f.shown = in_front(101, frame)
+    let wanted = """
+        Notes · open menu in window "Main" · everything visible
+        #1 menu item "Small"
+        #2 menu item "More"
+          #3 menu item "Huge"
+
+        """
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == wanted }
+    // The submenu has a window of its own, and it's the first one.
+    f.shown = in_front(101, inner)
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == wanted }
+    // Something else on that layer isn't a menu.
+    f.shown = in_front(101, Rect { x: 600.0, y: 300.0, width: 10.0, height: 10.0 })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.starts_with("Notes · window \"Main\"") }
+}
+
+test "an open menu can have anything in it" {
+    let f = app_with("Main")
+    let frame = Option.Some(Rect { x: 200.0, y: 100.0, width: 100.0, height: 60.0 })
+    let menu = f.add(1, Node { role: "AXMenu", frame })
+    let colors = f.add(f.add(menu, Node { role: "AXMenuItem", frame }), Node { role: "AXGroup", title: "Colors", frame })
+    f.add(colors, Node { role: "AXButton", title: "Red", frame })
+    f.shown = in_front(101, frame ?? Rect {})
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · open menu in window "Main" · everything visible
+            #1 menu item with no name
+              #2 group "Colors"
+                #3 button "Red"
+
+            """
+    }
+}
+
+test "a minimized window isn't the one to read" {
+    let f = app_with("In the Dock")
+    f.els[1].minimized = true
+    f.titled(1, "AXButton", "Delete")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert (try printed(Limits {})) == .Err(.NoWindow { app: "Notes" }) }
+    // A menu from the menu bar can be all there is on screen.
+    let frame = Rect { x: 200.0, y: 100.0, width: 100.0, height: 60.0 }
+    let menu = f.add(0, Node { role: "AXMenu", frame: .Some(frame) })
+    f.add(menu, Node { role: "AXMenuItem", title: "Open…", frame: .Some(frame) })
+    f.shown = [OnScreen { number: 9, layer: 101, frame }]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · open menu · everything visible
+            #1 menu item "Open…"
+
+            """
+    }
+    // Not even if the app still calls it its main window, or if it's an alert.
+    f.main = .Some(1)
+    f.els[1].modal = true
+    f.shown = in_front(0, frame)
+    f.els[menu.to_u64()].node.role = "AXGroup"
+    f.add(0, Node { role: "AXWindow", title: "Open", frame: .Some(Rect { width: 300.0, height: 200.0 }) })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == "Notes · window \"Open\" · everything visible\n" }
+}
+
+test "an alert that has to be closed first is the window to read" {
+    let f = app_with("Main")
+    f.titled(1, "AXButton", "New")
+    let alert = f.add(0, Node { role: "AXWindow", title: "Delete it?", frame: .Some(Rect { width: 300.0, height: 200.0 }) })
+    f.els[alert.to_u64()].modal = true
+    f.titled(alert, "AXButton", "Delete")
+    f.shown = in_front(8, Rect { width: 300.0, height: 200.0 })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · window "Delete it?" · everything visible
+            #1 button "Delete"
+
+            """
+    }
+}
+
+test "a day in a calendar has its own number, and a cell that's only part of a row doesn't" {
+    let f = app_with("Main")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    let days = f.titled(page, "AXTable", "January")
+    for week in 0..2 {
+        let row = f.add(days, Node { role: "AXRow", title: if week == 0 { "12" } else { "Week 2 3 4" } })
+        for day in 0..2 {
+            let cell = f.add(row, Node { role: "AXCell", selected: week + day == 1 && day == 1 })
+            f.text(cell, "${week * 2 + day + 1}")
+            f.els[cell.to_u64()].can = [if week == 0 { "AXFocused" } else { "AXPress" }]
+        }
+    }
+    // Here, only the first one can be used by itself.
+    let row = f.add(days, Node { role: "AXRow" })
+    for text in ["5", "holiday", ""] {
+        let cell = f.add(row, Node { role: "AXCell" })
+        if !text.is_empty() { f.text(cell, text) }
+        if text == "5" { f.els[cell.to_u64()].can = ["AXFocused"] }
+    }
+    // And here there's nothing in them.
+    let last = f.add(days, Node { role: "AXRow" })
+    for _ in 0..2 { f.els[f.add(last, Node { role: "AXCell" }).to_u64()].can = ["AXFocused"] }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 table "January"
+              #2 row
+                #3 cell "1"
+                #4 cell "2" · selected
+              #5 row "Week 2 3 4"
+                #6 cell "3"
+                #7 cell "4"
+              #8 row "5 · holiday"
+                #9 cell "5"
+              #10 row
+                #11 cell · empty
+                #12 cell · empty
+
+            """
+    }
+}
+
+test "a row keeps its name, whether its cells are listed or not" {
+    let f = app_with("Main")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    let people = f.titled(page, "AXOutline", "People")
+    // There's no cell around this one.
+    let ada = f.add(people, Node { role: "AXRow" })
+    f.text(f.add(ada, Node { role: "AXGroup" }), "Ada")
+    f.titled(ada, "AXButton", "Delete")
+    for name in ["Team Ada", "Ada", "Team"] {
+        let row = f.titled(people, "AXRow", name)
+        let cell = f.add(row, Node { role: "AXCell" })
+        f.text(cell, "Ada")
+        f.els[cell.to_u64()].can = ["AXPress"]
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 outline "People"
+              #2 row "Ada"
+                #3 button "Delete"
+              #4 row "Team Ada"
+                #5 cell "Ada"
+              #6 row
+                #7 cell "Ada"
+              #8 row "Team"
+                #9 cell "Ada"
+
+            """
+    }
+}
+
+test "in a selected row, the cells aren't used by themselves" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "Notes")
+    let first = f.add(table, Node { role: "AXRow", selected: true })
+    f.text(f.add(first, Node { role: "AXCell", selected: true }), "Ada")
+    let second = f.add(table, Node { role: "AXRow" })
+    f.text(f.add(second, Node { role: "AXCell", selected: true }), "Grace")
+    // In a native table, we don't even ask. It would take too long.
+    let third = f.add(f.add(table, Node { role: "AXRow" }), Node { role: "AXCell" })
+    f.text(third, "Mary")
+    f.els[third.to_u64()].can = ["AXFocused"]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 table "Notes"
+              #2 row "Ada" · selected
+              #3 row
+                #4 cell "Grace" · selected
+              #5 row "Mary"
+
+            """
+    }
+}
+
+priv fn a_button(h: u32, name: str) -> Line { Line { handle: .Some(h), depth: 0, kind: "button", name: name.clone() } }
+
+priv fn Numbers.given(mut n: Numbers, move lines: Vec<Line>) -> Vec<u64> {
+    n.give(mut lines)
+    [l.number for l in lines]
+}
+
+test "a number means the same thing for as long as we run" {
+    let n = Numbers {}
+    assert n.given([a_button(7, "Mute"), a_button(8, "Send")]) == [1, 2]
+    // One has gone, one is new, and one is called differently.
+    assert n.given([a_button(9, "Send"), a_button(8, "Send"), a_button(7, "Unmute")]) == [3, 2, 4]
+    assert n.given([a_button(7, "Mute"), Line { depth: 0, kind: "more below" }]) == [1, 0]
 }

@@ -30,6 +30,8 @@ Mail · window "Inbox" · everything visible
 
 This list is what a model will get to work with. The first line says how much of the window it is: `everything visible`, `cut short`, `still loading`, `page not ready` or `page is empty`. If the app didn't answer some of our questions, it says how many, such as `2 unreadable`.
 
+While a menu or a sheet is open, nothing behind it can be used, so then the list is only of that. A number means the same thing for as long as the program runs, and is never used for another.
+
 It reads one window and sends nothing anywhere. It prints everything it can read, so treat its output as private. macOS never gives out what's in a password field, only that it's filled in.
 
 ## Known gaps

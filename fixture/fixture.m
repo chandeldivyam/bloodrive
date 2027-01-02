@@ -1,8 +1,10 @@
 // A small app for the live tests: native controls, a web page, or a frozen app.
 //
-//   fixture native | web PAGE | late PAGE | stall PAGE MS | frozen
+//   fixture native | sheet | alert | menu | web PAGE | late PAGE | stall PAGE MS | frozen
 //   fixture tells PID
 //
+// "sheet", "alert" and "menu" are the native window with one of those open. An alert and a
+// menu can take clicks and keys, so they're only for a virtual Mac.
 // "late" is a web page whose server takes its time to answer. "stall" freezes the page's
 // process for two seconds, that many milliseconds after it starts, and prints "stopped" and
 // "went on" when that has really happened. "tells" isn't a window: it prints whether an app
@@ -138,6 +140,33 @@ static NSView *nativeContent(Rows *rows) {
     return all;
 }
 
+static void openSheet(NSWindow *on) {
+    QuietWindow *sheet = window(@"", NSMakeRect(0, 0, 260, 90));
+    NSTextField *name = [NSTextField textFieldWithString:@"Untitled"];
+    name.accessibilityLabel = @"Project name";
+    sheet.contentView = [NSStackView stackViewWithViews:@[
+        [NSTextField labelWithString:@"New project"], name, [NSButton buttonWithTitle:@"Create" target:nil action:nil]]];
+    [on beginSheet:sheet completionHandler:^(NSModalResponse r) { (void)r; }];
+}
+
+static void openAlert(void) {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Delete this project?";
+    alert.informativeText = @"You can't undo this.";
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert runModal];
+}
+
+static NSPopUpButton *popupIn(NSView *view) {
+    if ([view isKindOfClass:NSPopUpButton.class]) return (NSPopUpButton *)view;
+    for (NSView *v in view.subviews) {
+        NSPopUpButton *found = popupIn(v);
+        if (found) return found;
+    }
+    return nil;
+}
+
 // Stands in for a slow server: answers late://PATH with that file, after 1.3 seconds.
 @interface SlowServer : NSObject <WKURLSchemeHandler>
 @end
@@ -242,6 +271,7 @@ int main(int argc, char **argv) {
         // The window to read is the app's frontmost one.
         [main orderBack:nil];
         [other orderBack:nil];
+        if ([mode isEqual:@"sheet"]) openSheet(main);
         // A page that stalls has to be looked at while it's loading.
         after(stalls ? 0 : 500, ^{
             // Stop rather than run while holding someone's keyboard.
@@ -249,6 +279,9 @@ int main(int argc, char **argv) {
             printf("%d\n", getpid());
             fflush(stdout);
             if ([mode isEqual:@"frozen"]) sleep(30);
+            // These two go on until they're closed.
+            if ([mode isEqual:@"alert"]) openAlert();
+            if ([mode isEqual:@"menu"]) [popupIn(main.contentView) performClick:nil];
             if (stalls) stall((WKWebView *)main.contentView, argc > 3 ? atoi(argv[3]) : 0);
         });
         after(120000, ^{ exit(0); });
