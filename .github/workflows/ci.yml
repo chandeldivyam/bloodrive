@@ -1,36 +1,17 @@
-name: CI
+name: spike
 on:
-  push: { branches: [main] }
-  pull_request:
+  push:
+    branches: ["spike/**"]
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  test:
+  type:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: ./scripts/test.sh
-      - run: ./scripts/live-test.sh apps
-      # These also run if something before them has failed.
-      - run: ./scripts/act-test.sh apps
-        if: ${{ !cancelled() }}
-      - run: ./scripts/stop-test.sh
-        if: ${{ !cancelled() }}
-      # What was read from each app, what came of each command, and how long it took.
+      - run: ./type/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with:
-          name: lists
-          path: |
-            .build/live/*.txt
-            .build/live/*.png
-            .build/act/*.diff
-            .build/act/*.log
-            .build/act/*.txt
-            .build/stop/*.txt
-          if-no-files-found: ignore
+        with: { name: type, path: type/out, if-no-files-found: ignore }

@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Typing</title>
+<style>body { font: 13px/18px system-ui; margin: 8px } p { margin: 6px 0 } textarea, [contenteditable] { width: 300px; height: 40px } [contenteditable] { border: 1px solid }</style>
+<p><label>Name <input id="name" value="Ada "></label></p>
+<p><label>Note <textarea id="note">Ada </textarea></label></p>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Story">Ada </div>
+<p><label>Password <input id="password" type="password"></label></p>
+<p><span id="custom" style="background: silver">Custom thing</span></p>
+<script>
+  function log(what) { const x = new XMLHttpRequest(); x.open('POST', '/log', false); x.send(what) }
+  const name = e => e.id || e.getAttribute('aria-label') || e.tagName
+  for (const t of ['keydown', 'beforeinput', 'input', 'mousedown', 'click']) addEventListener(t, e => {
+    const more = t === 'keydown' ? `${JSON.stringify(e.key)} ${e.code}${e.metaKey ? ' meta' : ''}${e.shiftKey ? ' shift' : ''}${e.isComposing ? ' composing' : ''}`
+      : t === 'beforeinput' ? `${e.inputType} ${JSON.stringify(e.data)}` : t === 'input' ? JSON.stringify(e.target.value ?? e.target.textContent) : `${e.clientX},${e.clientY} trusted=${e.isTrusted}`
+    log(`${t} ${name(e.target)} ${more}`)
+  }, true)
+  log('ready')
+</script>
