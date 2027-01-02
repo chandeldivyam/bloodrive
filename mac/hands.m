@@ -11,9 +11,9 @@
 #include <pthread.h>
 #include <termios.h>
 
-// Why a call can't go out. Matches `Stop` in src/mac.blood.
+// Why a call can't go out. `stop_of` in src/mac.blood reads these.
 enum { OPEN = 0, STOP_KEY = 1, STOP_CLICK = 2, STOP_SCROLL = 3, STOP_MOVE = 4, STOP_SILENCE = 5, STOP_ENDED = 6 };
-// How far a call has got. Matches `Progress` in src/mac.blood.
+// How far a call has got. `Hands.Mac` in src/mac.blood reads these.
 enum { CALL_WAITING = 0, CALL_REFUSED = 1, CALL_SENT = 2, CALL_RETURNED = 3 };
 enum { KEYS = 128, CAPS_LOCK = 57, BUTTONS = 3 };
 // An app that takes longer may still do what it was asked to.
@@ -147,7 +147,7 @@ static void listen_once(void) {
     close_if_silent();
     if (key || caps_lock != g_gate.caps_lock) close_gate(STOP_KEY);
     if (hears) g_gate.sign = now_ns();
-    BOOL begins = g_next.run && hears && !key && !button;
+    BOOL waits = g_next.run, begins = waits && hears && !key && !button;
     if (begins) {
         g_gate = g_next;
         g_gate.sign = now_ns();
@@ -157,6 +157,8 @@ static void listen_once(void) {
     }
     os_unfair_lock_unlock(&g_gate_lock);
     if (begins) dispatch_semaphore_signal(g_begun);
+    // macOS may have turned it off during the last run.
+    if (waits && !hears) CGEventTapEnable(g_tap, true);
 }
 
 static void *listener(void *context) {

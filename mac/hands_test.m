@@ -11,6 +11,7 @@ static BOOL g_hears = YES;  // whether macOS has left our tap on
 
 #define clock_gettime_nsec_np(clock) (g_ms * NSEC_PER_MSEC)
 #define CGEventTapIsEnabled(tap) g_hears
+#define CGEventTapEnable(tap, on) ((void)(g_hears = (on)))
 #define CGEventSourceKeyState(source, key) ((key) == g_key || ((key) == 57 && g_caps_lock))
 #define CGEventSourceButtonState(source, button) g_button
 #define CFRunLoopRunInMode(mode, seconds, once) ((void)0)
@@ -86,8 +87,9 @@ int main(void) {
         for (int i = 0; i < 11; i++) { g_ms += 5; listen_once(); }
         expect("macOS switches us off", try_call(run), STOP_SILENCE);
         expect("we don't hear then", (uint32_t)bd_hears(), 0);
+        // The next run can come before the listener has gone to sleep, which would turn it on.
         expect("no run begins without a tap", begin(), 0);
-        g_hears = YES;
+        expect("the next one turns it on again", begin() != 0, 1);
 
         run = begin();
         g_key = 12;
