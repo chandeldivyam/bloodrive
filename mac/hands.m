@@ -18,8 +18,9 @@ enum { CALL_WAITING = 0, CALL_REFUSED = 1, CALL_SENT = 2, CALL_RETURNED = 3 };
 enum { KEYS = 128, CAPS_LOCK = 57, BUTTONS = 3 };
 // An app that takes longer may still do what it was asked to.
 enum { CALL_SECONDS = 1 };
-// The listener looks every 5 ms, and the watchdog every 10.
-enum { ROUND_MS = 5, WATCH_MS = 10 };
+// How often the listener and the watchdog look. While a password field hides the keyboard, looking
+// is all we can do, and a key can be down for only a few milliseconds.
+enum { ROUND_MS = 1, WATCH_MS = 10 };
 
 typedef struct {
     uint32_t run;     // the number of this run
@@ -82,7 +83,8 @@ static BOOL holds_button(void) {
 }
 
 // How often a key or a button has been pressed since macOS started. Only the difference means
-// something. It also shows a tap that's over before we look, while a password field hides the keyboard.
+// something. It also shows a tap that was over before we looked. But while a password field hides the
+// keyboard, macOS brings this up to date only about twice a second.
 static uint32_t count_presses(CGEventType type) { return CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, type); }
 
 static uint32_t count_clicks(void) {
@@ -179,7 +181,7 @@ static void listen_once(void) {
 static void *listener(void *context) {
     (void)context;
     pthread_setname_np("bloodrive listener");
-    be_on_time(ROUND_MS, 1);
+    be_on_time(ROUND_MS, 0.2);
     CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
     CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
     while (true) {

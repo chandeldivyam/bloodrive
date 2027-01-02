@@ -55,18 +55,23 @@ broken one-too-many 0 "was let through .* after the gate had closed" \
     if (why == STOP_KEY && last != run) { last = run; why = OPEN; }'
 
 # Once the listener is back, so is the old run.
-broken back-to-life 5 "could go on with the listener back" \
+broken back-to-life 6 "could go on with the listener back" \
     '    if (hears) g_gate.sign = now_ns();' \
     '    if (hears) g_gate.sign = now_ns();
     if (hears && g_gate.why == STOP_SILENCE) g_gate.why = OPEN;'
 
-# A tap that's over before the listener looks again isn't counted.
-broken short-tap 3 "the gate never closed" \
+# A key that was down and up again before the listener got a turn isn't counted.
+broken uncounted 4 "the gate never closed" \
     ' || keys != g_gate.keys' \
     ''
 
+# The listener takes its time between two looks.
+broken slow-looks 3 "closed only after" \
+    'enum { ROUND_MS = 1,' \
+    'enum { ROUND_MS = 25,'
+
 # The watchdog does nothing.
-broken no-watchdog 5 "no calls.*closed only after" \
+broken no-watchdog 6 "no calls.*closed only after" \
     'static void watch_once(void) {
     os_unfair_lock_lock(&g_gate_lock);
     close_if_silent();' \
