@@ -1,0 +1,2 @@
+<!doctype html><meta charset="utf-8"><title>A whole page</title><body contenteditable><p>Hi</p><p>Ada</p></body>
+<script>let t; document.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => fetch('/', { method: 'POST', body: 'whole = ' + document.body.innerHTML }), 300) })</script>

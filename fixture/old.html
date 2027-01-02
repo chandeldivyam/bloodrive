@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>Old editors</title>
+<label>Subject <input value="Hi"></label>
+<iframe title="Design mode" srcdoc="<!doctype html><title>Inside</title><p>Hi</p><p>Ada</p>" onload="this.contentDocument.designMode = 'on'; watch('Design mode', this.contentDocument)"></iframe>
+<iframe title="Editable body" srcdoc="<!doctype html><title>Inside, too</title><body contenteditable><p>Hi</p><p>Ada</p>" onload="watch('Editable body', this.contentDocument)"></iframe>
+<iframe title="Empty one" srcdoc="<!doctype html><title></title><body contenteditable>" onload="watch('Empty one', this.contentDocument)"></iframe>
+<iframe title="Not editable" srcdoc="<!doctype html><title>Only to read</title><p>Hi</p><p>Ada</p>"></iframe>
+<script>
+function watch(name, d) { let t; d.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => fetch('/', { method: 'POST', body: name + ' = ' + d.body.innerHTML }), 300) }) }
+</script>
