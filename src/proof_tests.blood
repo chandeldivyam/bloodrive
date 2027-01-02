@@ -4,7 +4,9 @@ namespace bloodrive
 /// it says: `3 text Hi`. `4 ~` is something that's there and out of sight. A field is
 /// `5 field Name = value`, and a page has its address. `6 table 4 100` has 100 rows, and 4
 /// of them come before the first one that's listed. `7 row@40` is 40 points from the top, and
-/// `8 group@600,20,150,30` says how far from the left, and how wide and high it is.
+/// `8 group@600,20,150,30` says how far from the left, and how wide and high it is. Without
+/// that, every line in sight is 20 points below the last one, and what's inside something that
+/// has a place goes from left to right in there.
 priv fn sketch(s: str) -> Look {
     let seen: Vec<Seen> = []
     // For each depth, the place of what's around there.
@@ -31,10 +33,41 @@ priv fn sketch(s: str) -> Look {
         seen.push(made)
     }
     for i in 0..seen.len() { if seen[i].order.clone() is .Some(o) { if o.total == 0 { seen[i].order = .Some(Order { total: o.handles.len(), ..o }) } } }
+    put_in_place(mut seen)
     let front: Front = match seen[0].node.role { "AXSheet" => .Sheet, "AXMenu" => .Menu, _ => .Window }
     Look {
         app: App { pid: 7, started: 1, name: "Notes" }, window: seen[0].node.title.clone(), front, open: [seen[0].handle]
         seen, extent: .Everything, unreadable: 0, unsettled: false
+    }
+}
+
+/// Gives a place on screen to everything that has none.
+priv fn put_in_place(mut seen: Vec<Seen>) {
+    // Whether it has a place because someone said so.
+    let told: Vec<bool> = []
+    let beside = Vec.filled<u64>(seen.len(), 0)
+    for i in 0..seen.len() {
+        let parent = seen[i].parent
+        let given = seen[i].node.frame.is_some()
+        if !given {
+            let f = Rect { y: 20.0 * i.to_f64(), width: 300.0, height: 20.0 }
+            if i > 0 { if told[parent] {
+                given = true
+                let p = seen[parent].node.frame ?? Rect {}
+                f = Rect { x: p.x + 40.0 * beside[parent].to_f64(), width: 40.0, ..p }
+            } }
+            seen[i].node.frame = .Some(f)
+        }
+        told.push(given)
+        beside[parent] += 1
+    }
+    for n in 0..seen.len() {
+        let i = seen.len() - 1 - n
+        let parent = seen[i].parent
+        if told[parent] { continue }
+        let f = seen[i].node.frame ?? Rect {}
+        let p = seen[parent].node.frame ?? Rect {}
+        seen[parent].node.frame = .Some(Rect { width: std.num.max(p.x + p.width, f.x + f.width) - p.x, height: std.num.max(p.bottom(), f.bottom()) - p.y, ..p })
     }
 }
 
@@ -362,7 +395,12 @@ test "a list whose rows are used again for something else" {
         """
     assert came(before, after, "OK") == .None
     // If only one of them says something else, it's that one.
-    assert came(before, std.text.replace(before, "15 text Yes", "15 text OK"), "OK") == ITSELF
+    let more = "$before\n    6 group\n      16 text Fine\n    7 group\n      17 text Bye"
+    assert came(more, std.text.replace(more, "15 text Yes", "15 text OK"), "OK") == ITSELF
+    // Except at the end. The last message can have been deleted, and the next one is there now.
+    assert came(more, std.text.replace(more, "17 text Bye", "17 text OK"), "OK") == .None
+    // That goes for the first two as well, because the first one can be a date that stays there.
+    assert came(more, std.text.replace(more, "14 text Are you there?", "14 text OK"), "OK") == .None
 }
 
 test "a list that uses rows again once they're out of sight" {
@@ -419,18 +457,267 @@ test "a list that uses rows again once they're out of sight" {
     assert came(before, down, "OK") == .None
     assert went(before, down, "Hi") == .None
     // But nothing can hide between two rows that are both in sight.
+    let more = "$before\n    7 group@60\n      17 text Fine\n    8 group@80\n      18 text Bye"
     let between = """
         1 window Chat
           2 group
             3 group@0
               13 text Hi
-            4 group@40
+            4 group@20
               14 text Are you there?
-            5 group@20
-              25 text OK
+            8 group@40
+              28 text OK
+            5 group@60
+              15 text Yes
+            7 group@80
+              17 text Fine
         """
-    assert came(before, between, "OK") == ITSELF
-    assert went(between, before, "OK") == ITSELF
+    assert came(more, between, "OK") == ITSELF
+    assert went(between, more, "OK") == ITSELF
+}
+
+test "a message whose row was used for another one of the same person" {
+    // The list has scrolled up by a row. Hello was first, and its row comes last now. It isn't
+    // gone, and OK isn't new.
+    let before = """
+        1 window Chat
+          2 list
+            3 group@0
+              30 group
+                31 text Ada
+                32 text 10:05
+                33 text Hello
+            4 group@20
+              40 group
+                41 text Bob
+                42 text 10:05
+                43 text Bye
+            5 group@40
+              50 group
+                51 text Ada
+                52 text 10:05
+                53 text Fine
+        """
+    let after = """
+        1 window Chat
+          2 list
+            3 group@40
+              30 group
+                31 text Ada
+                32 text 10:05
+                33 text OK
+            4 group@0
+              40 group
+                41 text Bob
+                42 text 10:05
+                43 text Bye
+            5 group@20
+              50 group
+                51 text Ada
+                52 text 10:05
+                53 text Fine
+        """
+    assert came(before, after, "OK") == .None
+    assert went(before, after, "Hello") == .None
+}
+
+test "what stays in its place while a list scrolls" {
+    // A date on top, and a button below. Without rows, it's all in the same group.
+    let before = """
+        1 window Chat
+          2 group@0,0,300,100
+            3 text@0,0,300,20 Today
+            13 text@0,20,20,20 Hi
+            14 text@0,40,100,20 Are you there?
+            15 text@0,60,30,20 Yes
+            4 button@0,80,300,20 Send
+        """
+    let scrolled = """
+        1 window Chat
+          2 group@0,0,300,100
+            3 text@0,0,300,20 Today
+            12 text@0,20,20,20 OK
+            13 text@0,40,20,20 Hi
+            14 text@0,60,100,20 Are you there?
+            4 button@0,80,300,20 Send
+        """
+    assert came(before, scrolled, "OK") == .None
+    assert went(before, scrolled, "Yes") == .None
+    // If all the others are where they were, it's new.
+    assert came(std.text.replace(before, "    15 text@0,60,30,20 Yes\n", ""), before, "Yes") == ITSELF
+}
+
+test "what makes room for itself is new" {
+    let before = """
+        1 window Shop
+          2 group@0,0,800,600
+            3 text@20,20,300,20 Your cart
+            4 text@20,60,300,20 Two apples
+            5 button@20,100,100,20 Pay
+        """
+    // A line on top moves the whole page down.
+    let pushed = """
+        1 window Shop
+          2 group@0,0,800,600
+            6 text@20,20,300,20 You are offline
+            3 text@20,50,300,20 Your cart
+            4 text@20,90,300,20 Two apples
+            5 button@20,130,100,20 Pay
+        """
+    assert came(before, pushed, "You are offline") == ITSELF
+    assert went(pushed, before, "You are offline") == ITSELF
+    // The button has stayed, so this is a list that has scrolled by a part of a row.
+    assert came(before, std.text.replace(pushed, "20,130,100,20", "20,100,100,20"), "You are offline") == .None
+    // A few messages are at the bottom of the list, and the next one moves them up.
+    let few = """
+        1 window Chat
+          2 group@0,0,300,200
+            3 group@0,160,300,20
+              13 text Hi
+            4 group@0,180,300,20
+              14 text Are you there?
+        """
+    let more = """
+        1 window Chat
+          2 group@0,0,300,200
+            3 group@0,140,300,20
+              13 text Hi
+            4 group@0,160,300,20
+              14 text Are you there?
+            5 group@0,180,300,20
+              15 text Yes
+        """
+    assert came(few, more, "Yes") == ITSELF
+}
+
+test "a row that's as high as the whole list" {
+    let before = """
+        1 window Chat
+          2 group@0,0,300,100
+            3 group@0,10,300,170
+              13 text Ada
+              14 text A long letter
+        """
+    let scrolled = """
+        1 window Chat
+          2 group@0,0,300,100
+            4 group@0,10,300,170
+              15 text Bob
+              16 text Another one
+        """
+    assert came(before, scrolled, "Another one") == .None
+    // The same if the list uses its rows again.
+    assert came(before, std.text.replace(scrolled, "4 group", "3 group"), "Another one") == .None
+}
+
+test "the same time in two lines" {
+    // The texts of all messages are side by side. The list has scrolled from Bob's message to
+    // Cleo's, and uses the same elements. That both are from 10:05 says nothing.
+    let before = """
+        1 window Chat
+          2 group@0,0,300,200
+            3 text@0,0,300,20 Today
+            4 ~
+            5 ~
+            11 text@0,40,60,20 Ada
+            12 text@80,40,60,20 10:04
+            13 text@160,40,60,20 Hello
+            14 text@0,60,60,20 Bob
+            15 text@80,60,60,20 10:05
+            16 text@160,60,60,20 Bye
+            6 button@0,180,300,20 Send
+        """
+    let after = """
+        1 window Chat
+          2 group@0,0,300,200
+            3 text@0,0,300,20 Today
+            4 ~
+            5 ~
+            21 text@0,40,60,20 Cleo
+            15 text@80,40,60,20 10:05
+            23 text@160,40,60,20 Fine
+            24 text@0,60,60,20 Dan
+            25 text@80,60,60,20 10:06
+            26 text@160,60,60,20 OK
+            6 button@0,180,300,20 Send
+        """
+    assert came(before, after, "OK") == .None
+    // Here the whole line is the same, and this one comes after it.
+    let sent = std.text.replace(before, "    6 button", "    24 text@0,80,60,20 Dan\n    25 text@80,80,60,20 10:06\n    26 text@160,80,60,20 OK\n    6 button")
+    assert came(before, sent, "OK") == ITSELF
+}
+
+test "a few words in the place of a list" {
+    let found = """
+        1 window Notes
+          2 group@0,0,300,200
+            3 field@0,0,300,20 Search = a
+            4 group@0,40,300,20
+              14 text Apples
+            5 group@0,60,300,20
+              15 text Bananas
+        """
+    let nothing = """
+        1 window Notes
+          2 group@0,0,300,200
+            3 field@0,0,300,20 Search = ab
+            6 text@0,40,300,20 Nothing found
+        """
+    assert came(found, nothing, "Nothing found") == ITSELF && went(found, nothing, "Bananas") == ITSELF
+    assert came(nothing, found, "Bananas") == ITSELF && went(nothing, found, "Nothing found") == ITSELF
+    // If one of them is there still, the others can be out of sight.
+    let covered = """
+        1 window Notes
+          2 group@0,0,300,200
+            3 field@0,0,300,20 Search = a
+            6 text@0,40,300,20 You are offline
+            5 group@0,60,300,20
+              15 text Bananas
+        """
+    assert went(found, covered, "Apples") == .None
+}
+
+test "a row that's cut off at the edge" {
+    // The list has moved by half a row. Nothing has gone yet, and there's one more.
+    let before = """
+        1 window Chat
+          2 group@0,20,300,50
+            13 group@0,20,300,20
+              23 text Hi
+            14 group@0,40,300,20
+              24 text Are you there?
+            15 group@0,60,300,20
+              25 text Yes
+        """
+    let scrolled = """
+        1 window Chat
+          2 group@0,20,300,50
+            12 group@0,10,300,20
+              22 text OK
+            13 group@0,30,300,20
+              23 text Hi
+            14 group@0,50,300,20
+              24 text Are you there?
+            15 group@0,69,300,20
+              25 text Yes
+        """
+    assert came(before, scrolled, "OK") == .None
+    // With room for everything, there's nothing above it that we can't see.
+    let roomy = std.text.replace(before, "20,300,50", "20,300,100")
+    let pushed = """
+        1 window Chat
+          2 group@0,20,300,100
+            12 group@0,20,300,20
+              22 text OK
+            13 group@0,40,300,20
+              23 text Hi
+            14 group@0,60,300,20
+              24 text Are you there?
+            15 group@0,80,300,20
+              25 text Yes
+        """
+    assert came(roomy, pushed, "OK") == ITSELF
+    assert went(pushed, roomy, "OK") == ITSELF
 }
 
 test "another part of a list that uses its rows again" {
@@ -552,7 +839,7 @@ test "only rows have to be in the same order on screen" {
           3 group@0,60,800,500
             13 text Hi
         """
-    for place in ["600,20,150,30", "600,80,150,30"] { assert came(before, "$before  4 group@$place\n    14 text Sent", "Sent") == ITSELF }
+    for place in ["600,20,150,30", "600,80,150,30"] { assert came(before, "$before\n  4 group@$place\n    14 text Sent", "Sent") == ITSELF }
     // Two columns.
     let columns = """
         1 window Mail
@@ -563,7 +850,7 @@ test "only rows have to be in the same order on screen" {
           4 group@300,0,200,100
             14 text Hi
         """
-    assert came(columns, "$columns  5 group@300,100,200,100\n    15 text Sent", "Sent") == ITSELF
+    assert came(columns, "$columns\n  5 group@300,100,200,100\n    15 text Sent", "Sent") == ITSELF
 }
 
 test "something that opens" {
@@ -674,34 +961,36 @@ test "another page" {
 
 test "a page that's loaded again" {
     let before = """
-        1 window Forum
-          2 page forum.example/7
+        1 window@0,0,800,600 Forum
+          2 page@0,0,800,600 forum.example/7
+            8 ~
             3 ~
-            4 text Bob: Hello
-            5 text Cy: How are you?
-            6 field Answer = Fine
-            7 button Post
+            4 text@20,20,300,20 Bob: Hello
+            5 text@20,40,300,20 Cy: How are you?
+            6 field@20,60,300,20 Answer = Fine
+            7 button@20,80,300,20 Post
         """
     // Everything is a new element. This is an answer after the last one.
     assert came(before, """
-        1 window Forum
-          12 page forum.example/7
+        1 window@0,0,800,600 Forum
+          12 page@0,0,800,600 forum.example/7
+            19 ~
             13 ~
-            14 text Bob: Hello
-            15 text Cy: How are you?
-            16 text Ada: Fine
-            17 field Answer
-            18 button Post
+            14 text@20,20,300,20 Bob: Hello
+            15 text@20,40,300,20 Cy: How are you?
+            16 text@20,60,300,20 Ada: Fine
+            17 field@20,80,300,20 Answer
+            18 button@20,100,300,20 Post
         """, "Ada: Fine") == ITSELF
     // And this one was there before, further up.
     assert came(before, """
-        1 window Forum
-          12 page forum.example/7
-            13 text Ada: Fine
-            14 text Bob: Hello
-            15 text Cy: How are you?
-            16 field Answer
-            17 button Post
+        1 window@0,0,800,600 Forum
+          12 page@0,0,800,600 forum.example/7
+            13 text@20,0,300,20 Ada: Fine
+            14 text@20,20,300,20 Bob: Hello
+            15 text@20,40,300,20 Cy: How are you?
+            16 field@20,60,300,20 Answer
+            17 button@20,80,300,20 Post
         """, "Ada: Fine") == .None
 }
 
@@ -709,25 +998,33 @@ test "a row that moves and says something else" {
     let before = """
         1 window Chats
           2 table
-            3 row@0
+            20 row@0
+              21 text Al
+            3 row@20
               4 text Bob
-            5 row@20
+            5 row@40
               6 text Carl
-            7 row@40
+            7 row@60
               8 text Ada
               9 text Hi
+            10 row@80
+              11 text Dora
         """
     // Nothing can hide between two others.
     let between = """
         1 window Chats
           2 table
-            3 row@0
+            20 row@0
+              21 text Al
+            3 row@20
               4 text Bob
-            7 row@20
+            7 row@40
               8 text Ada
               9 text OK
-            5 row@40
+            5 row@60
               6 text Carl
+            10 row@80
+              11 text Dora
         """
     assert came(before, between, "OK") == ITSELF
     // The whole row is one line, so this is what it says.

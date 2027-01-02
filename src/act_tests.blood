@@ -298,9 +298,11 @@ test "a press has worked once what it should bring up has come" {
     let sheet = f.hide(f.add(1, Node { role: "AXSheet", frame: .Some(Rect { width: 300.0, height: 200.0 }) }))
     f.text(sheet, "New project")
     let create = f.pressable(sheet, "AXButton", "Create")
-    let list = f.titled(1, "AXTable", "Projects")
-    let row = f.hide(f.titled(list, "AXRow", ""))
-    f.text(row, "Atlas")
+    let list = f.add(1, Node { role: "AXTable", title: "Projects", frame: .Some(Rect { y: 300.0, width: 300.0, height: 200.0 }) })
+    let place = Rect { y: 300.0, width: 300.0, height: 20.0 }
+    let row = f.hide(f.add(list, Node { role: "AXRow", frame: .Some(place) }))
+    let atlas = f.text(row, "Atlas")
+    f.els[atlas.to_u64()].node.frame = .Some(place)
     let script = Script { does: [
         on(new, "AXPress", 120, [.Show(sheet), .Window(2, 0)])
         on(save, "AXPress", 40, [.Say(status, "Saved")])

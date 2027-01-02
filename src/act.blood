@@ -449,7 +449,7 @@ priv fn seen_with(state: Option<str>, after: Look, e: Expect) -> Option<str> {
 /// Whether any line of the list has this text.
 priv fn mentions(l: Look, text: str) -> bool {
     let wanted = tidy(text)
-    side(l, wanted, false).lines + side(l, wanted, true).lines > 0
+    side(l, wanted, false, false).lines + side(l, wanted, true, false).lines > 0
 }
 
 /// What we know if we didn't see that it worked. Without a look at the window `after` that,
