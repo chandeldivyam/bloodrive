@@ -96,6 +96,9 @@ static AXError error_in(id v) {
 
 static BOOL is_element(id v) { return v && CFGetTypeID((__bridge CFTypeRef)v) == AXUIElementGetTypeID(); }
 
+// The element with this number, for hands.m.
+id bd_element(uint32_t h) { return h < g_elements.count ? g_elements[h] : nil; }
+
 static uint32_t number_of(id element) {
     const void *h = NULL;
     if (!is_element(element) || !CFDictionaryGetValueIfPresent(g_numbers, (__bridge CFTypeRef)element, &h)) return NONE;
@@ -587,6 +590,18 @@ int32_t bd_value(uint32_t h, uint32_t *kind, double *number, uint8_t *text, size
         *kind = VALUE_TEXT;
         *spoken = put(value, text, cap, 0, cap / 2);
         *end = put(v[1], text, cap, *spoken, cap / 2);
+        return READ_OK;
+    }
+}
+
+// Where a web page is from.
+int32_t bd_address(uint32_t h, uint8_t *text, size_t cap, uint32_t *end) {
+    @autoreleasepool {
+        id url;
+        int32_t code = get(h, "AXURL", &url);
+        if (code != READ_OK) return code;
+        if (![url isKindOfClass:NSURL.class]) return READ_NOTHING;
+        *end = put([url absoluteString], text, cap, 0, cap);
         return READ_OK;
     }
 }

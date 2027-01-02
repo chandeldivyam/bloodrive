@@ -1,0 +1,115 @@
+namespace bloodrive
+
+/// Whether pressing what's called `name` needs a yes. `row` is what the row around it says.
+priv fn asks(d: Doubts, look: Look, name: str, row: str) -> bool { d.question(press_in(look, name, row)).is_some() }
+
+/// A press on the element called `name`, in the row with this text if there's one.
+priv fn press_in(look: Look, name: str, row: str) -> Press {
+    let found: Option<Press> = .None
+    for i in 1..look.seen.len() {
+        let p = press_on(look, i, name_of(look.seen[i]))
+        let there = if p.entry is .Some(e) { e.words.starts_with(row) && !row.is_empty() } else { row.is_empty() }
+        if p.name == name && there && found.is_none() { found = .Some(move p) }
+    }
+    assert found.is_some()
+    found ?? Press { handle: .None, name: "" }
+}
+
+test "nothing that could do an unclear press again goes out without a yes" {
+    let look = sketch("""
+        1 window Chat
+          2 button Send
+          3 button Send Message
+          4 button Cancel
+          5 button resend all
+          6 button
+        """)
+    let d = Doubts {}
+    assert !asks(d, look, "Send", "")
+    d.note(look, press_in(look, "Send", ""))
+    assert d.question(press_in(look, "Send", "")) == .Some("I can't tell whether \"Send\" worked. Press it again?")
+    assert d.question(press_in(look, "Send Message", ""))
+        == .Some("I can't tell whether \"Send\" worked, and \"Send Message\" could do the same. Press it?")
+    assert asks(d, look, "resend all", "")
+    assert d.question(press_in(look, "", "")) == .Some("I can't tell whether \"Send\" worked, and something without a name could do the same. Press it?")
+    assert !asks(d, look, "Cancel", "")
+
+    // The page has made the button anew, or calls it something longer. A choice in a menu
+    // can do the same.
+    let later = sketch("""
+        1 window Chat
+          12 button Send
+          13 button Send now
+          14 button Cancel
+        """)
+    assert asks(d, later, "Send", "") && asks(d, later, "Send now", "") && !asks(d, later, "Cancel", "")
+    assert d.question(Press { handle: .None, name: "Send" }).is_some()
+    assert d.question(Press { handle: .None, name: "Save" }).is_none()
+
+    // The same button, whatever it's called now.
+    let renamed = sketch("""
+        1 window Chat
+          2 button Sending…
+        """)
+    assert asks(d, renamed, "Sending…", "")
+}
+
+test "what someone said yes to is settled once it has worked, and not before" {
+    let look = sketch("""
+        1 window Chat
+          2 button Send
+          3 button Delete
+        """)
+    let d = Doubts {}
+    d.note(look, press_in(look, "Send", ""))
+    d.note(look, press_in(look, "Delete", ""))
+    // Another try is unclear as well.
+    d.note(look, press_in(look, "Send", ""))
+    assert d.all.len() == 2 && asks(d, look, "Send", "")
+    d.settle(press_in(look, "Send", ""))
+    assert !asks(d, look, "Send", "") && asks(d, look, "Delete", "")
+}
+
+test "after something without a name, anything needs a yes" {
+    let look = sketch("""
+        1 window Chat
+          2 button
+          3 button Cancel
+        """)
+    let d = Doubts {}
+    d.note(look, press_in(look, "", ""))
+    assert d.question(press_in(look, "", "")) == .Some("I can't tell whether something without a name worked. Press it again?")
+    assert asks(d, look, "Cancel", "")
+}
+
+test "delete in another row is something else if that row was there before" {
+    let look = sketch("""
+        1 window Contacts
+          2 button Delete
+          3 table 0 2
+            10 row
+              11 text Ada
+              12 button Delete
+            20 row
+              21 text Bob
+              22 button Delete
+        """)
+    let d = Doubts {}
+    d.note(look, press_in(look, "Delete", "Ada"))
+    assert asks(d, look, "Delete", "Ada") && !asks(d, look, "Delete", "Bob")
+    // This one could delete whichever is selected.
+    assert asks(d, look, "Delete", "")
+
+    // Ada has come back in a new row, and Bob's row shows Cleo now.
+    let later = sketch("""
+        1 window Contacts
+          3 table 0 2
+            30 row
+              31 text Ada
+              32 button Delete
+            20 row
+              21 text Cleo
+              22 button Delete
+        """)
+    assert asks(d, later, "Delete", "Ada") && asks(d, later, "Delete", "Cleo")
+}

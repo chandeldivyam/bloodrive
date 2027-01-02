@@ -1,27 +1,36 @@
-name: CI
+name: spike
 on:
-  push: { branches: [main] }
-  pull_request:
+  push:
+    branches: ["spike/**"]
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  test:
+  act:
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2, 3]
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: ./scripts/test.sh
-      - run: ./scripts/live-test.sh apps
-      # What was read from each app, and how long it took.
+      - run: ./scripts/act-test.sh apps
+      - if: always()
+        run: screencapture -x .build/act/screen.png
+      - name: Does a hit test look through a sheet that nothing covers?
+        if: always()
+        run: |
+          xcrun clang -fobjc-arc -O1 -framework Cocoa -framework WebKit probes/fixture_plain.m -o .build/plain
+          xcrun clang -fobjc-arc -O1 -framework AppKit -framework ApplicationServices probes/through.m -o .build/through
+          .build/plain native > .build/plain.pid & sleep 3; .build/through "$(head -1 .build/plain.pid)" 100 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: lists
+          name: act-${{ matrix.try }}
           path: |
-            .build/live/*.txt
-            .build/live/*.png
+            .build/act/*.diff
+            .build/act/*.log
+            .build/act/*.txt
+            .build/act/*.png
           if-no-files-found: ignore

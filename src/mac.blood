@@ -35,9 +35,33 @@ priv extern service Shim {
     fn search(h: u32, mut out: [u32], mut count: u32) -> i32 = "bd_search"
     fn read(h: u32, mut facts: Facts, mut text: [u8]) -> i32 = "bd_read"
     fn value(h: u32, mut kind: u32, mut number: f64, mut text: [u8], mut spoken: u32, mut end: u32) -> i32 = "bd_value"
+    fn address(h: u32, mut text: [u8], mut end: u32) -> i32 = "bd_address"
     fn visible(h: u32, mut from: u64, mut count: u64) -> i32 = "bd_visible"
     fn text(h: u32, from: u64, count: u64, mut text: [u8], mut end: u32) -> i32 = "bd_text"
 }
+
+/// Matches `BDCall` in `mac/hands.m`.
+@repr(C) @derive(Copy)
+priv struct CallFacts { sent_ago: f64 = 0.0, returned_ago: f64 = 0.0, state: u32 = 0, why: u32 = 0, error: i32 = 0 }
+
+priv extern service Gate {
+    fn listen() -> i32 = "bd_listen"
+    fn begin(wait_ms: u32, reach: f64, quiet_ms: u32) -> u32 = "bd_begin"
+    fn end() = "bd_end"
+    fn gate(run: u32, mut ago: f64) -> u32 = "bd_gate"
+    fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 = "bd_press"
+    fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: i32) -> u32 = "bd_set_flag"
+    fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: [u8]) -> u32 = "bd_set_text"
+    fn call(number: u32, mut out: CallFacts) = "bd_call"
+    fn forget() = "bd_forget_typed"
+}
+
+layer Terminal.Mac: Terminal needs { Gate } { fn forget() { Gate.forget() } }
+
+/// How far the pointer may move before that ends a run, in points.
+priv const REACH: f64 = 20.0
+/// How many milliseconds the listener may go without a sign of life.
+priv const QUIET_MS: u32 = 50
 
 priv const NONE: u32 = 0xffff_ffff
 /// Room for an element's texts, in bytes. Half of it is for a value, and that holds `LONG`
@@ -49,7 +73,7 @@ priv fn text_at(buf: Vec<u8>, from: u32, to: u32) -> str {
     std.text.from_utf8_lossy(buf.view_of()[from.to_u64()..to.to_u64()])
 }
 
-priv fn check(code: i32) fails { AxError } {
+priv fn expect_ok(code: i32) fails { AxError } {
     match code {
         0 => {}
         1 => fail .Gone
@@ -63,7 +87,7 @@ priv fn check(code: i32) fails { AxError } {
 /// Whether there is an answer. 6 means that the element has no such thing.
 priv fn has_answer(code: i32) -> bool fails { AxError } {
     if code == 6 { return false }
-    check(code)?
+    expect_ok(code)?
     true
 }
 
@@ -129,14 +153,14 @@ layer Ax.Mac: Ax needs { Shim } {
 
     fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
         let out: u64 = 0
-        check(Shim.count(h, name, mut out))?
+        expect_ok(Shim.count(h, name, mut out))?
         out
     }
 
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
         let out = Vec.filled<u32>(most, 0)
         let count: u32 = 0
-        check(Shim.list(h, name, from, mut out.items.slice_mut(0, most), mut count))?
+        expect_ok(Shim.list(h, name, from, mut out.items.slice_mut(0, most), mut count))?
         out.truncate(count.to_u64())
         out
     }
@@ -144,7 +168,7 @@ layer Ax.Mac: Ax needs { Shim } {
     fn search(h: u32, most: u64) -> Vec<u32> fails { AxError } {
         let out = Vec.filled<u32>(most, 0)
         let count: u32 = 0
-        check(Shim.search(h, mut out.items.slice_mut(0, most), mut count))?
+        expect_ok(Shim.search(h, mut out.items.slice_mut(0, most), mut count))?
         out.truncate(count.to_u64())
         out
     }
@@ -152,7 +176,7 @@ layer Ax.Mac: Ax needs { Shim } {
     fn read(h: u32) -> Node fails { AxError } {
         let f = Facts {}
         let text = Vec.filled<u8>(ROOM, 0)
-        check(Shim.read(h, mut f, mut text.items.slice_mut(0, ROOM)))?
+        expect_ok(Shim.read(h, mut f, mut text.items.slice_mut(0, ROOM)))?
         Node {
             role: text_at(text, 0, f.end_role)
             subrole: text_at(text, f.end_role, f.end_subrole)
@@ -181,6 +205,12 @@ layer Ax.Mac: Ax needs { Shim } {
         if kind == 1 { .Number(number) } else { .Text { text: text_at(text, 0, spoken), spoken: text_at(text, spoken, end) } }
     }
 
+    fn address(h: u32) -> str fails { AxError } {
+        let text = Vec.filled<u8>(ROOM, 0)
+        let end: u32 = 0
+        if has_answer(Shim.address(h, mut text.items.slice_mut(0, ROOM), mut end))? { text_at(text, 0, end) } else { "" }
+    }
+
     fn visible(h: u32) -> Option<Span> fails { AxError } {
         let s = Span { from: 0, count: 0 }
         if has_answer(Shim.visible(h, mut s.from, mut s.count))? { .Some(s) } else { .None }
@@ -189,7 +219,46 @@ layer Ax.Mac: Ax needs { Shim } {
     fn text(h: u32, s: Span) -> str fails { AxError } {
         let text = Vec.filled<u8>(ROOM, 0)
         let end: u32 = 0
-        check(Shim.text(h, s.from, s.count, mut text.items.slice_mut(0, ROOM), mut end))?
+        expect_ok(Shim.text(h, s.from, s.count, mut text.items.slice_mut(0, ROOM), mut end))?
         text_at(text, 0, end)
+    }
+}
+
+priv fn stop_of(why: u32) -> Stop {
+    match why {
+        1 => .Key
+        2 => .Click
+        3 => .Scroll
+        4 => .Move
+        5 => .Silence
+        _ => .Ended
+    }
+}
+
+/// The real Mac, through `mac/hands.m`.
+layer Hands.Mac: Hands needs { Gate } {
+    fn listen() -> bool { Gate.listen() == 1 }
+    fn begin(wait_ms: u64) -> Option<u32> {
+        let run = Gate.begin(wait_ms.to_u32(), REACH, QUIET_MS)
+        if run == 0 { .None } else { .Some(run) }
+    }
+    fn end() { Gate.end() }
+    fn gate(run: u32) -> Option<Stop> {
+        let ago: f64 = 0.0
+        let why = Gate.gate(run, mut ago)
+        if why == 0 { .None } else { .Some(stop_of(why)) }
+    }
+    fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 { Gate.press(run, h, action) }
+    fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: bool) -> u32 { Gate.set_flag(run, h, name, if on { 1 } else { 0 }) }
+    fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: str) -> u32 { Gate.set_text(run, h, name, std.bytes.of_str(text)) }
+    fn call(number: u32) -> Call {
+        let c = CallFacts {}
+        Gate.call(number, mut c)
+        match c.state {
+            0 => .Waiting
+            1 => .Refused(stop_of(c.why))
+            2 => .Sent { ago: c.sent_ago }
+            _ => .Returned { ago: c.sent_ago }
+        }
     }
 }

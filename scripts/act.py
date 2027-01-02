@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Uses an app through `bloodrive act`, and compares what came of it with a text file.
+
+    act.py serve LOG                         serves fixture/ on a free port, which it prints,
+                                             and writes down what a page says happened in it
+    act.py steps PROGRAM PID LOG FILE KIND [all]
+                                             gives the commands in FILE. Without "all", it
+                                             stops at the line "# Only on a virtual Mac"
+    act.py times PROGRAM PID LOG NAME COUNT COMMAND...
+                                             gives these commands in turn, COUNT in all, and
+                                             prints how long that takes
+
+FILE has commands ("> set {Gift wrap} off"), what bloodrive says afterwards, and what the
+app itself noticed ("~ change Gift wrap = off"). {Gift wrap} stands for the number that the
+list gives it, and {Remove 2} for the second thing with that name. "→ yes" after a command is
+the answer if it's asked for one, which is otherwise no. A line that starts with "(Safari)"
+is only for that KIND of app. So one file fits every browser.
+
+LOG has one line for everything that happened in the app. The first one can be its pid.
+"""
+import difflib
+import http.server
+import os
+import re
+import select
+import subprocess
+import sys
+import time
+
+
+def now():
+    """The clock that the logs use as well, in seconds."""
+    return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+
+
+def serve(log):
+    class Page(http.server.SimpleHTTPRequestHandler):
+        def do_POST(self):
+            what = self.rfile.read(int(self.headers["Content-Length"])).decode()
+            with open(log, "a") as f:
+                f.write(f"{now():.6f} {what}\n")
+            self.send_response(204)
+            self.end_headers()
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixture"))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    print(server.server_port, flush=True)
+    server.serve_forever()
+
+
+class Act:
+    """A session with `bloodrive act`."""
+
+    def __init__(self, program, pid, log):
+        self.log, self.read = log, 0
+        self.p = subprocess.Popen([program, "act", "--pid", pid, "--timing"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.effects()
+        self.list, _ = self.until(b"\n> ")
+
+    def until(self, *ends):
+        """What it prints up to one of these, and when the first line of that was there."""
+        out, end, first = b"", time.time() + 30, None
+        while not any(out.endswith(e) for e in ends):
+            if time.time() > end or not select.select([self.p.stdout], [], [], 30)[0]:
+                sys.exit(f"bloodrive said nothing for 30 s, after:\n{out.decode()}")
+            more = os.read(self.p.stdout.fileno(), 65536)
+            if not more:
+                sys.exit(f"bloodrive has quit, after:\n{out.decode()}")
+            out += more
+            if first is None and b"\n" in out:
+                first = now()
+        return out.decode(), first
+
+    def line(self, number):
+        """What the list says about a number."""
+        found = re.search(rf"^ *{number} .*", self.list, re.M)
+        return found[0].strip() if found else "nothing"
+
+    def number(self, name):
+        """The number of something in the list, by its name."""
+        nth = re.fullmatch(r"(.*) (\d)", name)
+        lines = list(re.finditer(r'^ *(#\d+) [a-z ]+? "(.*?)"', self.list, re.M))
+        found = [m[1] for m in lines if m[2] == name]
+        if not found and nth:
+            found = [m[1] for m in lines if m[2] == nth[1]][int(nth[2]) - 1:]
+        return found[0] if found else "#0"
+
+    def effects(self):
+        """What happened in the app since the last time, with the time."""
+        try:
+            with open(self.log) as f:
+                lines = f.read().split("\n")[:-1]
+        except FileNotFoundError:
+            return []
+        new, self.read = lines[self.read:], len(lines)
+        return [line.split(" ", 1) for line in new if " " in line]
+
+    def say(self, command, answer="no"):
+        """Gives a command. Returns what came of it, when that was known, and its times."""
+        names = {self.number(n): n for n in re.findall(r"\{(.*?)\}", command)}
+        for number, name in names.items():
+            command = command.replace("{" + name + "}", number)
+        self.p.stdin.write((command + "\n").encode())
+        self.p.stdin.flush()
+        out, known = self.until(b"\n> ", b"(yes or no) ")
+        asked = ""
+        if out.endswith("(yes or no) "):
+            asked = out[:-len(" (yes or no) ")] + f" {answer}\n"
+            self.p.stdin.write((answer + "\n").encode())
+            self.p.stdin.flush()
+            out, known = self.until(b"\n> ")
+        said, _, rest = out.partition("\n")
+        if re.search(r"^\S.* · ", rest, re.M):
+            self.list = rest
+        took = re.search(r" \((\d+) ms\)$", said)
+        said = said[:took.start()] if took else said
+        # The new list mustn't contradict what we've just been told.
+        state = re.fullmatch(r'Worked: (#\d+) (?:is (.*)|says (".*"))\.', said)
+        if state and (f"· {state[2]}" if state[2] else f"= {state[3]}") not in self.line(state[1]):
+            said += f" But the list has: {self.line(state[1])}"
+        for number, name in names.items():
+            said = re.sub(re.escape(number) + r"\b", lambda _: "{" + name + "}", said)
+        to_call = re.search(r"command to call ([\d.]+) ms", rest)
+        return asked + said, known, float(took[1]) if took else None, float(to_call[1]) if to_call else None
+
+
+def steps(program, pid, log, file, kind, *more):
+    with open(file) as f:
+        lines = [re.fullmatch(r"(?:\((\w+)\) )?(.*)", line) for line in f.read().split("\n")]
+    wanted = "\n".join(m[2] for m in lines if m[1] in (None, kind))
+    if not more:
+        wanted = wanted.split("# Only on a virtual Mac\n")[0]
+    act, got = Act(program, pid, log), []
+    for line in wanted.split("\n"):
+        if line.startswith("> "):
+            command, _, answer = line[2:].partition(" → ")
+            got += [line, act.say(command, answer or "no")[0]]
+            # Whatever would happen twice has to get the time to do that.
+            time.sleep(0.25)
+            got += ["~ " + what for _, what in act.effects()]
+        elif line.startswith("#") or not line:
+            got.append(line)
+    time.sleep(1)
+    got = "\n".join(got + ["~ later: " + what for _, what in act.effects()])
+    diff = list(difflib.unified_diff(wanted.split("\n"), got.split("\n"), "expected", "got", lineterm=""))
+    print("\n".join(diff))
+    sys.exit(1 if diff else 0)
+
+
+def times(program, pid, log, name, count, *commands):
+    act, call, known, app = Act(program, pid, log), [], [], []
+    for i in range(int(count)):
+        said, at, took, to_call = act.say(commands[i % len(commands)])
+        effects = act.effects()
+        if not said.startswith("Worked") or "But the list" in said or not effects:
+            sys.exit(f"{name}: {said}, and the app noticed {effects}")
+        call.append(to_call)
+        known.append(took)
+        # What we need after the app has done it is ours, and the rest is the app's.
+        app.append(max(0, took - (at - float(effects[-1][0])) * 1000))
+    for what, all in (("command to call", call), ("call to outcome", known), ("of that, the app", app)):
+        all = sorted(all)
+        print(f"{name:20} {what:17} median {all[len(all) // 2]:5.1f}, p95 {all[int(len(all) * 0.95)]:5.1f}, slowest {all[-1]:5.1f} ms")
+
+
+if __name__ == "__main__":
+    {"serve": serve, "steps": steps, "times": times}[sys.argv[1]](*sys.argv[2:])

@@ -1,0 +1,125 @@
+# What comes of each command on act.html. scripts/act.py explains the format.
+
+# Things that say how they are.
+> set {Gift wrap} off
+Worked: {Gift wrap} is off.
+~ change Gift wrap = off
+> set {Gift wrap} off
+Not sent: {Gift wrap} is already off.
+> press {Gift wrap}
+Worked: {Gift wrap} is on.
+~ change Gift wrap = on
+> set {Wi-Fi} off
+Worked: {Wi-Fi} is off.
+~ click Wi-Fi
+> set {Express} on
+Worked: {Express} is on.
+~ change Express = on
+> press {Archive}
+Worked: {Archive} is selected.
+~ click Archive
+> press {Bold}
+Worked: {Bold} is on.
+~ click Bold
+
+# The page refuses. Chromium shows it as ticked for a moment.
+> set {Terms} on
+Unclear: `set {Terms} on` was sent, but {Terms} is off.
+
+# Fields. Safari empties them first.
+> set {Name} "Ada Lovelace"
+Worked: {Name} says "Ada Lovelace".
+(Safari) ~ input Name = 
+~ input Name = Ada Lovelace
+> set {Name} ""
+Worked: {Name} is empty.
+~ input Name = 
+> set {Message} "Hi Eve 👋" for "Eve"
+Worked: {Message} says "Hi Eve 👋".
+(Safari) ~ input Message = 
+~ input Message = Hi Eve 👋
+
+# What's expected turns up, or goes away.
+> press {New project} expect "Create a project"
+Worked: a dialog opened, "Create a project".
+~ click New project
+> set {Project name} "Borealis"
+Worked: {Project name} says "Borealis".
+(Safari) ~ input Project name = 
+~ input Project name = Borealis
+> press {Create} expect no "Create a project"
+Worked: the dialog with "Create a project" closed.
+~ click Create
+> press {New project} expect "Create a project"
+Worked: a dialog opened, "Create a project".
+~ click New project
+> press {Create} expect no "Create a project"
+Worked: the dialog with "Create a project" closed.
+~ click Create
+> press {Save} expect "Saved"
+Worked: "Saved" appeared.
+~ click Save
+> press {Remove 2} expect no "Basil"
+Worked: "Basil" is gone.
+~ click Remove in Basil
+> press {Open archive} expect "Archive is open"
+Worked: "Archive is open" appeared.
+~ click Open archive
+> press {Send} expect "Hi Eve"
+Worked: "Hi Eve" appeared.
+~ click Send
+
+# It works, and doesn't say so. Nothing may be ordered twice by accident.
+> press {Order}
+Unclear: `press {Order}` was sent. You didn't say what to expect, so I can't tell whether it worked. New since then: text "4 unread". Gone: text "3 unread".
+~ click Order
+> press {Order}
+I can't tell whether "Order" worked. Press it again? no
+Not sent: You didn't say yes.
+> press {Order} → yes
+I can't tell whether "Order" worked. Press it again? yes
+Unclear: `press {Order}` was sent. You didn't say what to expect, so I can't tell whether it worked. Nothing has changed in the window since.
+~ click Order
+
+# It can't be pressed any more.
+> press {Lock}
+Unclear: `press {Lock}` was sent. You didn't say what to expect, so I can't tell whether it worked. New since then: button "Lock" · disabled. Gone: button "Lock".
+~ click Lock
+> press {Lock}
+Not sent: {Lock} is disabled.
+
+# A row is about something else by now.
+> press {Swap}
+Worked: {Swap} is on.
+~ click Swap
+> press {Remove}
+Not sent: "Cheese" says "Olives" now.
+
+# Something lies over it.
+> press {Cover}
+Unclear: `press {Cover}` was sent. You didn't say what to expect, so I can't tell whether it worked. Nothing has changed in the window since.
+~ click Cover
+> press {Order} → yes
+I can't tell whether "Order" worked. Press it again? yes
+Not sent: {Order} is out of sight, or something lies over it.
+
+# Going to the notes shows someone else's.
+> set {Notes} "call back"
+Unclear: {Notes} got the focus, but the text wasn't sent. "Notes about Bob" is gone.
+> set {Notes} "call back"
+Worked: {Notes} says "call back".
+(Safari) ~ input Notes = 
+~ input Notes = call back
+
+# Only on a virtual Mac
+# A popup opens its menu, and the choice is pressed there. Capitals don't matter.
+> set {Size} "large"
+Worked: {Size} says "Large".
+~ change Size = Large
+> set {Size} "Large"
+Not sent: {Size} already says that.
+> set {Size} "Huge"
+Unclear: {Size} was pressed, but nothing was chosen. There's no "Huge" in its menu.
+> press {Small} expect no "Large"
+Worked: the menu with "Large" closed.
+~ change Size = Small

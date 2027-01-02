@@ -1,0 +1,257 @@
+namespace bloodrive
+
+/// What has to be the same right before a call as in the list someone saw when they gave the
+/// command. It's always that list, never a later one, or a mistake could creep in step by step.
+pub struct Pins {
+    /// The place of the element the call is for, and its number in the list, as in "#3".
+    target: u64, label: str
+    /// It's on a web page. Browsers answer a call first, and do it a moment later.
+    in_page: bool
+    /// It's a page in Chromium, which answers some questions with a guess, before the page has
+    /// seen the press or was asked what lies on top.
+    guesses: bool
+    pins: Vec<Pin>
+}
+
+/// Element `i` has to stay as it was. With `says`, it only has to go on saying that. `called`
+/// is its name in the list, for telling someone that it has changed.
+priv struct Pin { i: u64, called: str = "", says: Option<str> = .None }
+
+/// Why something isn't sent.
+@derive(Eq, Show)
+pub struct Refused { why: str }
+
+/// For all the questions of one check.
+pub const CHECK_MS: u64 = 500
+
+/// Chooses what has to stay the same: the target, and everything that tells whose it is. With
+/// `whom`, that's only what says this name, what's selected, the window and the page.
+pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<str>) -> Pins needs { Ax } fails { Refused } {
+    let pins: Vec<Pin> = []
+    for i in 0..look.seen.len() {
+        let apart = look.entry(i).is_none() && !is_other_choice(look, i, target)
+        let always = i == 0 || look.seen[i].node.role == "AXWebArea" || look.is_in(i, target) || is_beside(look, i, target) || is_chosen(look, i)
+        if always || (whom.is_none() && apart) { pins.push(Pin { i }) }
+    }
+    if whom is .Some(name) {
+        let wanted = tidy(name)
+        let found = has_part(look.window, wanted)
+        let place: Map<u32, u64> = Map.new()
+        for i in 0..look.seen.len() { place.insert(look.seen[i].handle, i) }
+        let at = [place.get(l.handle ?? 0) ?? 0 for l in lines]
+        for k in 0..lines.len() {
+            let i = at[k]
+            // What's typed in the field isn't about whom it's for.
+            let value = if look.is_in(i, target) { "" } else { tidy(text_of(look.seen[i])) }
+            if i == 0 || !(has_part(lines[k].name, wanted) || has_part(value, wanted)) { continue }
+            if look.entry(i).is_some() || look.is_in(i, target) {
+                if look.is_in(i, target) || is_beside(look, i, target) || is_chosen(look, i) { found = true }
+                continue
+            }
+            found = true
+            if says_it(look.seen[i], wanted) { pins.push(Pin { i, says: .Some(wanted.clone()) }); continue }
+            // The line was put together from several elements, up to the next line.
+            for j in i..(if k + 1 < at.len() && at[k + 1] > i { at[k + 1] } else { i + 1 }) { pins.push(Pin { i: j }) }
+        }
+        if !found { fail Refused { why: "${quoted(name, MOST_NAME)} isn't in the list, or only in rows that aren't selected." } }
+    }
+    // A row has the name that it has in the list, because that comes from what's inside it.
+    let names: Map<u32, str> = Map.new()
+    for l in lines { if l.handle is .Some(h) { names.insert(h, l.name.clone()) } }
+    for n in 0..pins.len() {
+        let i = pins[n].i
+        let name = names.get(look.seen[i].handle) ?? ""
+        pins[n].called = if i == target { label.clone() } else if i == 0 { "The window" } else if name.is_empty() { called_now(look.seen[i]) } else { quoted(name, MOST_NAME) }
+    }
+    let in_page = page_around(look, target).is_some()
+    Pins { target, label: label.clone(), in_page, guesses: in_page && Ax.has(look.app.pid, CHROMIUM), pins }
+}
+
+/// Whether element `i` belongs to the same entry of a list as the target, such as its row.
+priv fn is_beside(look: Look, i: u64, target: u64) -> bool {
+    if look.entry(i) is .Some(e) { look.is_in(target, e) } else { false }
+}
+
+/// Whether element `i` is part of an entry that's selected.
+priv fn is_chosen(look: Look, i: u64) -> bool {
+    let e = look.entry(i) ?? return false
+    let at = i
+    while at > e && !look.seen[at].node.selected { at = look.seen[at].parent }
+    look.seen[at].node.selected
+}
+
+/// Whether element `i` is part of a menu item other than the target. Menus are lists, too.
+priv fn is_other_choice(look: Look, i: u64, target: u64) -> bool {
+    let at = i
+    while at > 0 && look.seen[at].node.role != "AXMenuItem" { at = look.seen[at].parent }
+    at > 0 && !look.is_in(target, at)
+}
+
+priv fn says_it(s: Seen, wanted: str) -> bool { has_part(name_of(s), wanted) || has_part(tidy(text_of(s)), wanted) }
+
+/// Asks the app again about everything in `pins`, right before a call. If that's for a choice,
+/// its menu may have opened since, and may cover the target.
+pub fn check(look: Look, p: Pins, choice: Option<Choice>) needs { Ax, std.sys.Clock } fails { Refused } {
+    let timer = std.time.Timer.start()
+    Ax.budget(CHECK_MS)
+    // Chromium asks its page now, and has the answer once we get to `check_place`.
+    let asked = spot_in(in_sight(look, p.target), SPOTS[0])
+    if p.guesses { let _ = found_at(asked) }
+    let app = inert(look.app.name, MOST_NAME)
+    let .Some(now) = Ax.app(look.app.pid) else { fail Refused { why: "$app has quit." } }
+    if now.started != look.app.started { fail Refused { why: "$app has been restarted." } }
+    for w in Ax.windows() {
+        if look.shown.contains(w.number) { continue }
+        if choice is .Some(c) { if w.number == c.window.number { continue } }
+        fail Refused { why: "$app has opened another window." }
+    }
+    if look.behind is .Some(h) {
+        let window = ask(h, "The window")?
+        if title_of(window.node) != look.window { fail Refused { why: "The window is called ${quoted(title_of(window.node), MOST_NAME)} now." } }
+    }
+    for x in p.pins { check_one(look, p, x)? }
+    for s in look.seen { check_selection(look, s)? }
+    check_entry(look, p)?
+    if choice is .Some(c) { check_choice(c)? } else { check_place(look, p, asked, timer)? }
+}
+
+/// Reads an element again, or says that it's gone.
+pub fn ask(h: u32, what: str) -> Seen needs { Ax } fails { Refused } {
+    ask_again(h) catch { e => fail Refused { why: if e == .Gone { "$what is gone." } else { "$what doesn't answer." } } }
+}
+
+priv fn check_one(look: Look, p: Pins, x: Pin) needs { Ax } fails { Refused } {
+    let was = look.seen[x.i]
+    let what = x.called
+    // Most of what's only there for layout says nothing. Only the target has to be there.
+    if x.i > 0 && x.i != p.target && !says_anything(was) && was.node.role != "AXWebArea" { return }
+    let now = ask(was.handle, what)?
+    if x.says is .Some(name) {
+        if !says_it(now, name) { fail Refused { why: "${quoted(name, MOST_NAME)} isn't there any more. It's ${called_now(now)} now." } }
+        return
+    }
+    if change(was, now) is .Some(how) { fail Refused { why: "$what $how now." } }
+    if x.i == p.target {
+        if now.node.disabled { fail Refused { why: "$what is disabled." } }
+        if was.node.open != now.node.open { fail Refused { why: "$what is ${if now.node.open == .Some(true) { "open" } else { "closed" }} now." } }
+    }
+    if was.node.role == "AXWebArea" {
+        let address = Ax.address(was.handle) catch { _ => fail Refused { why: "The page doesn't answer." } }
+        if address != was.address { fail Refused { why: "The window shows another page now." } }
+    }
+}
+
+priv fn says_anything(s: Seen) -> bool { s.node.selected || !(s.value is .None) || !name_of(s).is_empty() }
+
+/// What to call an element when telling someone that it has changed.
+priv fn called_now(s: Seen) -> str {
+    let name = name_of(s)
+    if name.is_empty() { name = tidy(text_of(s)) }
+    if name.is_empty() { "something without a name" } else { quoted(name, MOST_NAME) }
+}
+
+/// What's different about an element, as in `says "Bob"`. The focus may be elsewhere, other
+/// things may be enabled or not, and sliders and progress bars may move.
+priv fn change(was: Seen, now: Seen) -> Option<str> {
+    if was.node.role != now.node.role || was.node.subrole != now.node.subrole { return .Some("is something else") }
+    // The name of a whole page is the title of its window.
+    let name = name_of(now)
+    if name != name_of(was) && now.node.role != "AXWebArea" {
+        if name.is_empty() { return .Some("has no name") }
+        return .Some("${if now.node.role == "AXStaticText" { "says" } else { "is called" }} ${quoted(name, MOST_NAME)}")
+    }
+    if now.node.role is "AXSlider" | "AXProgressIndicator" | "AXBusyIndicator" | "AXLevelIndicator" { return .None }
+    if now.value is .Unknown { return .Some("doesn't say what's in it") }
+    if text_of(was) != text_of(now) || (was.value is .Unknown) {
+        if now.value is .Number(n) { return .Some(if n == 0.0 { "is off" } else if n == 1.0 { "is on" } else { "is something else" }) }
+        let text = text_of(now)
+        return .Some(if text.is_empty() { "is empty" } else { "says ${quoted(text, MOST_NAME)}" })
+    }
+    if was.node.selected != now.node.selected { return .Some(if now.node.selected { "is selected" } else { "isn't selected" }) }
+    .None
+}
+
+/// The same entries of a list have to be selected, also those out of sight.
+priv fn check_selection(look: Look, s: Seen) needs { Ax } fails { Refused } {
+    let name = selection(s.node, true) ?? return
+    match try Ax.list(s.handle, name, 0, PAGE) {
+        .Ok(now) => if now != s.chosen { fail Refused { why: "Something else is selected in the list now." } }
+        .Err(_) => fail Refused { why: "A list doesn't say what's selected." }
+    }
+}
+
+/// The target has to be in the same row still. What's written there says whose it is.
+priv fn check_entry(look: Look, p: Pins) needs { Ax } fails { Refused } {
+    let e = look.entry(p.target) ?? return
+    if !is_inside(look.seen[p.target].handle, look.seen[e].handle) { fail Refused { why: "${p.label} isn't in the same row any more." } }
+}
+
+/// Whether an element is another one, or inside it.
+pub fn is_inside(h: u32, outer: u32) -> bool needs { Ax } {
+    let at = h
+    for _ in 0..30 {
+        if at == outer { return true }
+        at = (Ax.get(at, c"AXParent") ?? .None) ?? break
+    }
+    false
+}
+
+/// How long Chromium gets to find out what's at a place.
+priv const PLACE_MS: u64 = 10
+
+/// Nothing may lie over the target, and it has to be in sight. So we ask what the app has at
+/// its place on the screen. `asked` is the place that Chromium has been asked about already.
+priv fn check_place(look: Look, p: Pins, asked: (f64, f64), timer: std.time.Timer) needs { Ax, std.sys.Clock } fails { Refused } {
+    let was = look.seen[p.target]
+    let now = ask(was.handle, p.label)?
+    let .Some(frame) = now.node.frame else { fail Refused { why: "${p.label} doesn't say where it is." } }
+    let old = was.node.frame ?? frame
+    let part = in_sight(look, p.target)
+    // It may have moved together with everything around it.
+    part.x += frame.x - old.x
+    part.y += frame.y - old.y
+    for spot in SPOTS {
+        let at = spot_in(part, spot)
+        if p.guesses {
+            let since = if at == asked { timer.elapsed_ms() } else { let _ = found_at(at); 0 }
+            if since < PLACE_MS { std.time.sleep(std.time.millis((PLACE_MS - since).to_i64())) }
+        }
+        let hit = found_at(at) ?? continue
+        if leads_to(hit, was.handle, now) { return }
+    }
+    fail Refused { why: "${p.label} is out of sight, or something lies over it." }
+}
+
+/// What the app has at a place on the screen. `.None` also if it doesn't answer.
+priv fn found_at(place: (f64, f64)) -> Option<u32> needs { Ax } { Ax.at(place.0, place.1) ?? .None }
+
+/// Where to look for an element, as shares of its width and height. The middle comes first,
+/// and the edges last, for a row that's only partly in sight.
+priv const SPOTS: [(f64, f64); 7] = [(0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75), (0.5, 0.9), (0.5, 0.1)]
+
+priv fn spot_in(r: Rect, share: (f64, f64)) -> (f64, f64) { (r.x + r.width * share.0, r.y + r.height * share.1) }
+
+/// Whether what the app has at some place is the target or part of it. Safari has the label
+/// there instead of the checkbox.
+priv fn leads_to(hit: u32, target: u32, now: Seen) -> bool needs { Ax } {
+    if is_inside(hit, target) { return true }
+    let label = ask_again(hit) ?? return false
+    if !(label.node.role is "AXStaticText" | "AXImage") { return false }
+    let f = label.node.frame ?? return false
+    let words = name_of(label)
+    !words.is_empty() && has_part(name_of(now), words) && f.within(now.node.frame ?? Rect {}).area() > f.area() * 0.9
+}
+
+/// The part of an element that isn't cut off by what's around it.
+priv fn in_sight(look: Look, i: u64) -> Rect {
+    let r = look.seen[i].node.frame ?? Rect {}
+    let at = i
+    while at > 0 {
+        at = look.seen[at].parent
+        let n = look.seen[at].node
+        let window = at == 0 || n.role is "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu"
+        if window || n.role == "AXScrollArea" { if n.frame is .Some(f) { r = r.within(f) } }
+        if window { break }
+    }
+    r
+}

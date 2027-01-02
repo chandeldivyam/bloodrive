@@ -1,0 +1,68 @@
+namespace bloodrive
+
+/// A press, and where it was made. An open menu's choices come and go, so those count by name
+/// and belong to what opened the menu.
+pub struct Press { handle: Option<u32>, name: str, entry: Option<Entry> = .None }
+
+/// An entry of a list, such as a row, and what's written in it.
+@derive(Eq)
+pub struct Entry { handle: u32, words: str }
+
+/// The presses of which we can't tell whether they worked. Nothing that could do one of them
+/// again goes out without a yes, or someone could get the same message twice. Neither time
+/// nor a new list nor a no changes that.
+pub struct Doubts { all: Vec<Doubt> = [] }
+
+/// `entries` are those that were in the list when it was pressed.
+priv struct Doubt { press: Press, entries: Vec<Entry> }
+
+/// What pressing element `i` is, if it's called `name`.
+pub fn press_on(look: Look, i: u64, name: str) -> Press {
+    Press { handle: .Some(look.seen[i].handle), name: tidy(name), entry: entry_at(look, i) }
+}
+
+priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
+    let e = look.entry(i) ?? return .None
+    .Some(Entry { handle: look.seen[e].handle, words: all_words(look, e) })
+}
+
+/// Takes note of a press in this window that we can't tell about.
+pub fn Doubts.note(mut d: Doubts, look: Look, move press: Press) {
+    // The older one about the same button says nothing new.
+    d.all.retain({ x => x.press.handle.is_none() || x.press.handle != press.handle || x.press.name != press.name })
+    d.all.push(Doubt { press, entries: entries_of(look) })
+}
+
+priv fn entries_of(look: Look) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for i in 1..look.seen.len() { if look.entry(i) == .Some(i) { if entry_at(look, i) is .Some(e) { out.push(e) } } }
+    out
+}
+
+/// What to ask before making this press. `.None` if it can't do anything again.
+pub fn Doubts.question(d: Doubts, press: Press) -> Option<str> {
+    let last: Option<str> = .None
+    for x in d.all { if x.could_be(press) { last = .Some(x.press.name.clone()) } }
+    let name = last ?? return .None
+    let doubt = "I can't tell whether ${named(name)} worked"
+    if name == press.name { return .Some("$doubt. Press it again?") }
+    .Some("$doubt, and ${named(press.name)} could do the same. Press it?")
+}
+
+/// Settles what someone said yes to, once we've seen the press work.
+pub fn Doubts.settle(mut d: Doubts, press: Press) { d.all.retain({ x => !x.could_be(press) }) }
+
+priv fn named(name: str) -> str { if name.is_empty() { "something without a name" } else { quoted(name, MOST_NAME) } }
+
+/// Whether a press could do again what this one may have done. That goes by the name, because
+/// a page can make a new button any time. Something without a name could be anything.
+priv fn Doubt.could_be(d: Doubt, p: Press) -> bool {
+    if d.press.handle.is_some() && d.press.handle == p.handle { return true }
+    let a = std.text.lower(d.press.name)
+    let b = std.text.lower(p.name)
+    if !a.contains(b) && !b.contains(a) { return false }
+    // Delete in another row is about something else. That row has to have been there already,
+    // saying the same, or it may be the first one made anew.
+    if d.press.entry is .Some(mine) { if p.entry is .Some(e) { return e.handle == mine.handle || !d.entries.contains(e) } }
+    true
+}
