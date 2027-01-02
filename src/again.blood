@@ -90,7 +90,7 @@ pub fn Doubts.question(d: Doubts, press: Press) -> Option<str> {
 /// or the page has made the button anew.
 pub fn Doubts.settle(mut d: Doubts, look: Look, press: Press) {
     let saw = all_said(look)
-    d.all.retain({ x => std.text.lower(x.press.name) != std.text.lower(press.name) || !x.is_about(press, saw) })
+    d.all.retain({ x => without_dots(x.press.name) != without_dots(press.name) || !x.is_about(press, saw) })
 }
 
 priv fn Press.is_of_same(a: Press, b: Press) -> bool { a.on == b.on && a.choice == b.choice }
@@ -101,8 +101,7 @@ priv fn named(name: str) -> str { if name.is_empty() { "something without a name
 /// a page can make a new button any time. Something without a name could be anything.
 priv fn Doubt.could_be(d: Doubt, p: Press) -> bool {
     if !p.choice && d.press.is_of_same(p) { return true }
-    let a = std.text.lower(d.press.name)
-    let b = std.text.lower(p.name)
+    let (a, b) = (without_dots(d.press.name), without_dots(p.name))
     if !a.contains(b) && !b.contains(a) { return false }
     // Delete in another row is about something else. That row has to have been there already,
     // saying the same, or it may be the first one made anew.

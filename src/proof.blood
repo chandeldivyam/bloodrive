@@ -61,6 +61,8 @@ priv fn only_in(here: Look, there: Look, text: str, gone: bool) -> Option<Proof>
         let known: Vec<Both> = []
         for i in a.marks {
             if gone && is_title(here, i) && !has_only_lost(a, b, i, wanted) { continue }
+            // Of a long text, a look only has what's in sight. The rest of it may say that, too.
+            if a.twin(b, i) is .Some(m) { if is_excerpt(there.seen[m]) { continue } }
             if is_on_another_page(a, b, i) { return .Some(.With("page")) }
             if is_new(a, b, i, mut known) { return .Some(.Itself) }
         }

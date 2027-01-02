@@ -94,7 +94,12 @@ priv fn Fake.focus(mut f: Fake, h: u32) { for i in 0..f.els.len() { f.els[i].nod
 
 priv fn Fake.say(mut f: Fake, h: u32, text: str) {
     let e = f.els[h.to_u64()]
-    if e.value is .Text { .. } { f.els[h.to_u64()].value = words(text) } else { f.els[h.to_u64()].node.title = text.clone() }
+    if e.value is .Text { .. } { f.fill(h, text) } else { f.els[h.to_u64()].node.title = text.clone() }
+}
+
+priv fn Fake.fill(mut f: Fake, h: u32, text: str) {
+    f.els[h.to_u64()].value = words(text)
+    if f.els[h.to_u64()].node.characters.is_some() { f.els[h.to_u64()].node.characters = .Some(text.utf16_count()) }
 }
 
 /// Lets a call reach the app, unless the person has touched something.
@@ -112,7 +117,7 @@ priv fn Running.call(mut r: Running, run: u32, h: u32, what: str, said: str, now
         "AXSelectedRows" | "AXSelectedChildren" => {
             for i in 0..r.f.els.len() { if r.f.els[i].within == r.f.els[h.to_u64()].within { r.f.els[i].node.selected = i == h.to_u64() } }
         }
-        "AXValue" => r.f.els[h.to_u64()].value = words(said)
+        "AXValue" => r.f.fill(h, said)
         _ => {}
     }
     r.react(h, what, now)
@@ -1026,9 +1031,7 @@ test "a field can give back another line end, or another kind of space" {
     let hard = "Hi\u{a0}Ada"
     for (gives, told, worked) in [
         ("Hi\r\nAda", "Hi\nAda", true), ("Hi\rAda", "Hi\nAda", true), (hard.clone(), "Hi Ada", true), ("Hi Ada", hard.clone(), true)
-        // Chromium ends such a text with a line end of its own.
-        ("Hi Ada\n", "Hi Ada", true), ("\n", "", true)
-        ("Hi Ada\n\n", "Hi Ada", false), ("Hi  Ada", "Hi Ada", false), ("Hi Ada!", "Hi Ada", false), ("Hi Ada", "Hi Ada\n", false)
+        ("Hi  Ada", "Hi Ada", false), ("Hi Ada!", "Hi Ada", false), ("Hi Ada", "Hi Ada\n", false), ("Hi Ada", "Hi\nAda", false)
     ] {
         let f = using("Note")
         let note = f.field(1, "Note", "Draft")
@@ -1041,6 +1044,71 @@ test "a field can give back another line end, or another kind of space" {
         provide { std.sys.Clock.Test, Live(f, Script {}) } {
             let p = Person {}
             assert (p.say("set {Note} ${quote(told)}")? == "Not sent: #1 already says that.") == worked
+        }
+    }
+}
+
+test "a page can make paragraphs of a text" {
+    for (gives, told, worked) in [
+        ("Hi\n\nAda", "Hi\nAda", true), ("Hi Ada\n", "Hi Ada", true), ("Hi Ada\n\n\n", "Hi Ada\n", true), ("\n", "", true), ("a\n\n\nb", "a\n\nb", true)
+        // But it can't leave any out, nor anything else.
+        ("Hi\nAda", "Hi\n\nAda", false), ("HiAda", "Hi\nAda", false), ("\nHi", "Ho", false), ("Hi Ada\nBob", "Hi Ada", false)
+    ] {
+        let f = using("Note")
+        let note = f.field(1, "Note", "Draft")
+        let gives_back = Script { does: [on(note, "AXValue", 0, [.Say(note, gives.clone())])] }
+        provide { std.sys.Clock.Test, Live(f.clone(), gives_back.clone()) } {
+            let p = Person {}
+            assert p.say("set {Note} ${quote(told)}")?.starts_with(if worked { "Worked: #1 " } else { "Unclear: " })
+        }
+        // If it said so before, that only shows that nothing has changed.
+        f.say(note, gives.clone())
+        provide { std.sys.Clock.Test, Live(f.clone(), gives_back) } {
+            let p = Person {}
+            assert p.say("set {Note} ${quote(told)}")?.starts_with("Unclear: ")
+        }
+        // TextEdit takes away the line end that was there.
+        provide { std.sys.Clock.Test, Live(f, Script {}) } {
+            let p = Person {}
+            assert p.say("set {Note} ${quote(told)}")?.starts_with("Worked: #1 ")
+        }
+    }
+}
+
+test "all of a long text has to be the same" {
+    let long = "Hi Ada. ".repeat(300)
+    // It says something else, and what's in sight of it is what it should say. Or it has one more line
+    // end, and doesn't take the text without it.
+    for (was, told, takes) in [("0123456789 and so on", "56789 ", true), ("$long\n", long.clone(), false)] {
+        let f = using("Note")
+        let note = f.field(1, "Note", was)
+        f.els[note.to_u64()].node.characters = .Some(std.num.max(was.len(), 5000))
+        let script = Script { does: if takes { [] } else { [on(note, "AXValue", 0, [.Say(note, was.clone())])] } }
+        provide { std.sys.Clock.Test, Live(f, script) } {
+            let p = Person {}
+            let said = p.say("set {Note} ${quote(told)}")?
+            assert said.starts_with(if takes { "Worked: #1 " } else { "Unclear: " })
+            // Once it's the same, nothing has to be sent.
+            if takes { assert p.say("set {Note} ${quote(told)}")? == "Not sent: #1 already says that." }
+        }
+    }
+}
+
+test "what comes into sight in a long text can have been there" {
+    for long in [false, true] {
+        let f = using("Essay")
+        let find = f.pressable(1, "AXButton", "Find next")
+        let rest = " and so on".repeat(if long { 300 } else { 1 })
+        let essay = f.valued(1, "AXTextArea", "Essay", words("0123 Ada$rest"))
+        f.els[essay.to_u64()].node.characters = .Some(8 + rest.len())
+        // The view scrolls to what was found, and the part in sight is always the sixth to the eleventh.
+        let scrolls = on(find, "AXPress", 20, [.Say(essay, "0123 Bob$rest")])
+        provide { std.sys.Clock.Test, Live(f, Script { does: [scrolls] }) } {
+            let p = Person {}
+            let said = p.say("press {Find next} expect \"Bob\"")?
+            assert if long { said.starts_with("Unclear: `press #1` was sent. \"Bob\" is there, but I can't tell whether it's new.") } else { said == "Worked: \"Bob\" appeared." }
+            p.look()?
+            assert p.tell("press {Find next} expect \"Cleo\"", true)?.contains(if long { "isn't in sight, but I can't tell whether it has turned up" } else { "hasn't turned up" })
         }
     }
 }
@@ -1062,15 +1130,49 @@ test "some combo boxes take no text, and others show suggestions for it" {
         f.els[from.to_u64()].node.open = .Some(false)
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(from, "AXValue", late, [.Open(from, true)])] }) } {
             let p = Person {}
-            assert p.say("set {Ticket} \"One way\"")? == "Not sent: #1 takes no text, only one of its choices. That needs a real click, and I can't click yet."
-            assert p.say("press {Ticket}")? == "Not sent: #1 needs a real click, and I can't click yet."
+            assert p.say("set {Ticket} \"One way\"")? == "Not sent: #1 takes no text, only one of its choices. Press it, and then the one you want."
             let more = if late < 500 { " It shows suggestions, and may only count once one is picked." } else { "" }
             assert p.say("set {From} \"Paris\"")? == "Worked: #2 says \"Paris\".$more"
             assert Stage.log() == ["AXFocused From", "AXValue From = Paris"]
         }
     }
+    // Some of those with choices only can be pressed. In Safari, nothing tells them from a field.
+    for (chromium, can_press) in [(true, true), (true, false), (false, true)] {
+        let f = Fake { chromium, ..using("Flights") }
+        let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+        let ticket = f.valued(page, "AXComboBox", "Ticket", words("Round trip"))
+        f.els[ticket.to_u64()].can = if can_press { ["AXPress", "AXFocused", "AXValue"].to_vec() } else { ["AXFocused", "AXValue"].to_vec() }
+        provide { std.sys.Clock.Test, Live(f.clone(), Script {}) } {
+            let p = Person {}
+            let said = p.say("press {Ticket}")?
+            assert said.starts_with(if can_press { "Unclear: `press #1` was sent." } else { "Not sent: #1 needs a real click" })
+        }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(ticket, "AXValue", 0, [.Say(ticket, "Round trip")])] }) } {
+            let p = Person {}
+            let said = p.say("set {Ticket} \"One way\"")?
+            assert said.starts_with(if chromium { "Not sent: #1 takes no text" } else { "Unclear: " })
+        }
+    }
+    // Suggestions for something else don't count, nor what comes up once the person has touched anything.
+    for (touched, says, more) in [(0u64, "Paris", true), (250, "Rome", false), (0, "Rome", false), (250, "Paris", false), (450, "Paris", true)] {
+        // Some pages put another field in its place.
+        for other in [false, true] {
+            let f = Fake { chromium: true, ..using("Flights") }
+            let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+            let from = f.valued(page, "AXComboBox", "From", words(""))
+            f.els[from.to_u64()].can = ["AXFocused", "AXValue", "AXEditableAncestor"]
+            let inner = f.hide(f.valued(page, "AXComboBox", "", words("")))
+            let field = if other { inner } else { from }
+            let shows = [Change.Show(field), Change.Focus(field), Change.Say(field, says.clone()), Change.Open(field, true)].to_vec()
+            let script = Script { does: [on(from, "AXValue", 300, move shows)], touch: if touched > 0 { .Some((touched, .Key)) } else { .None } }
+            provide { std.sys.Clock.Test, Live(f, script) } {
+                let p = Person {}
+                assert p.say("set {From} \"Paris\"")? == "Worked: #1 says \"Paris\".${if more { " It shows suggestions, and may only count once one is picked." } else { "" }}"
+            }
+        }
+    }
     // One in an app says itself whether it takes text.
-    let f = using("Export")
+    let f = Fake { chromium: true, ..using("Export") }
     let format = f.valued(1, "AXComboBox", "Format", words("PNG"))
     f.els[format.to_u64()].can = ["AXFocused", "AXValue"]
     provide { std.sys.Clock.Test, Live(f, Script {}) } {
@@ -1083,12 +1185,15 @@ test "a text on a page in Safari has to be clicked" {
     for chromium in [true, false] {
         let f = Fake { chromium, ..using("Issues") }
         let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
-        let label = f.text(page, "bug")
-        f.els[label.to_u64()].can.push("AXPress")
+        // In a list to choose from, it's an option.
+        let list = f.add(page, Node { role: "AXList", frame: .Some(Rect { y: 100.0, width: 800.0, height: 200.0 }) })
+        for h in [f.text(page, "bug"), f.text(list, "wish")] { f.els[h.to_u64()].can.push("AXPress") }
         provide { std.sys.Clock.Test, Live(f, Script {}) } {
-            let p = Person {}
-            let said = p.say("press {bug}")?
-            if chromium { assert said.starts_with("Unclear: `press #1` was sent.") } else { assert said == "Not sent: #1 needs a real click, and I can't click yet." }
+            for name in ["bug", "wish"] {
+                let p = Person {}
+                let said = p.say("press {$name}")?
+                if chromium { assert said.starts_with("Unclear: `press #") } else { assert said.starts_with("Not sent: #") && said.ends_with(" needs a real click, and I can't click yet.") }
+            }
         }
     }
 }
@@ -1223,6 +1328,15 @@ test "a choice can be called without the dots at its end" {
             let p = Person {}
             assert p.say("set {Size} \"$wanted\"")? == said
         }
+    }
+    // If that's what it says already, nobody could tell whether it was picked again.
+    let f = with_popup()
+    f.els[LARGE.to_u64()].node.title = "Other…"
+    f.say(SIZE, "Other…")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [opens(40)] }) } {
+        let p = Person {}
+        assert p.say("set {Size} \"Other\"")? == "Unclear: #2 was pressed, but nothing was chosen. It already says \"Other…\"."
+        assert Stage.log() == ["AXPress Size"]
     }
 }
 

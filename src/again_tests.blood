@@ -51,6 +51,20 @@ test "nothing that could do an unclear press again goes out without a yes" {
     assert d.question(Press { on: 9, choice: true, name: "Send" }).is_some()
     assert d.question(Press { on: 9, choice: true, name: "Save" }).is_none()
 
+    // The dots at the end can be written in two ways. But "…" alone isn't a part of every name.
+    let dots = sketch("""
+        1 window Chat
+          2 button Send…
+          3 button …
+          4 button Cancel
+        """)
+    let g = Doubts {}
+    g.note(dots, press_in(dots, "…", ""))
+    assert !asks(g, dots, "Cancel", "")
+    g.note(dots, press_in(dots, "Send…", ""))
+    assert g.question(Press { on: 9, choice: true, name: "Send..." }).is_some()
+    assert !asks(g, dots, "Cancel", "")
+
     // The same button, whatever it's called now.
     let renamed = sketch("""
         1 window Chat

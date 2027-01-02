@@ -50,9 +50,11 @@ priv fn choice_in(window: OnScreen, menu: u32, wanted: str) -> Choice needs { Ax
     found.pop() ?? fail .Missing("There's no ${quoted(wanted, MOST_NAME)} in its menu${if items.len() == MOST_CHOICES { ", as far as I can read it" } else { "" }}.")
 }
 
-priv fn without_dots(name: str) -> str {
+/// A name in small letters, and without the dots that say that more will be asked.
+pub fn without_dots(name: str) -> str {
     let low = std.text.lower(name)
-    std.text.trim_end(std.text.strip_suffix(low, "…") ?? std.text.strip_suffix(low, "...") ?? low)
+    let out = std.text.trim_end(std.text.strip_suffix(low, "…") ?? std.text.strip_suffix(low, "...") ?? low)
+    if out.is_empty() { low } else { out }
 }
 
 pub const CLOSED: str = "Its menu has closed, or another one is open now."
