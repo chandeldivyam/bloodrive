@@ -43,8 +43,13 @@ pub enum AxError {
 }
 
 /// A window that's on screen. `number` is what macOS calls it. Menus have the layer `MENUS`.
+/// It can be seen through if its `alpha` is below 1.
 @derive(Copy)
-pub struct OnScreen { number: u32, layer: i32 = 0, frame: Rect }
+pub struct OnScreen { number: u32, layer: i32 = 0, alpha: f64 = 1.0, frame: Rect }
+
+/// Whether this may be an open menu. Once something has been chosen, a menu fades away, and
+/// stays around for a third of a second. A menu that opens is opaque at once.
+pub fn OnScreen.is_menu(o: OnScreen) -> bool { o.layer == MENUS && o.alpha >= 1.0 }
 
 /// Read access to other apps. `Ax.Mac` is the real one, and tests use a made-up app.
 /// Elements are numbers. 0 is the app that's being read, and the others get theirs when
@@ -58,6 +63,8 @@ pub service Ax {
     /// Whether the app comes with a file matching this pattern, which starts from the
     /// folder its program is in.
     fn has(pid: i32, pattern: std.ffi.CStr) -> bool
+    /// Whether the app is a browser.
+    fn browses(pid: i32) -> bool
     /// Starts a new time limit.
     fn budget(ms: u64)
     fn late() -> bool
@@ -89,6 +96,8 @@ pub service Ax {
     fn search(h: u32, most: u64) -> Vec<u32> fails { AxError }
     fn read(h: u32) -> Node fails { AxError }
     fn value(h: u32) -> Value fails { AxError }
+    /// Where a web page is from.
+    fn address(h: u32) -> str fails { AxError }
     /// The part of a text box that's on screen.
     fn visible(h: u32) -> Option<Span> fails { AxError }
     fn text(h: u32, s: Span) -> str fails { AxError }
@@ -103,7 +112,19 @@ pub struct Seen {
     closed: bool = false
     /// A cell that's used by itself, like a day in a calendar. In other tables, that's the row.
     alone: bool = false
+    /// What's directly inside, also out of sight. `.None` if we don't know.
+    order: Option<Order> = .None
+    /// It has no size itself. It's only here because of what's inside it.
+    hollow: bool = false
+    /// Where a web page is from.
+    address: str = ""
+    /// Which entries of a list are selected, whether they're in sight or not.
+    chosen: Vec<u32> = []
 }
+
+/// The things inside an element, one after the other. Of a long list, we may only know a
+/// part. `from` is how many there are before that, and `total` counts them all.
+pub struct Order { handles: Vec<u32> = [], from: u64 = 0, total: u64 = 0 }
 
 /// Which of a table's rows are on screen. `first` is there only if the others follow it
 /// without a gap.
@@ -138,6 +159,12 @@ pub enum Front { Window, Sheet, Menu }
 pub struct Look {
     /// `window` is the title of the window, also if `front` is something in front of it.
     app: App, window: str, front: Front = .Window, seen: Vec<Seen>, extent: Extent
+    /// The window that `front` is in front of.
+    behind: Option<u32> = .None
+    /// The app's windows and its open sheets and menus, whether they're listed or not.
+    open: Vec<u32> = []
+    /// The numbers of the app's windows on screen.
+    shown: Vec<u32> = []
     /// How many questions about the window weren't answered.
     unreadable: u64
     /// Something was gone by the time we got to it, or too busy to answer. Another look may
@@ -147,6 +174,36 @@ pub struct Look {
 
 /// Whether nothing visible is missing, as far as anyone can tell.
 pub fn Look.is_complete(l: Look) -> bool { l.extent == .Everything && l.unreadable == 0 }
+
+/// The entry of a list that element `i` is or is in, such as a row or a day in a calendar. Of
+/// several around each other, the innermost. `.None` if it's outside of lists.
+pub fn Look.entry(l: Look, i: u64) -> Option<u64> {
+    let at = i
+    while at > 0 {
+        let parent = l.seen[at].parent
+        if l.seen[at].node.role == "AXRow" { return .Some(at) }
+        if l.seen[parent].node.role is "AXList" | "AXTable" | "AXOutline" | "AXGrid" | "AXBrowser" { return .Some(at) }
+        at = parent
+    }
+    .None
+}
+
+/// The web page that element `i` is on, or is. Of several around each other, the innermost.
+pub fn Look.page(l: Look, i: u64) -> Option<u64> {
+    let at = i
+    while at > 0 && l.seen[at].node.role != "AXWebArea" { at = l.seen[at].parent }
+    if at > 0 { .Some(at) } else { .None }
+}
+
+/// The place after the last thing inside element `i`.
+pub fn Look.end(l: Look, i: u64) -> u64 {
+    let at = i + 1
+    while at < l.seen.len() && l.seen[at].parent >= i { at += 1 }
+    at
+}
+
+/// Whether element `i` is inside element `outer`, or is that one.
+pub fn Look.is_in(l: Look, i: u64, outer: u64) -> bool { i >= outer && i < l.end(outer) }
 
 @derive(Eq, Show)
 pub enum SeeError { NotAllowed, NoApp, NoWindow { app: str }, NotResponding { app: str } }
@@ -186,7 +243,7 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
     let unsettled_since: Option<u64> = .None
     loop {
         let .Some(app) = Ax.app(target) else { fail .NoApp }
-        let result = try look(move app, limits)
+        let result = try look(move app, limits, .None)
         let now = timer.elapsed_ms()
         // Whether another look in a moment should show more.
         let again = match result {
@@ -206,6 +263,24 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
         std.time.sleep(std.time.millis(50))
     }
 }
+
+/// The same for someone who wants to use the window. In Chromium, nothing on a page can be
+/// pressed until the app treats us like a screen reader, and that takes it two seconds.
+pub fn see_to_use(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails { SeeError } {
+    let found = see(pid, limits)?
+    let i = found.seen.find_index({ s => s.node.role is "AXButton" | "AXLink" | "AXCheckBox" | "AXRadioButton" | "AXPopUpButton" && !s.node.disabled && is_in_page(found, s) }) ?? return found
+    let h = found.seen[i].handle
+    let waited = false
+    loop {
+        Ax.budget(limits.ms)
+        if (Ax.can(h, c"AXPress") ?? false) || !will_tell(found.app, limits) { break }
+        waited = true
+        std.time.sleep(std.time.millis(50))
+    }
+    if waited { see(found.app.pid, limits)? } else { found }
+}
+
+priv fn is_in_page(l: Look, s: Seen) -> bool { l.seen[0].handle != s.handle && l.page(s.parent).is_some() }
 
 /// Whether less than `most` milliseconds have passed since this was first asked.
 priv fn is_within(mut since: Option<u64>, now: u64, most: u64) -> bool {
@@ -239,42 +314,54 @@ priv fn will_tell(app: App, limits: Limits) -> bool needs { Ax } {
     false
 }
 
-/// Reads the front window once.
-priv fn look(move app: App, limits: Limits) -> Look needs { Ax } fails { SeeError } {
+/// Reads the front window once. With `only`, it's that window, whatever is in front of it.
+pub fn look(move app: App, limits: Limits, only: Option<u32>) -> Look needs { Ax } fails { SeeError } {
     Ax.budget(limits.ms)
     let w = Walk { limits }
-    if (try start(mut w)) is .Err(_) { w.extent = .CutShort }
+    if (try start(mut w, only)) is .Err(_) { w.extent = .CutShort }
     if w.seen.is_empty() {
-        if Ax.late() || (w.unreadable > 0 && !w.gone) { fail .NotResponding { app: app.name } }
+        if Ax.late() || w.busy { fail .NotResponding { app: app.name } }
         fail .NoWindow { app: app.name }
     }
-    let window = if w.behind is .Some(title) { title.clone() } else { title_of(w.seen[0].node) }
+    let window = if w.title is .Some(title) { title.clone() } else { title_of(w.seen[0].node) }
     let extent = judge(w, app)
-    Look { app, window, front: w.front, seen: w.seen, extent, unreadable: w.unreadable, unsettled: w.gone || w.busy }
+    Look {
+        app, window, front: w.front, seen: w.seen, extent, behind: w.behind, open: w.open, shown: w.shown
+        unreadable: w.unreadable, unsettled: w.gone || w.busy
+    }
 }
 
 priv fn title_of(window: Node) -> str { if window.title.is_empty() { window.description.clone() } else { window.title.clone() } }
 
-priv fn start(mut w: Walk) needs { Ax } fails { Full } {
+priv fn start(mut w: Walk, only: Option<u32>) needs { Ax } fails { Full } {
     // Chrome and Electron prepare their web pages once someone asks for the app's own role.
     let _ = noted(mut w, try Ax.get(0, c"AXRole"))?
     let windows = Ax.windows()
+    w.shown = [o.number for o in windows]
     let window = front_window(mut w, windows)?
     let front = window
     // Sheets and menus are windows of their own. Most of the time, there's only one window.
+    if windows.len() > 1 { front = sheet_on(mut w, window)? }
     for o in windows {
-        if o.layer != MENUS { continue }
-        if menu_in(mut w, o)? is .Some(menu) { front = .Some(menu); w.front = .Menu; break }
+        if !o.is_menu() { continue }
+        if menu_in(mut w, o)? is .Some(menu) { front = .Some(menu); w.front = .Menu; w.open.push(menu); break }
     }
-    if w.front == .Window && windows.len() > 1 { front = sheet_on(mut w, window)? }
+    if only.is_some() { front = only; w.front = .Window }
     let .Some(root) = front else { return }
     if w.front != .Window {
-        w.behind = .Some("")
-        if window is .Some(h) { if noted(mut w, try Ax.read(h))? is .Some(n) { w.behind = .Some(title_of(n)) } }
+        w.behind = window
+        w.title = .Some("")
+        if window is .Some(h) { if noted(mut w, try Ax.read(h))? is .Some(n) { w.title = .Some(title_of(n)) } }
     }
     // Table cells all claim to have the focus. What the app itself names is right.
     w.focused = noted(mut w, try Ax.get(0, c"AXFocusedUIElement"))? ?? .None
     visit(mut w, root, At { parent: 0, clip: EVERYWHERE, depth: 0 })?
+}
+
+/// The menu in a window that may be one.
+pub fn menu_at(o: OnScreen) -> Option<u32> needs { Ax } {
+    let w = Walk { limits: Limits {} }
+    menu_in(mut w, o) ?? .None
 }
 
 /// The menu in one of the app's windows. An app can put other things in such windows, too.
@@ -303,14 +390,16 @@ priv fn sheet_on(mut w: Walk, window: Option<u32>) -> Option<u32> needs { Ax } f
         let .Some(sheet) = noted(mut w, try Ax.last(h, c"AXSheet"))? ?? .None else { break }
         front = .Some(sheet)
         w.front = .Sheet
+        w.open.push(sheet)
     }
     front
 }
 
 priv fn front_window(mut w: Walk, shown: Vec<OnScreen>) -> Option<u32> needs { Ax } fails { Full } {
+    let windows = noted(mut w, try Ax.list(0, c"AXWindows", 0, 64))? ?? []
+    w.open = windows.clone()
     // An app that isn't in front has no focused window, and sometimes no main one.
     if noted(mut w, try Ax.get(0, c"AXFocusedWindow"))? is .Some(.Some(h)) { if !in_dock(mut w, h)? { return .Some(h) } }
-    let windows = noted(mut w, try Ax.list(0, c"AXWindows", 0, 16))? ?? []
     // Until an alert is closed, the app's other windows can't be used.
     if shown.len() > 1 {
         for h in windows { if noted(mut w, try Ax.number(h, c"AXModal"))? == .Some(.Some(1.0)) && !in_dock(mut w, h)? { return .Some(h) } }
@@ -344,10 +433,10 @@ priv fn judge(w: Walk, app: App) -> Extent needs { Ax } {
                 if big { hollow = true }
             }
             // This is where a page is going to be. Until then it's empty, or what's in it
-            // can't be read.
+            // can't be read. The Finder puts empty groups behind its icons, in the same list.
             "AXGroup" | "AXScrollArea" => {
-                let unnamed = n.title.is_empty() && n.description.is_empty()
-                if empty && big && unnamed && (n.role == "AXGroup" || w.missed) { return .NotYet }
+                let plain = n.title.is_empty() && n.description.is_empty() && w.seen[w.seen[i].parent].node.role != "AXList"
+                if empty && big && plain && (n.role == "AXGroup" || w.missed) { return .NotYet }
             }
             _ => {}
         }
@@ -364,8 +453,13 @@ priv const MENUS: i32 = 101
 priv struct Walk {
     limits: Limits
     front: Front = .Window
-    /// The title of the window behind a sheet or a menu.
-    behind: Option<str> = .None
+    /// The window behind a sheet or a menu, and its title.
+    behind: Option<u32> = .None
+    title: Option<str> = .None
+    /// The app's windows, sheets and menus.
+    open: Vec<u32> = []
+    /// The numbers of its windows on screen.
+    shown: Vec<u32> = []
     seen: Vec<Seen> = []
     extent: Extent = .Everything
     unreadable: u64 = 0
@@ -462,7 +556,7 @@ priv fn visit(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
     let next = At { parent: me, clip, depth: at.depth + 1, in_page: at.in_page }
     match inside {
         .Nothing => {}
-        .Children => { for c in children(mut w, h)? { visit(mut w, c, next)? } }
+        .Children => { for c in children(mut w, h, me)? { visit(mut w, c, next)? } }
         .Rows => table(mut w, h, next)?
         .Page => page(mut w, h, next)?
     }
@@ -516,7 +610,27 @@ priv fn keep(mut w: Walk, h: u32, at: At, move node: Node) needs { Ax } fails { 
         closed = noted(mut w, try Ax.offers(h, c"AXExpanded"))? ?? false
     }
     let alone = node.role == "AXCell" && is_alone(mut w, h, at, node)?
-    w.seen.push(Seen { handle: h, parent: at.parent, node, value, range, closed, alone })
+    let address = if node.role == "AXWebArea" { noted(mut w, try Ax.address(h))? ?? "" } else { "" }
+    let chosen: Vec<u32> = []
+    if selection(node, at.in_page) is .Some(name) { chosen = noted(mut w, try Ax.list(h, name, 0, PAGE))? ?? [] }
+    w.seen.push(Seen { handle: h, parent: at.parent, node, value, range, closed, alone, address, chosen })
+}
+
+/// What a list calls its selected entries. Most lists on a page are only there to be read.
+/// Those have a subrole.
+pub fn selection(n: Node, in_page: bool) -> Option<std.ffi.CStr> {
+    match n.role {
+        "AXTable" | "AXOutline" | "AXGrid" => .Some(c"AXSelectedRows")
+        "AXList" => if in_page && !n.subrole.is_empty() { .None } else { .Some(c"AXSelectedChildren") }
+        _ => .None
+    }
+}
+
+/// Asks again about something that was seen before.
+pub fn ask_again(h: u32) -> Seen needs { Ax } fails { AxError } {
+    let node = Ax.read(h)?
+    let value = value_of(h, node)?
+    Seen { handle: h, parent: 0, node, value }
 }
 
 /// Whether a cell is used by itself. Cells in native tables aren't asked, because they can't
@@ -555,10 +669,14 @@ priv fn long_text(h: u32) -> Value needs { Ax } fails { AxError } {
     .Text { text: Ax.text(h, Span { from: s.from, count: std.num.min(s.count, LONG) })?, spoken: "" }
 }
 
-priv fn children(mut w: Walk, h: u32) -> Vec<u32> needs { Ax } fails { Full } {
+/// What's inside of `h`, which is element `me` of the list.
+priv fn children(mut w: Walk, h: u32, me: u64) -> Vec<u32> needs { Ax } fails { Full } {
     // One more than we take tells whether there are more.
     let all = Ax.list(h, c"AXChildren", 0, PAGE + 1) catch { e => { miss(mut w, e)?; return [] } }
-    if all.len() <= PAGE { return all }
+    if all.len() <= PAGE {
+        w.seen[me].order = .Some(Order { handles: all.clone(), total: all.len() })
+        return all
+    }
     let visible = noted(mut w, try Ax.list(h, c"AXVisibleChildren", 0, PAGE + 1))? ?? []
     if !visible.is_empty() { all = visible }
     shorten(mut w, mut all)
@@ -576,14 +694,17 @@ priv fn table(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
     if noted(mut w, try Ax.get(h, c"AXHeader"))? is .Some(.Some(header)) { visit(mut w, header, at)? }
     let rows = noted(mut w, try Ax.list(h, c"AXVisibleRows", 0, PAGE + 1))? ?? []
     if rows.is_empty() {
-        for c in children(mut w, h)? { visit(mut w, c, at)? }
+        for c in children(mut w, h, at.parent)? { visit(mut w, c, at)? }
         return
     }
     shorten(mut w, mut rows)
     let from = w.seen.len()
     for r in rows { visit(mut w, r, at)? }
     let total = noted(mut w, try Ax.count(h, c"AXRows"))? ?? 0
-    if total <= rows.len() { return }
+    if total <= rows.len() {
+        if total == rows.len() { w.seen[at.parent].order = .Some(Order { handles: rows, total }) }
+        return
+    }
 
     // Numbers are only right if every row from the first to the last is in our list. They
     // aren't in a tree, where some rows do nothing but group others.
@@ -596,6 +717,11 @@ priv fn table(mut w: Walk, h: u32, at: At) needs { Ax } fails { Full } {
     }
     let first = noted(mut w, try Ax.number(rows[0], c"AXIndex"))? ?? .None
     let last = noted(mut w, try Ax.number(rows[rows.len() - 1], c"AXIndex"))? ?? .None
+    if first is .Some(a) {
+        if last == .Some(a + (rows.len() - 1).to_f64()) && a >= 0.0 {
+            w.seen[at.parent].order = .Some(Order { handles: rows.clone(), from: a.to_u64(), total })
+        }
+    }
     if flat && listed == rows.len() && first is .Some(a) {
         if last == .Some(a + (listed - 1).to_f64()) && a >= 0.0 {
             w.seen[at.parent].rows = .Some(Rows { first: .Some(a.to_u64() + 1), shown: listed, total })
@@ -633,7 +759,7 @@ priv fn page(mut w: Walk, h: u32, outside: At) needs { Ax } fails { Full } {
             arrange(mut w, h, hits, at)?
         }
         // Some engines can't search, so we go through the page ourselves.
-        .Err(.Unsupported) | .Err(.Failed) => { for c in children(mut w, h)? { visit(mut w, c, at)? } }
+        .Err(.Unsupported) | .Err(.Failed) => { for c in children(mut w, h, at.parent)? { visit(mut w, c, at)? } }
         .Err(e) => miss(mut w, e)?
     }
     // A page inside another one can take forever, as some ads do. So we don't wait for that.
@@ -655,16 +781,30 @@ priv fn arrange(mut w: Walk, h: u32, hits: Vec<u32>, at: At) needs { Ax } fails 
         let around = at.parent
         if read(mut w, hit)? is .Some(node) {
             if node.parent is .Some(p) { around = places.get(p) ?? around }
-            if hit != h && shows(node, at.clip) && !is_whole(w.seen[around].node) {
+            let hollow = !shows(node, at.clip)
+            if hit != h && (!hollow || is_flat(node)) && !is_whole(w.seen[around].node) {
                 let me = w.seen.len()
                 if node.role == "AXWebArea" { still_loading(mut w, hit, .Loading)? }
                 keep(mut w, hit, At { parent: around, ..at }, move node)?
+                w.seen[me].hollow = hollow
                 around = me
             }
         }
         places.insert(hit, around)
     }
     more_inside(mut w, at.parent, from, places)?
+}
+
+/// Whether something on a page has no size, and can still show what's inside it. A corner for
+/// messages is often like that.
+priv fn is_flat(n: Node) -> bool {
+    let f = n.frame ?? Rect { width: 2.0, height: 2.0 }
+    holds_others(n) && (f.width <= 1.0 || f.height <= 1.0)
+}
+
+/// Whether an element is there for what's inside it. Others say all of that themselves.
+priv fn holds_others(n: Node) -> bool {
+    !is_whole(n) && !(n.role is "AXButton" | "AXLink" | "AXHeading" | "AXMenuButton" | "AXRadioButton" | "AXMenuItem")
 }
 
 /// Whether any of it can be seen. Text meant for screen readers only is often one pixel big.
@@ -684,18 +824,23 @@ priv fn more_inside(mut w: Walk, page: u64, from: u64, visible: Map<u32, u64>) n
     let firsts = Vec.filled<u64>(w.seen.len(), 0)
     let lasts = Vec.filled<u64>(w.seen.len(), 0)
     for i in from..w.seen.len() {
+        if w.seen[i].hollow { continue }
         let p = w.seen[i].parent
         if firsts[p] == 0 { firsts[p] = i }
         lasts[p] = i
     }
     for i in page..w.seen.len() {
-        // One thing doesn't make a list, but a page can be one long article.
-        if lasts[i] == 0 || (firsts[i] == lasts[i] && i != page) { continue }
+        if !holds_others(w.seen[i].node) { continue }
         let h = w.seen[i].handle
-        let total = noted(mut w, try Ax.count(h, c"AXChildren"))? ?? 0
-        if total < 2 { continue }
-        let above = hidden(mut w, h, c"AXChildren", 0, visible)?
-        let below = hidden(mut w, h, c"AXChildren", total - 1, visible)?
+        // Behind its rows, a table has its columns. Chromium makes new ones when the rows change.
+        let list = if w.seen[i].node.role == "AXTable" { c"AXRows" } else { c"AXChildren" }
+        let order = all_inside(mut w, h, list, w.seen[firsts[i]].handle)?
+        let total = if order is .Some(o) { o.total } else { 0 }
+        w.seen[i].order = move order
+        // One thing doesn't make a list, but a page can be one long article.
+        if total < 2 || lasts[i] == 0 || (firsts[i] == lasts[i] && i != page) { continue }
+        let above = hidden(mut w, h, list, 0, visible)?
+        let below = hidden(mut w, h, list, total - 1, visible)?
         let start = (w.seen[firsts[i]].node.frame ?? Rect {}).y
         let end = (w.seen[lasts[i]].node.frame ?? Rect {}).bottom()
         w.seen[i].more = More {
@@ -703,6 +848,22 @@ priv fn more_inside(mut w: Walk, page: u64, from: u64, visible: Map<u32, u64>) n
             below: match below { .Some(f) => f.y >= end - 1.0, .None => false }
         }
     }
+}
+
+/// Everything that's directly inside an element of a page. Of a long list, that's the
+/// beginning, or else the end, where most of them go on. `shown` is one that's visible.
+priv fn all_inside(mut w: Walk, h: u32, list: std.ffi.CStr, shown: u32) -> Option<Order> needs { Ax } fails { Full } {
+    let .Some(all) = noted(mut w, try Ax.list(h, list, 0, PAGE + 1))? else { return .None }
+    let total = all.len()
+    if total > PAGE {
+        total = noted(mut w, try Ax.count(h, list))? ?? return .None
+        if !all.contains(shown) && total > PAGE {
+            let from = total - PAGE
+            let .Some(end) = noted(mut w, try Ax.list(h, list, from, PAGE))? else { return .None }
+            return .Some(Order { handles: end, from, total })
+        }
+    }
+    .Some(Order { handles: all, total })
 }
 
 /// Where element `i` of a list is, unless it's one of the visible ones. It tells things that

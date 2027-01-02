@@ -31,6 +31,7 @@ typedef struct {
 // A window on screen. Matches `Window` in src/mac.blood.
 typedef struct {
     double x, y, width, height;
+    double alpha;  // from 1, which is opaque, to 0
     uint32_t number;
     int32_t layer;
 } BDWindow;
@@ -95,6 +96,9 @@ static AXError error_in(id v) {
 }
 
 static BOOL is_element(id v) { return v && CFGetTypeID((__bridge CFTypeRef)v) == AXUIElementGetTypeID(); }
+
+// The element with this number, for hands.m.
+id bd_element(uint32_t h) { return h < g_elements.count ? g_elements[h] : nil; }
 
 static uint32_t number_of(id element) {
     const void *h = NULL;
@@ -199,6 +203,20 @@ int32_t bd_has(int32_t pid, const char *pattern) {
         if (glob([folder stringByAppendingFormat:@"/%s", pattern].fileSystemRepresentation, 0, NULL, &found) != 0) return 0;
         globfree(&found);
         return 1;
+    }
+}
+
+// Whether the app is a browser, which means that macOS can open web pages with it.
+int32_t bd_browses(int32_t pid) {
+    @autoreleasepool {
+        NSURL *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleURL;
+        NSArray *kinds = app ? [NSBundle bundleWithURL:app].infoDictionary[@"CFBundleURLTypes"] : nil;
+        if (![kinds isKindOfClass:NSArray.class]) return 0;
+        for (NSDictionary *kind in kinds) {
+            NSArray *schemes = [kind isKindOfClass:NSDictionary.class] ? kind[@"CFBundleURLSchemes"] : nil;
+            if ([schemes isKindOfClass:NSArray.class] && [schemes containsObject:@"https"]) return 1;
+        }
+        return 0;
     }
 }
 
@@ -420,7 +438,7 @@ uint32_t bd_windows(BDWindow *out, size_t most) {
             CGRect at = CGRectZero;
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge id)kCGWindowBounds], &at);
             out[count++] = (BDWindow){ at.origin.x, at.origin.y, at.size.width, at.size.height,
-                n.unsignedIntValue, [w[(__bridge id)kCGWindowLayer] intValue] };
+                [w[(__bridge id)kCGWindowAlpha] doubleValue], n.unsignedIntValue, [w[(__bridge id)kCGWindowLayer] intValue] };
         }
         owners = now;
         return count;
@@ -587,6 +605,18 @@ int32_t bd_value(uint32_t h, uint32_t *kind, double *number, uint8_t *text, size
         *kind = VALUE_TEXT;
         *spoken = put(value, text, cap, 0, cap / 2);
         *end = put(v[1], text, cap, *spoken, cap / 2);
+        return READ_OK;
+    }
+}
+
+// Where a web page is from.
+int32_t bd_address(uint32_t h, uint8_t *text, size_t cap, uint32_t *end) {
+    @autoreleasepool {
+        id url;
+        int32_t code = get(h, "AXURL", &url);
+        if (code != READ_OK) return code;
+        if (![url isKindOfClass:NSURL.class]) return READ_NOTHING;
+        *end = put([url absoluteString], text, cap, 0, cap);
         return READ_OK;
     }
 }
