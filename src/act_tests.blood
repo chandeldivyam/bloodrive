@@ -1414,17 +1414,25 @@ test "it says why a text doesn't count" {
 
 test "what can't be read isn't gone, and wasn't new before" {
     for muted in [true, false] {
-        let f = using("Order")
-        let save = f.pressable(1, "AXButton", "Save")
-        let status = f.text(1, "Draft")
-        let list = f.titled(1, "AXGroup", "Items")
-        f.text(list, "Tea")
-        if !muted { f.els[list.to_u64()].secret = ["AXChildren"] }
-        provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 10, [.Mute(list, muted), .Say(status, "Saved")])] }) } {
-            let p = Person {}
-            let said = p.say("press {Save}")?
-            let rest = if muted { "New since then: text \"Saved\"." } else { "Gone: text \"Draft\"." }
-            assert said == "Unclear: `press #1` was sent. You didn't say what to expect, so I can't tell whether it worked. I can't read all of the window. $rest"
+        // The group can't be read any more once this has been pressed, or it couldn't be before.
+        for (expect, told) in [
+            ("", "You didn't say what to expect, so I can't tell whether it worked.")
+            (" expect \"Tea\"", if muted { "\"Tea\" isn't in sight, but I can't tell whether it has turned up." } else { "\"Tea\" is there, but I can't tell whether it's new." })
+            (" expect \"Milk\"", if muted { "\"Milk\" isn't in sight, but I can't tell whether it has turned up." } else { "\"Milk\" hasn't turned up." })
+            (" expect no \"Tea\"", if muted { "\"Tea\" isn't in sight, but I can't tell whether it's gone." } else { "\"Tea\" is still there." })
+            (" expect no \"Milk\"", if muted { "\"Milk\" wasn't there before, either." } else { "\"Milk\" isn't in sight, and I can't tell whether it was there before." })
+        ] {
+            let f = using("Order")
+            let save = f.pressable(1, "AXButton", "Save")
+            let status = f.text(1, "Draft")
+            let list = f.titled(1, "AXGroup", "Items")
+            f.text(list, "Tea")
+            if !muted { f.els[list.to_u64()].secret = ["AXChildren"] }
+            provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 10, [.Mute(list, muted), .Say(status, "Saved")])] }) } {
+                let p = Person {}
+                let rest = if muted { "New since then: text \"Saved\"." } else { "Gone: text \"Draft\"." }
+                assert p.say("press {Save}$expect")? == "Unclear: `press #1` was sent. $told I can't read all of the window. $rest"
+            }
         }
     }
     // If that doesn't take long, it waits until it can read everything again.

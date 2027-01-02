@@ -575,12 +575,18 @@ priv fn so_far(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> 
 /// As the start of a sentence, if it's one of those that `told` makes.
 priv fn capital(s: str) -> str { if s.starts_with("a ") { "A ${s[2..]}" } else if s.starts_with("the ") { "The ${s[4..]}" } else { s.clone() } }
 
-/// Why it doesn't count that a text is there or isn't.
+/// Why it doesn't count that a text is there or isn't. Where something couldn't be read, it may have
+/// been there all the same.
 priv fn missed(e: Expect, before: Vec<Look>, after: Look) -> str {
     let was = before.any({ b => mentions(b, e.text) })
     let is = mentions(after, e.text)
-    if e.gone { return if is { "is still there" } else if was { "isn't in sight, but I can't tell whether it's gone" } else { "wasn't there before, either" } }
-    if !is { "hasn't turned up" } else if was { "was there before, too" } else { "is there, but I can't tell whether it's new" }
+    if e.gone {
+        if is { return "is still there" }
+        if was { return "isn't in sight, but I can't tell whether it's gone" }
+        return if before.all({ b => b.is_complete() }) { "wasn't there before, either" } else { "isn't in sight, and I can't tell whether it was there before" }
+    }
+    if is { return if was { "was there before, too" } else { "is there, but I can't tell whether it's new" } }
+    if after.is_complete() { "hasn't turned up" } else { "isn't in sight, but I can't tell whether it has turned up" }
 }
 
 /// The most things to mention that have changed.
