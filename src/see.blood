@@ -603,6 +603,7 @@ priv fn noted<T>(mut w: Walk, move answer: Result<T, AxError>) -> Option<T> fail
 priv fn keep(mut w: Walk, h: u32, at: At, move node: Node) needs { Ax } fails { Full } {
     if w.seen.len() >= w.limits.elements { fail Full {} }
     let value = noted(mut w, try value_of(h, node))? ?? .Unknown
+    if noted(mut w, try is_only_shown(h, node))? == .Some(true) { node.role = "AXStaticText" }
     let range: Option<Range> = .None
     if node.role == "AXSlider" {
         let low = noted(mut w, try Ax.number(h, c"AXMinValue"))? ?? .None
@@ -634,7 +635,14 @@ pub fn selection(n: Node, in_page: bool) -> Option<std.ffi.CStr> {
 pub fn ask_again(h: u32) -> Seen needs { Ax } fails { AxError } {
     let node = Ax.read(h)?
     let value = value_of(h, node)?
+    if is_only_shown(h, node)? { node.role = "AXStaticText" }
     Seen { handle: h, parent: 0, node, value }
+}
+
+/// Whether it says it's a text box, and nobody can change what's in it, like the top of an email.
+/// On a page, something that can be edited may not say so itself.
+priv fn is_only_shown(h: u32, n: Node) -> bool needs { Ax } fails { AxError } {
+    n.role == "AXTextArea" && !n.disabled && !Ax.settable(h, c"AXValue")? && Ax.get(h, c"AXEditableAncestor")?.is_none()
 }
 
 /// Whether a cell is used by itself. Cells in native tables aren't asked, because they can't

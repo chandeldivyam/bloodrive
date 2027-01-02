@@ -1022,6 +1022,87 @@ test "a field has to hold the text, and what's expected has to happen as well" {
     }
 }
 
+test "a field can give back another line end, or another kind of space" {
+    let hard = "Hi\u{a0}Ada"
+    for (gives, told, worked) in [
+        ("Hi\r\nAda", "Hi\nAda", true), ("Hi\rAda", "Hi\nAda", true), (hard.clone(), "Hi Ada", true), ("Hi Ada", hard.clone(), true)
+        // Chromium ends such a text with a line end of its own.
+        ("Hi Ada\n", "Hi Ada", true), ("\n", "", true)
+        ("Hi Ada\n\n", "Hi Ada", false), ("Hi  Ada", "Hi Ada", false), ("Hi Ada!", "Hi Ada", false), ("Hi Ada", "Hi Ada\n", false)
+    ] {
+        let f = using("Note")
+        let note = f.field(1, "Note", "Draft")
+        provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [on(note, "AXValue", 0, [.Say(note, gives.clone())])] }) } {
+            let p = Person {}
+            assert p.say("set {Note} ${quote(told)}")?.starts_with(if worked { "Worked: #1 " } else { "Unclear: " })
+        }
+        // And if it says so already, nothing has to be sent.
+        f.say(note, gives.clone())
+        provide { std.sys.Clock.Test, Live(f, Script {}) } {
+            let p = Person {}
+            assert (p.say("set {Note} ${quote(told)}")? == "Not sent: #1 already says that.") == worked
+        }
+    }
+}
+
+/// A text as it's written in a command.
+priv fn quote(s: str) -> str {
+    let out = std.text.replace(std.text.replace(s, "\n", "\\n"), "\r", "\\r")
+    "\"$out\""
+}
+
+test "some combo boxes take no text, and others show suggestions for it" {
+    for late in [0u64, 300, 900] {
+        let f = Fake { chromium: true, ..using("Flights") }
+        let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+        let ticket = f.valued(page, "AXComboBox", "Ticket", words("Round trip"))
+        let from = f.valued(page, "AXComboBox", "From", words(""))
+        f.els[ticket.to_u64()].can = ["AXPress", "AXFocused", "AXValue"]
+        f.els[from.to_u64()].can = ["AXPress", "AXFocused", "AXValue", "AXEditableAncestor"]
+        f.els[from.to_u64()].node.open = .Some(false)
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(from, "AXValue", late, [.Open(from, true)])] }) } {
+            let p = Person {}
+            assert p.say("set {Ticket} \"One way\"")? == "Not sent: #1 takes no text, only one of its choices. That needs a real click, and I can't click yet."
+            assert p.say("press {Ticket}")? == "Not sent: #1 needs a real click, and I can't click yet."
+            let more = if late < 500 { " It shows suggestions, and may only count once one is picked." } else { "" }
+            assert p.say("set {From} \"Paris\"")? == "Worked: #2 says \"Paris\".$more"
+            assert Stage.log() == ["AXFocused From", "AXValue From = Paris"]
+        }
+    }
+    // One in an app says itself whether it takes text.
+    let f = using("Export")
+    let format = f.valued(1, "AXComboBox", "Format", words("PNG"))
+    f.els[format.to_u64()].can = ["AXFocused", "AXValue"]
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("set {Format} \"PDF\"")? == "Worked: #1 says \"PDF\"."
+    }
+}
+
+test "a text on a page in Safari has to be clicked" {
+    for chromium in [true, false] {
+        let f = Fake { chromium, ..using("Issues") }
+        let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+        let label = f.text(page, "bug")
+        f.els[label.to_u64()].can.push("AXPress")
+        provide { std.sys.Clock.Test, Live(f, Script {}) } {
+            let p = Person {}
+            let said = p.say("press {bug}")?
+            if chromium { assert said.starts_with("Unclear: `press #1` was sent.") } else { assert said == "Not sent: #1 needs a real click, and I can't click yet." }
+        }
+    }
+}
+
+test "an item of a menu that a page draws itself has to be clicked" {
+    let f = Fake { chromium: true, ..using("Inbox") }
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    f.pressable(f.titled(page, "AXMenu", "More"), "AXMenuItem", "Archive")
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("press {Archive}")? == "Not sent: #2 needs a real click, and I can't click yet."
+    }
+}
+
 test "pressing a row shows something else next to it" {
     // What's next to it goes on below the window. So there's nothing left to compare it with,
     // but the row says that it's selected.
@@ -1122,6 +1203,26 @@ test "a popup opens, and the choice gets picked" {
     provide { std.sys.Clock.Test, Live(f, Script {}) } {
         let p = Person {}
         assert p.say("set {Size} \"Large\"")? == "Not sent: #2 needs a real click, and I can't click yet."
+    }
+}
+
+test "a choice can be called without the dots at its end" {
+    for (small, wanted, said) in [
+        ("Small", "other", "Worked: #2 says \"Other…\".")
+        ("Small", "Other...", "Worked: #2 says \"Other…\".")
+        // The exact name comes first, and a part of one isn't enough.
+        ("Other", "Other…", "Worked: #2 says \"Other…\".")
+        ("Other", "other", "Unclear: #2 was pressed, but nothing was chosen. There's more than one \"other\" in its menu.")
+        ("Small", "Oth", "Unclear: #2 was pressed, but nothing was chosen. There's no \"Oth\" in its menu.")
+    ] {
+        let f = with_popup()
+        f.els[SMALL.to_u64()].node.title = small.clone()
+        f.els[LARGE.to_u64()].node.title = "Other…"
+        let picks = on(LARGE, "AXPress", 20, [.Say(SIZE, "Other…"), .Hide(MENU), .Close(5)])
+        provide { std.sys.Clock.Test, Live(f, Script { does: [opens(40), picks] }) } {
+            let p = Person {}
+            assert p.say("set {Size} \"$wanted\"")? == said
+        }
     }
 }
 

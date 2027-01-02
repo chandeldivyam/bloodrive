@@ -29,22 +29,30 @@ pub fn find_choice(shown: Look, wanted: str, run: u32) -> Choice needs { Ax, Han
 /// Why nothing was chosen.
 pub enum NoChoice { Stopped(Stop), NotOpened, Missing(str) }
 
-/// Also finds choices that are out of sight, because a long menu doesn't have to be scrolled.
+/// Also finds choices that are out of sight, because a long menu doesn't have to be scrolled. If
+/// none is called exactly that, it takes the only one that's the same but for capitals and for the
+/// dots at its end, as in "Other…".
 priv fn choice_in(window: OnScreen, menu: u32, wanted: str) -> Choice needs { Ax } fails { NoChoice } {
     Ax.budget(READ_MS)
     let items = Ax.list(menu, c"AXChildren", 0, MOST_CHOICES) catch { e => fail .Missing(unread(e)) }
+    let name_wanted = tidy(wanted)
     let exact: Vec<Choice> = []
     let close: Vec<Choice> = []
     for item in items {
         let s = ask_again(item) catch { e => fail .Missing(unread(e)) }
         let name = name_of(s)
-        if name.is_empty() || std.text.lower(name) != std.text.lower(tidy(wanted)) { continue }
+        if name.is_empty() || without_dots(name) != without_dots(name_wanted) { continue }
         let c = Choice { window, menu, item, name: name.clone() }
-        if name == tidy(wanted) { exact.push(c) } else { close.push(c) }
+        if name == name_wanted { exact.push(c) } else { close.push(c) }
     }
     let found = if exact.is_empty() { close } else { exact }
     if found.len() > 1 { fail .Missing("There's more than one ${quoted(wanted, MOST_NAME)} in its menu.") }
     found.pop() ?? fail .Missing("There's no ${quoted(wanted, MOST_NAME)} in its menu${if items.len() == MOST_CHOICES { ", as far as I can read it" } else { "" }}.")
+}
+
+priv fn without_dots(name: str) -> str {
+    let low = std.text.lower(name)
+    std.text.trim_end(std.text.strip_suffix(low, "…") ?? std.text.strip_suffix(low, "...") ?? low)
 }
 
 pub const CLOSED: str = "Its menu has closed, or another one is open now."

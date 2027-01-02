@@ -65,6 +65,8 @@ priv const FOCUS_MS: u64 = 1500
 /// What a page changes because a field got the focus can show up a moment after the focus. In
 /// Safari's engine, that took up to 4 ms.
 priv const PAGE_MS: u64 = 20
+/// How long a page may take to show suggestions for what's been filled in.
+priv const OFFER_MS: u64 = 500
 /// How long to watch a box in Chromium if nothing can tell us that the page has confirmed it.
 priv const GUESS_MS: u64 = 250
 /// How often to look again before the call if things are changing. Some never stop.
@@ -129,6 +131,9 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     if s.node.disabled { fail Refused { why: "$label is disabled." } }
     let in_page = look.page(target).is_some()
     let state = state_of(s, l.kind)
+    // Chrome says of any combo box on a page that it can be pressed and filled in. But a press only gives
+    // it the focus, and only a real field is part of something that can be edited.
+    let only_choices = in_page && l.kind == "combo box" && !answer(has(s.handle, c"AXEditableAncestor"), label)?
     let way: Way = .Press
     let goal: Goal = .Nothing
     match c.what {
@@ -158,9 +163,10 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
                 goal = .Choice(tidy(text))
             }
             else if l.kind != "password field" {
-                if text_of(s) == text { fail Refused { why: "$label already says that." } }
+                if is_same_text(text_of(s), text) { fail Refused { why: "$label already says that." } }
                 goal = .Text(text.clone())
             }
+            if only_choices { fail Refused { why: "$label takes no text, only one of its choices. That needs a real click, and I can't click yet." } }
             if l.kind != "popup" {
                 // In Safari, a password field takes only what's typed. And an address bar shows
                 // what it was told, but goes somewhere else.
@@ -173,12 +179,19 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     if way is .Press | .Choose(_) {
         // Chrome says that another tab is selected as soon as that's pressed, and can still show
         // the same page.
-        let only_says_so = !in_page && l.kind is "tab" | "radio button" && Ax.browses(look.app.pid)
-        if only_says_so || !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } }
+        let tab = !in_page && l.kind is "tab" | "radio button" && Ax.browses(look.app.pid)
+        // Safari's engine offers a press for any text on a page, and then does nothing. And many menus
+        // that a page draws itself listen only to the mouse.
+        let in_vain = tab || only_choices || (in_page && (l.kind == "menu item" || (l.kind == "text" && !Ax.has(look.app.pid, CHROMIUM))))
+        if in_vain || !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } }
     }
     let pins = pin(look, shown.lines, target, label, c.whom)?
     let guesses = pins.guesses && l.kind is "checkbox" | "switch" | "toggle" | "radio button"
     Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins, guesses }
+}
+
+priv fn has(h: u32, name: std.ffi.CStr) -> Result<bool, AxError> needs { Ax } {
+    match try Ax.get(h, name) { .Ok(found) => .Ok(found.is_some()), .Err(e) => .Err(e) }
 }
 
 priv fn answer(move given: Result<bool, AxError>, label: str) -> bool fails { Refused } {
@@ -436,7 +449,11 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         if why is .Some(w) { if w != .Silence || (silent && now >= limit + DEAF_MS) { return .Unclear("${stop_words(w)} `${c.short()}` had already been sent.") } }
         if got.lost == .Some(.NoApp) { break }
         if !silent {
-            if seen is .Some(how) { return .Worked("$how (${since(call)} ms)") }
+            if seen is .Some(how) {
+                let ago = since(call)
+                let more = if p.pins.in_page && p.kind == "combo box" && offers_more(h) { " It shows suggestions, and may only count once one is picked." } else { "" }
+                return .Worked("$how$more ($ago ms)")
+            }
             if never && got.sure.is_some() && right { break }
             // If something couldn't be read, the app is still busy.
             if blind { if changed is .Some(at) { if got.look is .Some(l) { if l.is_complete() && now - at >= CALM_MS { break } } } }
@@ -450,6 +467,17 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         std.time.sleep(std.time.millis(std.num.min(5 + now / 10, 100).to_i64()))
     }
     .Unclear(so_far(shown, p, c, before, got))
+}
+
+/// Whether a field on a page shows suggestions. They can come a moment after the text.
+priv fn offers_more(h: u32) -> bool needs { Ax, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    Ax.budget(OFFER_MS)
+    while timer.elapsed_ms() < OFFER_MS {
+        if (try Ax.read(h)) is .Ok(now) { if now.open == .Some(true) { return true } }
+        std.time.sleep(std.time.millis(20))
+    }
+    false
 }
 
 /// Whether the last look shows that it worked, and how. `state` is what the target says if
@@ -487,14 +515,26 @@ priv fn reached(p: Plan, h: u32) -> Option<str> needs { Ax } {
         .State(wanted) => state_of(now, p.kind) == .Some(wanted.clone())
         .NotState(old) => if state_of(now, p.kind) is .Some(s) { s != old } else { false }
         .Text(text) => {
-            if text.len() <= LONG { text_of(now) == text }
+            if text.len() <= LONG { is_same_text(text_of(now), text) }
             // Of a long text, we otherwise only take the part that's in sight.
-            else if (try Ax.value(h)) is .Ok(.Text { text: all, .. }) { all == text } else { false }
+            else if (try Ax.value(h)) is .Ok(.Text { text: all, .. }) { is_same_text(all, text) } else { false }
         }
         .Choice(name) => tidy(text_of(now)) == name
         .Alone(e) => is_alone_in(e, h)
     }
     if there { .Some(p.says(now)) } else { .None }
+}
+
+/// Whether a field says what it was told to. Some give back another line end or an ordinary space for
+/// a hard one, and Chromium ends a text that can have styles with a line end of its own.
+priv fn is_same_text(says: str, told: str) -> bool {
+    let (now, wanted) = (plain_text(says), plain_text(told))
+    now == wanted || now == "$wanted\n"
+}
+
+priv fn plain_text(s: str) -> str {
+    let out = std.text.replace(std.text.replace(s, "\r\n", "\n"), "\r", "\n")
+    std.text.replace(out, "\u{a0}", " ")
 }
 
 /// What the target says about itself, as in "#3 is on".

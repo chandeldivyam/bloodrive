@@ -157,6 +157,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         if what == "AXHeader" { return f.header }
         if what == "AXMainWindow" { return f.main }
         if what == "AXParent" { return if h == 0 { .None } else { .Some(f.els[h.to_u64()].within) } }
+        if what == "AXEditableAncestor" { return if f.els[h.to_u64()].can.contains(what) { .Some(h) } else { .None } }
         if what != "AXFocusedUIElement" { return .None }
         for i in 0..f.els.len() { if f.els[i].node.focused { return .Some(i.to_u32()) } }
         .None
@@ -307,6 +308,7 @@ test "a button is called by its title, its text, or its tooltip" {
 pub fn Fake.valued(mut f: Fake, within: u32, role: str, title: str, move value: Value) -> u32 {
     let h = f.titled(within, role, title)
     f.els[h.to_u64()].value = value
+    if role == "AXTextArea" { f.els[h.to_u64()].can = ["AXFocused", "AXValue"] }
     h
 }
 
@@ -526,6 +528,24 @@ test "of a very long text, only the visible part is read" {
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         assert listed()? == "#1 text box \"Essay\" = \"56789 \" · 1,234,567 characters\n"
     }
+}
+
+test "a text box that nobody can change is a text" {
+    let f = app_with("Main")
+    let top = f.valued(1, "AXTextArea", "", words("From Ada to Bob"))
+    f.els[top.to_u64()].can = ["AXFocused"]
+    let note = f.valued(1, "AXTextArea", "Note", words("Hi"))
+    f.els[note.to_u64()].can = ["AXFocused", "AXEditableAncestor"]
+    let old = f.valued(1, "AXTextArea", "Old note", words("Bye"))
+    f.els[old.to_u64()].can = []
+    f.els[old.to_u64()].node.disabled = true
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert listed()? == "#1 text \"From Ada to Bob\"\n#2 text box \"Note\" = \"Hi\"\n#3 text box \"Old note\" = \"Bye\" · disabled\n"
+        assert ask_again(top)?.node.role == "AXStaticText"
+    }
+    // If it doesn't say whether it can be changed, nothing is certain.
+    f.els[top.to_u64()].secret = ["AXEditableAncestor"]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.contains("1 unreadable\n#1 text box with no name = \"From Ada to Bob\"\n") }
 }
 
 test "text is cut only when it's very long, and that shows" {
