@@ -36,7 +36,7 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
     let from = page ?? 0
     let to = look.end(from)
     // Keys can be for a whole window or list, and not for each thing in there.
-    let whole = keys && !(look.seen[target].node.role is "AXTextField" | "AXTextArea" | "AXComboBox")
+    let whole = keys && !takes_text(look.seen[target].node)
     for i in from..to {
         let apart = look.entry(i).is_none() && !is_other_choice(look, i, target)
         let always = i == from || look.seen[i].node.role == "AXWebArea" || is_target(look, i, target, whole) || is_beside(look, i, target) || is_chosen(look, i)
@@ -130,7 +130,9 @@ pub fn check(look: Look, p: Pins, choice: Option<Choice>) needs { Ax, std.sys.Cl
     let asked = spot_in(part, SPOTS[0])
     if p.guesses { let _ = found_at(asked) }
     for w in Ax.windows() {
-        if look.shown.contains(w.number) { continue }
+        // A window can be in the list for up to a second before macOS shows it on the screen. And keys go
+        // to what has the keyboard, wherever another window is. Only a menu takes them as well.
+        if look.shown.contains(w.number) || (!w.is_menu() && (p.keys || look.seen[0].node.frame == .Some(w.frame))) { continue }
         if choice is .Some(c) { if w.number == c.window.number { if w.is_menu() { continue }; fail Refused { why: CLOSED } } }
         fail Refused { why: "$app has opened another window." }
     }

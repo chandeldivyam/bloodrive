@@ -39,8 +39,8 @@ priv enum Way {
     Fill(str)
     /// Opens a popup and picks this choice.
     Choose(str)
-    /// These go to whatever has the keyboard. `TypeOver` first selects all that's in the field.
-    Type(str), TypeOver(str)
+    /// Types to whatever has the keyboard, in the place of what's in a field, or at the end of that.
+    Type(str), TypeOver(str), TypeOn(str)
     /// The key at this place, and what's held down with it.
     Key(u32, u64)
 }
@@ -97,13 +97,13 @@ priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut t
     needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let timer = std.time.Timer.start()
     Ax.budget(CHECK_MS)
-    let keys = c.what is .Type(_) | .Key(_)
-    let p = if keys { plan_keys(shown, c)? } else { plan(shown, c)? }
+    let p = if c.number == 0 { plan_keys(shown, c)? } else { plan(shown, c)? }
     // In our own terminal, they would end up in the next command.
     if p.pins.keys && Ax.holds_us(shown.look.app.pid) { fail Refused { why: "I'm running in ${inert(shown.look.app.name, MOST_NAME)} myself, so I press no keys there." } }
     // Filling in the same text again, or picking the same row or choice, does no harm.
-    let again = if c.what is .Key(k) { !k.is_harmless() } else { p.way is .Press | .Type(_) }
-    let press: Option<Press> = if again { .Some(press_on(shown.look, p.target, p.name, if keys { c.what.clone() } else { .Press })) } else { .None }
+    let again = match c.what { .Key(k) => !k.is_harmless(), .Type(_) => true, _ => p.way is .Press }
+    let what: What = if c.what is .Key(_) | .Type(_) { c.what.clone() } else { .Press }
+    let press: Option<Press> = if again { .Some(press_on(shown.look, p.target, p.name, what)) } else { .None }
     if press is .Some(x) { if !yes { if doubts.question(shown.look, x) is .Some(q) { return Done { outcome: .Ask(q) } } } }
 
     let before = if p.pins.keys { Before {} } else { looks_before(shown.look, c)? }
@@ -181,8 +181,13 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
                 else { way = .Fill(text.clone()) }
             }
         }
+        .Type(text) => {
+            if !(l.kind is "field" | "search field" | "text box" | "combo box" | "password field") { fail Refused { why: "$label takes no text. It's a ${l.kind}." } }
+            if text.is_empty() { fail Refused { why: "There's nothing to type." } }
+            way = .TypeOn(text.clone())
+        }
         // `plan_keys` does these.
-        .Type(_) | .Key(_) => {}
+        .Key(_) => {}
     }
     if way is .Press | .Choose(_) {
         // Chrome says that another tab is selected as soon as that's pressed, and can still show
@@ -193,7 +198,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
         let in_vain = tab || (in_page && (l.kind == "menu item" || (s.node.role == "AXStaticText" && !Ax.has(look.app.pid, CHROMIUM))))
         if in_vain || !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } }
     }
-    let pins = pin(look, shown.lines, target, label, c.whom, way is .TypeOver(_))?
+    let pins = pin(look, shown.lines, target, label, c.whom, way is .TypeOver(_) | .TypeOn(_))?
     let guesses = pins.guesses && l.kind is "checkbox" | "switch" | "toggle" | "radio button"
     Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins, guesses }
 }
@@ -307,7 +312,7 @@ priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Before, mut tim
         .Press | .Choose(_) => Hands.press(run, h, c"AXPress")
         .Select(e) => if e.by_list { Hands.select(run, e.list, e.selected, h) } else { Hands.set_flag(run, h, c"AXSelected", true) }
         .Fill(text) => if focused { Hands.set_text(run, h, c"AXValue", text) } else { Hands.set_flag(run, h, c"AXFocused", true) }
-        .Type(_) | .TypeOver(_) | .Key(_, _) => fail Refused { why: "That needs the keyboard." }
+        .Type(_) | .TypeOver(_) | .TypeOn(_) | .Key(_, _) => fail Refused { why: "That needs the keyboard." }
     }
     if stopped(call) is .Some(why) { fail Refused { why: stop_words(why) } }
     times.to_call = times.look + times.check
@@ -420,7 +425,7 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     // something the focus first. If it had the focus already, nothing tells us about that.
     let never = p.kind == "password field" || (p.guesses && focused)
     let limit = if blind { WATCH_MS } else if never && c.expect.is_none() { GUESS_MS } else if p.goal is .Typed(_) { TYPED_MS } else { SEEN_MS }
-    let list = phrases(before.front[0])
+    let list = noticed(before.front[0], c)
     let changed: Option<u64> = .None
     let found = false
     let got = Later {}
@@ -449,7 +454,7 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
                         if once && found { seen = enough(p, c, state, got.sure, before, l, e) }
                         got.came = came
                     }
-                    let now = phrases(l)
+                    let now = noticed(l, c)
                     if now != list { list = now; changed = .Some(timer.elapsed_ms()) }
                     got.look = .Some(.Ok(l.clone()))
                 }
@@ -768,12 +773,25 @@ priv fn is_cut(l: Look) -> bool { l.extent == .CutShort && l.unreadable == 0 }
 
 /// What has the focus now, if that's something else than before.
 priv fn focus_told(before: Look, after: Look) -> Option<str> {
-    let now = focus_of(after)
-    if now == focus_of(before) { return .None }
-    let h = now ?? return .Some("Now nothing in the list has the focus.")
-    let lines = describe(after)
-    let x = lines[lines.find_index({ l => l.handle == .Some(h) }) ?? return .None]
-    .Some("Now ${phrase(Line { depth: 0, kind: x.kind.clone(), name: x.name.clone() })} has the focus.")
+    if after.focus == before.focus { return .None }
+    if focused_line(after) is .Some(now) { return .Some("Now $now has the focus.") }
+    if focused_line(before).is_some() { .Some("Now nothing in the list has the focus.") } else { .None }
+}
+
+/// What has the focus in the list, without its value.
+priv fn focused_line(l: Look) -> Option<str> {
+    let h = l.focus?
+    let lines = describe(l)
+    let x = lines[lines.find_index({ x => x.handle == .Some(h) })?]
+    .Some(phrase(Line { depth: 0, kind: x.kind.clone(), name: x.name.clone() }))
+}
+
+/// What a look shows, to notice whether anything changes. A press gives the focus to what it presses.
+/// But a key like Tab may do nothing else, so then it counts.
+priv fn noticed(l: Look, c: Command) -> Vec<str> {
+    let out = phrases(l)
+    if c.what is .Key(_) | .Type(_) { out.push("focus ${l.focus ?? 0}") }
+    out
 }
 
 /// A look in which a browser's tabs are called what they were before. Chrome adds to them by itself, such as

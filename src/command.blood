@@ -31,7 +31,7 @@ pub fn Command.short(c: Command) -> str {
         .Press => "press #${c.number}"
         .Turn(on) => "set #${c.number} ${if on { "on" } else { "off" }}"
         .Put(text) => "set #${c.number} ${quoted(text, MOST_NAME)}"
-        .Type(text) => "type ${quoted(text, MOST_NAME)}"
+        .Type(text) => "type ${if c.number > 0 { "#${c.number} " } else { "" }}${quoted(text, MOST_NAME)}"
         .Key(k) => "key ${k.told()}"
     }
 }
@@ -49,10 +49,9 @@ pub fn parse_command(line: str) -> Command fails { Misread } {
     let number: u64 = 0
     let said = verb.clone()
     let at: u64 = 1
-    if verb is "press" | "set" {
-        number = number_in(t, 1) ?? fail Misread { why: "Say which one, such as $verb #3." }
-        said = "$verb #$number"
-        at = 2
+    if verb is "press" | "set" | "type" {
+        if number_in(t, 1) is .Some(n) { number = n; said = "$verb #$n"; at = 2 }
+        else if verb != "type" { fail Misread { why: "Say which one, such as $verb #3." } }
     }
     let what: What = .Press
     if verb != "press" {
@@ -106,10 +105,11 @@ priv fn text_in(t: [Token], i: u64) -> Option<str> {
     if t[i] is .Text(s) { .Some(s.clone()) } else { .None }
 }
 
-/// The 3 in "#3".
+/// The 3 in "#3". The first one in a list is #1.
 priv fn number_in(t: [Token], i: u64) -> Option<u64> {
     let digits = std.text.strip_prefix(word_in(t, i), "#") ?? return .None
-    .Some(std.num.parse_u64(digits) ?? return .None)
+    let n = std.num.parse_u64(digits) ?? return .None
+    if n == 0 { .None } else { .Some(n) }
 }
 
 priv fn tokens(line: str) -> Vec<Token> fails { Misread } {
