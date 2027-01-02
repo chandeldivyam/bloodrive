@@ -173,6 +173,8 @@ pub enum Front { Window, Sheet, Menu }
 pub struct Look {
     /// `window` is the title of the window, also if `front` is something in front of it.
     app: App, window: str, front: Front = .Window, seen: Vec<Seen>, extent: Extent
+    /// Whether the app is a browser.
+    browser: bool = false
     /// The window that `front` is in front of.
     behind: Option<u32> = .None
     /// The app's windows and its open sheets and menus, whether they're listed or not.
@@ -343,7 +345,7 @@ pub fn look(move app: App, limits: Limits, only: Option<u32>) -> Look needs { Ax
     if w.focused.is_none() { find_focus(mut w) }
     let extent = judge(w, app)
     Look {
-        app, window, front: w.front, seen: w.seen, extent, behind: w.behind, open: w.open, shown: w.shown
+        browser: Ax.browses(app.pid), app, window, front: w.front, seen: w.seen, extent, behind: w.behind, open: w.open, shown: w.shown
         unreadable: w.unreadable, unsettled: w.gone || w.busy
     }
 }

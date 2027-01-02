@@ -172,7 +172,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
             if l.kind != "popup" {
                 // In Safari, a password field takes only what's typed. And an address bar shows
                 // what it was told, but goes somewhere else.
-                let typed_only = if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { Ax.browses(look.app.pid) }
+                let typed_only = if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { look.browser }
                 if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? {
                     if Ax.holds_us(look.app.pid) { fail Refused { why: "$label can only be typed into, and I'm running in that app myself." } }
                     way = .TypeOver(text.clone())
@@ -186,7 +186,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     if way is .Press | .Choose(_) {
         // Chrome says that another tab is selected as soon as that's pressed, and can still show
         // the same page.
-        let tab = !in_page && l.kind is "tab" | "radio button" && Ax.browses(look.app.pid)
+        let tab = !in_page && l.kind is "tab" | "radio button" && look.browser
         // Safari's engine offers a press for any text on a page, and then does nothing. And many menus
         // that a page draws itself listen only to the mouse.
         let in_vain = tab || (in_page && (l.kind == "menu item" || (s.node.role == "AXStaticText" && !Ax.has(look.app.pid, CHROMIUM))))
@@ -767,7 +767,7 @@ priv fn is_cut(l: Look) -> bool { l.extent == .CutShort && l.unreadable == 0 }
 /// how much memory a page takes. If a tab shows another page, the rest of the window tells.
 priv fn with_old_tabs(l: Look, before: Look) -> Look {
     let out = l.clone()
-    if web_page(l).is_none() { return out }
+    if !l.browser { return out }
     for i in 0..out.seen.len() {
         let now = out.seen[i].node
         if now.subrole != "AXTabButton" || is_in_page(l, l.seen[i]) { continue }
@@ -799,13 +799,10 @@ priv fn phrases(l: Look) -> Vec<str> {
     out
 }
 
-priv fn web_page(l: Look) -> Option<u64> {
-    l.seen.find_index({ s => s.node.role == "AXWebArea" && (s.address.starts_with("https://") || s.address.starts_with("http://")) })
-}
-
-/// The title of the page in a window, if it's from the web, because browsers add to the window's.
+/// The title of a window. In a browser, that's the one of its page, because browsers add to the window's.
 priv fn title_told(l: Look) -> str {
-    let title = name_of(l.seen[web_page(l) ?? return l.window.clone()])
+    if !l.browser { return l.window.clone() }
+    let title = name_of(l.seen[l.seen.find_index({ s => s.node.role == "AXWebArea" }) ?? return l.window.clone()])
     if title.is_empty() { l.window.clone() } else { title }
 }
 

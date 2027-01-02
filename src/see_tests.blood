@@ -270,7 +270,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         f.tell(h, what)?
         if what == "AXVisibleCharacterRange" { return .Some(Span { from: 5, count: 6 }) }
         let .Text { text, .. } = f.els[h.to_u64()].value else { return .None }
-        .Some(f.els[h.to_u64()].selected ?? Span { from: text.len(), count: 0 })
+        .Some(f.els[h.to_u64()].selected ?? Span { from: text.utf16_count(), count: 0 })
     }
     fn keyboard() -> Option<Keyboard> fails { AxError } {
         in_time(f, till)?
@@ -284,9 +284,20 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         f.tell(h, "AXStringForRange")?
         let .Text { text, .. } = f.els[h.to_u64()].value else { fail .Unsupported }
         // Like AppKit, which refuses a range that goes past the end.
-        if s.from + s.count > text.len() { fail .Failed }
-        text[s.from..s.from + s.count].clone()
+        if s.from + s.count > text.utf16_count() { fail .Failed }
+        text[byte_at(text, s.from)..byte_at(text, s.from + s.count)].clone()
     }
+}
+
+/// Where a UTF-16 unit of a text is, because that's what macOS counts.
+pub fn byte_at(text: str, units: u64) -> u64 {
+    let (at, n) = (0u64, 0u64)
+    while at < text.len() && n < units {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        n += if d.c > 0xffff { 2 } else { 1 }
+    }
+    at
 }
 
 /// What `bloodrive see` prints.

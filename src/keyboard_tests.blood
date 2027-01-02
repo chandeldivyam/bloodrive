@@ -27,22 +27,24 @@ test "text goes to the field that has the focus" {
     }
 }
 
+/// The same app, and the message has a text already.
+priv fn written(text: str) -> Fake { let f = writing(); f.fill(3, text); f }
+
 test "what was typed has to be where the caret was" {
-    let f = writing()
     let body: u32 = 3
-    f.fill(body, "Hi Hi")
     for (does, says) in [
         // The field ignores it, though it has that text already.
         (on(body, "type", 0, []), "Sent: `type \"Hi\"`, but #2 says \"Hi Hi\". Nothing has changed in the window since.")
         // It corrects what was typed.
         (on(body, "type", 20, [.Say(body, "Hi HiHello")]), "Sent: `type \"Hi\"`, but #2 says \"Hi HiHello\". New since then: text box \"Message\" = \"Hi HiHello\". Gone: text box \"Message\" = \"Hi Hi\".")
     ] {
-        provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [does.clone()] }) } {
+        provide { std.sys.Clock.Test, Live(written("Hi Hi"), Script { does: [does.clone()] }) } {
             let p = Person {}
             assert p.say("type \"Hi\"")? == says
         }
     }
     // Something else can be selected, and then it's replaced.
+    let f = written("Hi Hi")
     f.els[body.to_u64()].selected = .Some(Span { from: 0, count: 2 })
     provide { std.sys.Clock.Test, Live(f, Script {}) } {
         let p = Person {}
@@ -52,10 +54,16 @@ test "what was typed has to be where the caret was" {
 
 priv fn nothing() -> Vec<Reaction> { [] }
 
-test "after a line break, it goes on only in a new line" {
-    let body: u32 = 3
+/// The same app, and a message that shows up once it was sent.
+priv fn chatting(unreadable: bool) -> Fake {
     let f = writing()
-    let sent = f.hide(f.text(1, "You: Hi"))
+    f.hide(f.text(1, "You: Hi"))
+    if unreadable { f.els[3].secret = ["AXSelectedTextRange"] }
+    f
+}
+
+test "after a line break, it goes on only in a new line" {
+    let (body, sent) = (3u32, 4u32)
     let stopped = "Not sent: 3 of 6 characters were typed. After the line break, there's no new line in the field, so I stopped."
     for (does, unreadable, says, log) in [
         (nothing(), false, "Worked: #2 says \"Hi\\nAda\".", ["types Hi", "key return", "types Ada"].to_vec())
@@ -67,10 +75,8 @@ test "after a line break, it goes on only in a new line" {
         // The field doesn't say where its caret is.
         (nothing(), true, stopped, ["types Hi", "key return"].to_vec())
     ].to_vec() {
-        let g = f.clone()
-        if unreadable { g.els[body.to_u64()].secret = ["AXSelectedTextRange"] }
         for lag in [0u64, 200] {
-            provide { std.sys.Clock.Test, Live(g.clone(), Script { does: does.clone(), lag }) } {
+            provide { std.sys.Clock.Test, Live(chatting(unreadable), Script { does: does.clone(), lag }) } {
                 let p = Person {}
                 assert p.say("type \"Hi\\nAda\"")? == says
                 assert Stage.log() == log
@@ -78,7 +84,7 @@ test "after a line break, it goes on only in a new line" {
         }
     }
     // A line break at the end is for sending, and nothing comes after that.
-    provide { std.sys.Clock.Test, Live(f, Script { does: [on(body, "key return", 30, [.Say(body, ""), .Show(sent)])] }) } {
+    provide { std.sys.Clock.Test, Live(chatting(false), Script { does: [on(body, "key return", 30, [.Say(body, ""), .Show(sent)])] }) } {
         let p = Person {}
         assert p.say("type \"Hi\\n\"")? == "Sent: `type \"Hi\\n\"`, but #2 is empty. New since then: text \"You: Hi\"."
     }
@@ -123,6 +129,33 @@ test "the person can stop it at any point" {
             let said = p.tell("type \"$LONG_LINE\"", false)?
             assert said == "Not sent: $says"
         }
+    }
+}
+
+test "a text for one person isn't typed for another" {
+    let f = writing()
+    let whom = f.text(1, "For Ada")
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        p.look()?
+        // The other one's message is empty as well.
+        Stage.change(.Say(whom, "For Bob"))
+        assert p.tell("type \"Hi Ada\"", false)? == "Not sent: \"For Ada\" says \"For Bob\" now."
+        assert p.tell("key return", false)? == "Not sent: \"For Ada\" says \"For Bob\" now."
+        assert Stage.log().is_empty()
+    }
+}
+
+test "an open menu gets the keys" {
+    provide { std.sys.Clock.Test, Live(Fake { ahead: .Some(1), ..with_popup() }, Script { does: [opens(10)] }) } {
+        let p = Person {}
+        assert p.say("press {Size}")?.starts_with("Sent: `press #2`. ")
+        assert p.say("type \"Hi\"")? == "Not sent: A menu is open. Press the item you want."
+        assert p.say("key down")? == "Sent: `key down`. Nothing has changed in the window since."
+        assert Stage.log() == ["AXPress Size", "key down"]
+        // If the app isn't in front, the menu closes as soon as it gets there.
+        Stage.change(.Front(0))
+        assert p.say("key down")? == "Not sent: Notes isn't in front, and the menu would close if it came there. Press the item you want."
     }
 }
 
@@ -202,22 +235,58 @@ test "the same text or key again asks first if nothing has changed" {
     }
 }
 
-test "a field that only takes keys is typed into" {
+/// A browser with an address bar. The page under it has a password field, as Safari shows it.
+priv fn browsing() -> Fake {
     let f = Fake { browser: true, ahead: .Some(1), ..using("Example") }
-    let bar = f.field(1, "Address", "example.org/old")
-    f.pressable(1, "AXButton", "Reload")
-    for (text, typed, log) in [
-        ("example.com", on(bar, "nothing", 0, []), ["AXFocused Address", "AXSelectedTextRange Address", "types example.com"].to_vec())
-        // The browser adds the rest of an address that it knows.
-        ("example.com", on(bar, "type", 30, [.Say(bar, "example.com/home")]), ["AXFocused Address", "AXSelectedTextRange Address", "types example.com"].to_vec())
-        ("", on(bar, "nothing", 0, []), ["AXFocused Address", "AXSelectedTextRange Address", "key delete"].to_vec())
+    f.field(1, "Address", "example.org/old")
+    let page = f.add(1, Node { role: "AXWebArea", title: "Example", frame: .Some(Rect { y: 200.0, width: 800.0, height: 300.0 }) })
+    let password = f.add(page, Node { role: "AXTextField", subrole: "AXSecureTextField", title: "Password" })
+    f.els[password.to_u64()].can = ["AXFocused", "AXValue"]
+    f
+}
+
+test "a field that only takes keys is typed into" {
+    let (bar, page) = (2u32, 3u32)
+    let site = "example.com"
+    for (line, does, says, typed) in [
+        ("set {Address} \"$site\"", nothing(), "Worked: #1 says \"$site\".", ["types $site"].to_vec())
+        // The browser adds the rest of an address that it knows, and that's taken out again.
+        ("set {Address} \"$site\"", [on(bar, "types $site", 30, [.Insert(bar, "/home"), .Mark(bar, 11, 5)])].to_vec(), "Worked: #1 says \"$site\".", ["types $site", "key delete"].to_vec())
+        ("set {Address} \"\"", nothing(), "Worked: #1 is empty.", ["key delete"].to_vec())
+        ("set {Address} \"example.org/old\"", nothing(), "Not sent: #1 already says that.", Vec.new())
+        // It goes somewhere else while it's being typed.
+        ("set {Address} \"$LONG_LINE\"", [on(bar, "type", 5, [.Focus(page)])].to_vec(), "Not sent: 48 of 91 characters were typed. Something else has the keyboard now.", ["types ${LONG_LINE[..48]}"].to_vec())
     ].to_vec() {
-        provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [typed.clone()] }) } {
+        provide { std.sys.Clock.Test, Live(browsing(), Script { does: does.clone() }) } {
             let p = Person {}
-            let said = p.say("set {Address} \"$text\"")?
-            let taken = typed.what == "nothing"
-            assert !taken || said == "Worked: #1 ${if text.is_empty() { "is empty" } else { "says \"$text\"" }}."
-            assert Stage.log() == log
+            assert p.say(line)? == says
+            let log = Stage.log()
+            log.retain({ l => l.starts_with("types ") || l.starts_with("key ") })
+            assert log == typed
+        }
+    }
+    // It doesn't say what's in it, or doesn't let us select that.
+    for (mute, says) in [(true, "#1 doesn't say what's in it now."), (false, "I couldn't select what's in #1.")] {
+        let f = browsing()
+        if mute { f.els[bar.to_u64()].value = .Unknown } else { f.els[bar.to_u64()].secret = ["AXSelectedTextRange"] }
+        provide { std.sys.Clock.Test, Live(f, Script {}) } {
+            let p = Person {}
+            assert p.say("set {Address} \"$site\"")? == "Not sent: $says"
+        }
+    }
+}
+
+test "in Safari, a password on a page is typed" {
+    let password: u32 = 4
+    for old in ["", "•••••••"] {
+        let f = browsing()
+        f.els[password.to_u64()].value = words(old)
+        provide { std.sys.Clock.Test, Live(f, Script {}) } {
+            let p = Person {}
+            assert p.say("set {Password} \"secret\"")?.starts_with("Sent: `set #2 \"secret\"`. A password field doesn't say what's in it. ")
+            assert std.text.join(Stage.log(), ", ") == "AXFocused Password, ${if old.is_empty() { "" } else { "AXSelectedTextRange Password, " }}types secret"
+            // All of the old one is gone.
+            assert Ax.value(password)? is .Text { text: "secret", .. }
         }
     }
 }

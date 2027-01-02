@@ -193,8 +193,7 @@ priv fn cut_off(typed: u64, total: u64, why: str) -> Refused {
 
 /// Replaces all that's in field `h`.
 priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
-    let .Text { text: old, .. } = Ax.value(h) ?? Value.Unknown else { fail Refused { why: "${p.label} doesn't say what's in it, so I can't replace that." } }
-    let all = Span { from: 0, count: old.utf16_count() }
+    let all = Span { from: 0, count: length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." } }
     if all.count > 0 {
         if stopped(Hands.select_text(run, h, all)) is .Some(why) { fail Refused { why: stop_words(why) } }
         let timer = std.time.Timer.start()
@@ -214,6 +213,12 @@ priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs
     Ax.budget(CHECK_MS)
     if (selected(h) ?? return last).count > 0 && misplaced(look, .Some(h)).is_none() { last = Hands.key(run, DELETE_KEY, 0) }
     last
+}
+
+/// How many characters are in a field. Native password fields say that, and nothing else.
+priv fn length_of(h: u32) -> Option<u64> needs { Ax } {
+    if (try Ax.read(h)) is .Ok(n) { if n.characters is .Some(count) { return .Some(count) } }
+    if (try Ax.value(h)) is .Ok(.Text { text, .. }) { .Some(text.utf16_count()) } else { .None }
 }
 
 priv fn selected(h: u32) -> Option<Span> needs { Ax } { Ax.range(h, c"AXSelectedTextRange") ?? .None }

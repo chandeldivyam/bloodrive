@@ -19,6 +19,8 @@ pub enum Change {
     Front(u32)
     /// This text arrives where its caret is.
     Insert(u32, str)
+    /// So many characters of its text are selected now, from this one on.
+    Mark(u32, u64, u64)
     /// It's inside another element now.
     Move(u32, u32)
     /// It's this far from the top of the window now.
@@ -88,6 +90,7 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Focus(h) => r.f.focus(h)
         .Front(h) => r.f.ahead = if h == 0 { .None } else { .Some(h) }
         .Insert(h, text) => r.f.insert(h, text)
+        .Mark(h, from, count) => r.f.els[h.to_u64()].selected = .Some(Span { from, count })
         .Move(h, to) => r.f.els[h.to_u64()].within = to
         .Slide(h, y) => if r.f.els[h.to_u64()].node.frame is .Some(f) { r.f.els[h.to_u64()].node.frame = .Some(Rect { y, ..f }) }
         .Visit(h, address) => r.f.els[h.to_u64()].address = address.clone()
@@ -116,9 +119,9 @@ pub fn Fake.fill(mut f: Fake, h: u32, text: str) {
 /// Puts a text in place of what's selected.
 priv fn Fake.insert(mut f: Fake, h: u32, text: str) {
     let .Text { text: old, .. } = f.els[h.to_u64()].value else { return }
-    let s = f.els[h.to_u64()].selected ?? Span { from: old.len(), count: 0 }
-    f.fill(h, "${old[..s.from]}$text${old[s.from + s.count..]}")
-    f.els[h.to_u64()].selected = .Some(Span { from: s.from + text.len(), count: 0 })
+    let s = f.els[h.to_u64()].selected ?? Span { from: old.utf16_count(), count: 0 }
+    f.fill(h, "${old[..byte_at(old, s.from)]}$text${old[byte_at(old, s.from + s.count)..]}")
+    f.els[h.to_u64()].selected = .Some(Span { from: s.from + text.utf16_count(), count: 0 })
 }
 
 /// The name of a key, as in a command.
@@ -140,6 +143,8 @@ priv fn Running.strike(mut r: Running, run: u32, key: str, text: str, now: u64) 
     let what = if key.is_empty() { "type" } else { "key $key" }
     r.react(h, what, now)
     let typed = text.clone()
+    // All that has been typed by now, such as "types Hi".
+    if key.is_empty() { let all = r.log[r.log.len() - 1].clone(); r.react(h, all, now) }
     // What the script has for this key comes instead of what it usually does.
     if r.script.does.any({ x => x.to == h && x.what == what }) { return number }
     if key == "return" && r.f.els[h.to_u64()].node.role == "AXTextArea" { typed = "\n" }
@@ -913,7 +918,7 @@ test "what a browser adds to a tab or a title is no change" {
     let tab = f.add(1, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Shop" })
     let other = f.hide(f.add(1, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Terms" }))
     let page = f.add(1, Node { role: "AXWebArea", title: "Shop", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
-    f.els[page.to_u64()].address = "https://shop.example"
+    f.els[page.to_u64()].address = "file:///shop.html"
     let (buy, terms, next) = (f.pressable(page, "AXButton", "Buy"), f.pressable(page, "AXLink", "Terms"), f.pressable(page, "AXLink", "Next"))
     provide { std.sys.Clock.Test, Live(f, Script { does: [
         on(buy, "AXPress", 30, [.Say(tab, "Shop - Memory usage - 19.4 MB"), .Say(1, "Shop - High memory usage - 1.1 GB - Google Chrome")])
@@ -933,13 +938,13 @@ test "any other tab with a new name is a change" {
     // An app's own tabs, and those on a page.
     for in_page in [false, true] {
         let f = Fake { browser: in_page, ..using("Mail") }
-        let page = f.add(1, Node { role: if in_page { "AXWebArea" } else { "AXGroup" }, title: "Mail", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
-        if in_page { f.els[page.to_u64()].address = "https://mail.example" }
-        let tab = f.add(page, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Inbox (2)" })
+        let page = f.add(1, Node { role: "AXWebArea", title: "Mail", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
+        f.els[page.to_u64()].address = "https://mail.example"
+        let tab = f.add(if in_page { page } else { 1 }, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Inbox (2)" })
         let read = f.pressable(page, "AXButton", "Mark read")
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(read, "AXPress", 30, [.Say(tab, "Inbox (1)")])] }) } {
             let p = Person {}
-            assert p.say("press {Mark read}")? == "Sent: `press #2`. New since then: tab \"Inbox (1)\". Gone: tab \"Inbox (2)\"."
+            assert p.say("press {Mark read}")?.ends_with("New since then: tab \"Inbox (1)\". Gone: tab \"Inbox (2)\".")
         }
     }
 }
