@@ -58,6 +58,8 @@ priv extern service Gate {
     fn forget() = "bd_forget_typed"
 }
 
+layer Terminal.Mac: Terminal needs { Gate } { fn forget() { Gate.forget() } }
+
 /// How far the pointer may move before that ends a run, in points.
 priv const REACH: f64 = 20.0
 /// How many milliseconds the listener may go without a sign of life.

@@ -1,0 +1,153 @@
+namespace bloodrive
+
+/// Something to do in an app, such as `press #3 expect "Saved"`. `number` is from the list.
+@derive(Eq, Show)
+pub struct Command {
+    number: u64, what: What
+    expect: Option<Expect> = .None
+    /// A name that has to be in the window for as long as this takes, as in `for "Ada"`.
+    whom: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub enum What {
+    Press
+    /// Press it, but only if it isn't like that already.
+    Turn(bool)
+    /// Put this text into a field, or pick this choice.
+    Put(str)
+}
+
+/// The text that turns up if it works, or with `gone`, the one that goes away.
+@derive(Eq, Show)
+pub struct Expect { text: str, gone: bool = false }
+
+/// The command itself, without what's expected.
+pub fn Command.short(c: Command) -> str {
+    match c.what {
+        .Press => "press #${c.number}"
+        .Turn(on) => "set #${c.number} ${if on { "on" } else { "off" }}"
+        .Put(text) => "set #${c.number} ${quoted(text, MOST_NAME)}"
+    }
+}
+
+/// Why a command can't be understood.
+@derive(Eq, Show)
+pub struct Misread { why: str }
+
+@derive(Eq, Show)
+priv enum Token { Word(str), Text(str) }
+
+pub fn parse_command(line: str) -> Command fails { Misread } {
+    let t = tokens(line)?
+    let verb = word_in(t, 0)
+    if verb != "press" && verb != "set" { fail Misread { why: "I know \"press\" and \"set\"." } }
+    let number = number_in(t, 1) ?? fail Misread { why: "Say which one, such as $verb #3." }
+    let at: u64 = 2
+    let what: What = .Press
+    if verb == "set" {
+        what = match if at < t.len() { t[at].clone() } else { Token.Word("") } {
+            .Word("on") => .Turn(true)
+            .Word("off") => .Turn(false)
+            .Text(s) => .Put(s.clone())
+            .Word(_) => fail Misread { why: "Say what to set it to: on, off, or a text in quotes." }
+        }
+        at += 1
+    }
+    let expect: Option<Expect> = .None
+    let whom: Option<str> = .None
+    while at < t.len() {
+        let next = word_in(t, at)
+        let gone = next == "expect" && word_in(t, at + 1) == "no"
+        at += if gone { 2 } else { 1 }
+        let .Some(text) = text_in(t, at) else {
+            fail Misread { why: if next == "expect" || next == "for" { "After \"$next\", I need a text in quotes." } else { "I don't understand what comes after \"$verb #$number\"." } }
+        }
+        at += 1
+        if tidy(text).is_empty() { fail Misread { why: "The text after \"$next\" is empty." } }
+        match next {
+            "expect" => { if expect.is_some() { fail twice(next) }; expect = .Some(Expect { text, gone }) }
+            "for" => { if whom.is_some() { fail twice(next) }; whom = .Some(text) }
+            _ => fail Misread { why: "I don't understand what comes after \"$verb #$number\"." }
+        }
+    }
+    Command { number, what, expect, whom }
+}
+
+priv fn twice(word: str) -> Misread { Misread { why: "There's more than one \"$word\"." } }
+
+priv fn word_in(t: [Token], i: u64) -> str {
+    if i >= t.len() { return "" }
+    if t[i] is .Word(w) { w.clone() } else { "" }
+}
+
+priv fn text_in(t: [Token], i: u64) -> Option<str> {
+    if i >= t.len() { return .None }
+    if t[i] is .Text(s) { .Some(s.clone()) } else { .None }
+}
+
+/// The 3 in "#3".
+priv fn number_in(t: [Token], i: u64) -> Option<u64> {
+    let digits = std.text.strip_prefix(word_in(t, i), "#") ?? return .None
+    .Some(std.num.parse_u64(digits) ?? return .None)
+}
+
+priv fn tokens(line: str) -> Vec<Token> fails { Misread } {
+    let out: Vec<Token> = []
+    let at: u64 = 0
+    while at < line.len() {
+        let c = line[at..at + std.text.decode_char(line, at).len]
+        if c is " " | "\t" | "\n" | "\r" { at += c.len(); continue }
+        if c == "\"" {
+            out.push(.Text(quote_at(line, mut at)?))
+            continue
+        }
+        let from = at
+        while at < line.len() {
+            let d = line[at..at + std.text.decode_char(line, at).len]
+            if d is " " | "\t" | "\n" | "\r" | "\"" { break }
+            at += d.len()
+        }
+        out.push(.Word(line[from..at].clone()))
+    }
+    out
+}
+
+/// The text in the quotes that open at `at`. It's written the way the list prints it, so that
+/// anything from the list can be used in a command. Undoes `inert`.
+priv fn quote_at(line: str, mut at: u64) -> str fails { Misread } {
+    let out = ""
+    at += 1
+    while at < line.len() {
+        let d = std.text.decode_char(line, at)
+        let c = line[at..at + d.len]
+        at += d.len
+        if c == "\"" { return out }
+        if c != "\\" { out.push(c); continue }
+        if at >= line.len() { break }
+        let e = line[at..at + std.text.decode_char(line, at).len]
+        at += e.len()
+        match e {
+            "n" => out.push("\n")
+            "t" => out.push("\t")
+            "\"" | "\\" => out.push(e)
+            "u" => {
+                let end = std.text.find_from(line, "}", at) ?? fail Misread { why: "I can't read the character after \"\\u\"." }
+                let code = code_of(line[at..end]) ?? fail Misread { why: "I can't read the character after \"\\u\"." }
+                out.push_char(code)
+                at = end + 1
+            }
+            _ => fail Misread { why: "I don't know what \"\\$e\" stands for. A backslash is written as \"\\\\\"." }
+        }
+    }
+    fail Misread { why: "A quote is missing at the end of a text." }
+}
+
+/// The character that "{1f600}" stands for, without the last brace.
+priv fn code_of(s: str) -> Option<std.text.Char> {
+    let digits = std.text.strip_prefix(s, "{") ?? return .None
+    if digits.is_empty() || digits.len() > 6 { return .None }
+    let n: u32 = 0
+    for b in std.bytes.of_str(digits) { n = n * 16 + (std.enc.hex_nibble(b) ?? return .None).to_u32() }
+    if n < 0x110000 && (n < 0xd800 || n > 0xdfff) { .Some(std.text.Char(n)) } else { .None }
+}

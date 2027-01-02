@@ -1,0 +1,78 @@
+namespace bloodrive
+
+/// Our own terminal.
+pub service Terminal {
+    /// Throws away what has been typed in the meantime.
+    fn forget()
+}
+
+/// Lets someone play the model: shows the list, takes a command, says what came of it, and
+/// starts again. `pid` is the app to use, or 0 for the one in front. Returns the exit status.
+pub fn play(pid: i32, timing: bool) -> u8 needs { Ax, Hands, Terminal, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let app = pid
+    let typed = Typed {}
+    let numbers = Numbers {}
+    let doubts = Doubts {}
+    loop {
+        let shown: Option<Shown> = .None
+        match try see_to_use(app, Limits {}) {
+            .Ok(look) => {
+                // Our terminal will be in front from now on.
+                app = look.app.pid
+                let lines = describe(look)
+                numbers.give(mut lines)
+                std.sys.Stdio.write_out(render(look, lines))?
+                shown = .Some(Shown { look: look.clone(), lines })
+            }
+            .Err(e) => {
+                std.sys.Stdio.write_out("${explain(e)}\n")?
+                if e is .NotAllowed | .NoApp { return 1 }
+            }
+        }
+        // Until there's something that can be done. An empty line looks again.
+        loop {
+            let line = typed.ask("\n> ")? ?? return 0
+            if tidy(line).is_empty() { break }
+            let command = parse_command(line) catch { Misread { why } => { std.sys.Stdio.write_out("$why\n")?; continue } }
+            let .Some(s) = shown else { break }
+            let times = Times {}
+            let outcome = act(s, command, false, mut doubts, mut times)
+            if outcome is .Ask(question) {
+                let answer = typed.ask("$question (yes or no) ")? ?? return 0
+                outcome = if tidy(answer) == "yes" { act(s, command, true, mut doubts, mut times) } else { .NotSent("You didn't say yes.") }
+            }
+            std.sys.Stdio.write_out("${outcome.told()}\n\n")?
+            if timing { std.sys.Stdio.eprintln("look ${plain(times.look)} ms, check ${plain(times.check)} ms, command to call ${plain(times.to_call)} ms") }
+            // What was typed ahead was meant for another list.
+            if std.sys.Stdio.is_tty(0) { typed.text.clear(); Terminal.forget() }
+            break
+        }
+    }
+}
+
+/// The outcome in words.
+pub fn Outcome.told(o: Outcome) -> str {
+    match o {
+        .Worked(how) => "Worked: $how"
+        .Unclear(what) => "Unclear: $what"
+        .NotSent(why) => "Not sent: $why"
+        .Ask(question) => question.clone()
+    }
+}
+
+/// What has been typed and not been read yet.
+priv struct Typed { text: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// Prints this, and waits for a line. `.None` once there won't be any more.
+priv fn Typed.ask(mut t: Typed, prompt: str) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(prompt)?
+    loop {
+        let end = std.bytes.find_byte(t.text, 0, t.text.len(), '\n')
+        if end < t.text.len() {
+            let line = std.text.from_utf8_lossy(t.text.view_range(0, end))
+            t.text.consume(end + 1)
+            return .Some(line)
+        }
+        if std.sys.Stdio.read_in(mut t.text)? == 0 { return .None }
+    }
+}
