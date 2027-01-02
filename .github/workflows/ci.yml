@@ -1,39 +1,22 @@
-name: Typing
+name: Lost
 on:
-  push: { branches: [spike/typing] }
+  push: { branches: [spike/keys] }
 permissions:
   contents: read
 jobs:
-  typing:
+  lost:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: ./scripts/act-test.sh apps
+      - run: ./scripts/lost.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: typing
+          name: lost
           path: |
-            .build/act/*.diff
-            .build/act/*.log
-            .build/act/*.txt
-            .build/act/*.png
-          if-no-files-found: ignore
-  explore:
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - run: ./scripts/explore.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: explore
-          path: |
-            .build/explore/*.txt
-            .build/explore/*.log
-            .build/explore/*.png
+            .build/lost/*.txt
+            .build/lost/*.log
+            .build/lost/*.png
           if-no-files-found: ignore

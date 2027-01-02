@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>Events</title>
+<style>[contenteditable] { border: 1px solid; min-height: 20px; margin: 4px; max-height: 70px; overflow: auto }</style>
+<script>
+const names = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'D1', 'D2', 'D3', 'One', 'Two']
+for (const n of names) document.write(`<div role="textbox" aria-multiline="true" aria-label="${n}" contenteditable="true">${n[0] == 'P' ? '<p>Hi</p><p>Ada and Bob</p>' : '<div>Hi</div><div>Ada and Bob</div>'}</div>`)
+let all = [], t
+for (const type of ['focus', 'blur', 'keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend', 'selectionchange'])
+  addEventListener(type, e => {
+    const s = getSelection()
+    all.push(`${performance.now().toFixed(1)} ${type} ${e.key ?? e.inputType ?? ''} ${e.data ?? ''}${type == 'selectionchange' ? `${s.anchorNode?.nodeName} ${s.anchorOffset} "${(s.anchorNode?.textContent ?? '').slice(0, 20)}"` : ''}`)
+    clearTimeout(t); t = setTimeout(() => { fetch('/', { method: 'POST', body: '\n' + all.join('\n') + '\n' + (document.activeElement.ariaLabel ?? '') + ' = ' + document.activeElement.innerHTML }); all = [] }, 250)
+  }, true)
+</script>
