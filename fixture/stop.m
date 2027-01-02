@@ -354,6 +354,10 @@ static uint32_t reason_for(const char *input) {
     return STOP_SILENCE;
 }
 
+// How long it may take until the gate is closed. A very short tap that took longer after all has to be
+// noticed as soon as any other.
+static double most_for(Break how, double down_ms) { return how == BRIEFLY && down_ms < HIDDEN_MS ? MOST_BRIEF_MS : MOST_MS; }
+
 // Whether a call had gone out right before some time.
 static BOOL busy_at(uint64_t when, uint32_t from) {
     BOOL busy = NO;
@@ -406,8 +410,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     uint64_t start = now_ns();
     BOOL person = s->how == BY_PERSON || s->how == BRIEFLY;
     if (person) start = person_does(input, s->how == BRIEFLY ? 1 + i * 5 % 14 : 15 + i * 7 % 46);
-    // Posting a key can take long as well. Then it isn't a very short tap, and has to be noticed sooner.
-    double most = s->how == BRIEFLY && g_down_ms < HIDDEN_MS ? MOST_BRIEF_MS : MOST_MS;
+    double most = most_for(s->how, g_down_ms);
     if (s->how == FREEZE_LISTENER) start = freeze();
     if (s->how == SWITCH_OFF) CGEventTapEnable(g_tap, false);
     __block uint64_t closed = 0;
@@ -495,6 +498,10 @@ static void stuck(int signal) {
 static BOOL run_all(int only) {
     setlinebuf(stdout);
     signal(SIGALRM, stuck);
+    if (most_for(BRIEFLY, 14) != MOST_BRIEF_MS || most_for(BRIEFLY, 16) != MOST_MS || most_for(BY_PERSON, 1) != MOST_MS) {
+        puts("FAILED  only a very short tap may take longer");
+        return NO;
+    }
     int failed = 0, tries = 0;
     for (int n = 0; n < SITUATIONS; n++) {
         if (only >= 0 && n != only) continue;
