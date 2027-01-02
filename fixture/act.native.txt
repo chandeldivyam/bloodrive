@@ -24,7 +24,7 @@ Worked: {Search} says "notes".
 Unclear: `set {Password} "correct horse"` was sent. A password field doesn't say what's in it. Nothing has changed in the window since.
 ~ input Password = correct horse
 
-# Rows. Only the new one is selected then.
+# Rows. Only the new one is selected then. Before, two were, and one of them is out of sight.
 > press {Note 1498}
 Worked: {Note 1498} is selected.
 ~ select Note 1498

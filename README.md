@@ -79,6 +79,13 @@ Right before anything is sent, it checks that everything around it still is as i
 - Browsers stop describing a page once another window has covered all of it for a few seconds. You'll see `page not ready`.
 - In Safari, a list that scrolls inside a page doesn't say that it goes on.
 - Some lists hold nothing but the rows in sight, or use a row again once it's out of sight. At the end of such a list, a new row can't be told from one that was scrolled to, so that's unclear. The same goes for text on a page behind a dialog that has just closed.
-- What can only be clicked or typed into has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as password fields in Safari.
+- Some lists name only the rows that are still ahead. At the end of such a list, a row that has scrolled out of sight can look as if it had been deleted.
+- If something next to a text never stops moving, we can't tell whether that text is new.
+- What can only be clicked or typed into has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs and the address bar of a browser, and password fields in Safari.
+- A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
 - If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at, and the outcome is unclear.
 - Firefox and VS Code haven't been tested.
+
+## Licence
+
+[MIT](LICENSE). What comes from other projects is in [THIRD_PARTY.md](THIRD_PARTY.md).

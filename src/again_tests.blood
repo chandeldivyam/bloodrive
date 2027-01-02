@@ -71,7 +71,7 @@ test "what someone said yes to is settled once it has worked, and not before" {
     // Another try is unclear as well.
     d.note(look, press_in(look, "Send", ""))
     assert d.all.len() == 2 && asks(d, look, "Send", "")
-    d.settle(look, press_in(look, "Send", ""))
+    d.settle(press_in(look, "Send", ""), [])
     assert !asks(d, look, "Send", "") && asks(d, look, "Delete", "")
 }
 
@@ -93,24 +93,24 @@ test "only the same thing is settled" {
     let d = Doubts {}
     d.note(look, press_in(look, "Send", ""))
     assert asks(d, look, "Send Later", "")
-    d.settle(look, press_in(look, "Send Later", ""))
+    d.settle(press_in(look, "Send Later", ""), [])
     assert asks(d, look, "Send", "")
     // The page has made the button anew. As long as the first one is there, it's another one.
     let anew = press_in(sketch("1 window Mail\n  9 button send"), "send", "")
-    d.settle(look, anew)
+    d.settle(anew, [3])
     assert asks(d, look, "Send", "")
-    d.settle(sketch("1 window Mail\n  9 button send"), anew)
+    d.settle(anew, [2])
     assert !asks(d, look, "Send", "")
     // The first of two that are called the same.
     d.note(look, press_in(look, "Delete", ""))
-    d.settle(look, press_on(look, 4, "Delete"))
+    d.settle(press_on(look, 4, "Delete"), [])
     assert asks(d, look, "Delete", "")
-    d.settle(look, press_on(look, 3, "Delete"))
+    d.settle(press_on(look, 3, "Delete"), [])
     assert !asks(d, look, "Delete", "")
     // In a list, the row has to be the same, and to say the same. The app can use its rows
     // for something else.
     d.note(look, press_in(look, "Remove", "Ada"))
-    d.settle(look, press_in(look, "Remove", "Bob"))
+    d.settle(press_in(look, "Remove", "Bob"), [12])
     assert asks(d, look, "Remove", "Ada")
     let reused = sketch("""
         1 window Mail
@@ -119,15 +119,15 @@ test "only the same thing is settled" {
               11 text Cleo
               12 button Remove
         """)
-    d.settle(reused, press_in(reused, "Remove", "Cleo"))
+    d.settle(press_in(reused, "Remove", "Cleo"), [])
     assert asks(d, look, "Remove", "Ada")
-    d.settle(look, press_in(look, "Remove", "Ada"))
+    d.settle(press_in(look, "Remove", "Ada"), [])
     assert !asks(d, look, "Remove", "Ada")
     // Two popups can have the same choices.
     d.note(look, Press { on: 2, choice: true, name: "Copy" })
-    d.settle(look, Press { on: 3, choice: true, name: "Copy" })
+    d.settle(Press { on: 3, choice: true, name: "Copy" }, [])
     assert !d.all.is_empty()
-    d.settle(look, Press { on: 2, choice: true, name: "copy" })
+    d.settle(Press { on: 2, choice: true, name: "copy" }, [])
     assert d.all.is_empty()
 }
 

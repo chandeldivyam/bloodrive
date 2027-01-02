@@ -17,6 +17,8 @@ pub enum Change {
     Select(u32), Deselect(u32), Focus(u32)
     /// It's inside another element now.
     Move(u32, u32)
+    /// It's this far from the top of the window now.
+    Slide(u32, f64)
     /// It shows another page now.
     Visit(u32, str)
     /// A window with this number comes up, at this layer, fades, or goes away.
@@ -29,8 +31,8 @@ pub enum Change {
 /// How the app and the person behave while someone uses the app.
 pub struct Script {
     does: Vec<Reaction> = []
-    /// How long the app takes to answer a call.
-    slow: u64 = 0
+    /// How long the app takes to answer a call, and until when it doesn't say what has the focus.
+    slow: u64 = 0, mum: u64 = 0
     /// It's a browser: it answers a call at once, and its page gives something the focus only
     /// after this many milliseconds.
     page: Option<u64> = .None
@@ -75,6 +77,7 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Deselect(h) => r.f.els[h.to_u64()].node.selected = false
         .Focus(h) => r.f.focus(h)
         .Move(h, to) => r.f.els[h.to_u64()].within = to
+        .Slide(h, y) => if r.f.els[h.to_u64()].node.frame is .Some(f) { r.f.els[h.to_u64()].node.frame = .Some(Rect { y, ..f }) }
         .Visit(h, address) => r.f.els[h.to_u64()].address = address.clone()
         .Window(number, layer) => r.f.shown.push(OnScreen { number, layer, frame: Rect { width: 300.0, height: 200.0 } })
         .Fade(number) => for i in 0..r.f.shown.len() { if r.f.shown[i].number == number { r.f.shown[i].alpha = 0.5 } }
@@ -101,7 +104,9 @@ priv fn Running.call(mut r: Running, run: u32, h: u32, what: str, said: str, now
     r.log.push(if what == "AXValue" { "$what $name = $said" } else { "$what $name" })
     match what {
         "AXFocused" => if r.script.page is .Some(ms) { r.due.push(Due { at: now + ms, change: .Focus(h) }) } else { r.f.focus(h) }
-        "AXSelected" => {
+        // Where several can be selected, telling one that it is adds it to the others.
+        "AXSelected" => r.f.els[h.to_u64()].node.selected = true
+        "AXSelectedRows" | "AXSelectedChildren" => {
             for i in 0..r.f.els.len() { if r.f.els[i].within == r.f.els[h.to_u64()].within { r.f.els[i].node.selected = i == h.to_u64() } }
         }
         "AXValue" => r.f.els[h.to_u64()].value = words(said)
@@ -186,6 +191,7 @@ pub layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.
     fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 { send_in(state, run, h, action.to_str() ?? "", "") }
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, _on: bool) -> u32 { send_in(state, run, h, name.to_str() ?? "", "") }
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: str) -> u32 { send_in(state, run, h, name.to_str() ?? "", text) }
+    fn select(run: u32, _list: u32, name: std.ffi.CStr, entry: u32) -> u32 { send_in(state, run, entry, name.to_str() ?? "", "") }
     fn call(number: u32) -> Call {
         let now = ms()
         std.sync.Shared.with_mutex<Running, Call>(state, { mut r => {
@@ -209,7 +215,13 @@ pub layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.
     fn turn_on(name: std.ffi.CStr) -> Option<u64> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.turn_on(name)? } }
     fn restore() -> Vec<i32> { [] }
     fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.get(h, name)? } }
-    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.number(h, name)? } }
+    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } {
+        let f = now_in(state)
+        let now = ms()
+        let mum = std.sync.Shared.with_mutex<Running, bool>(state, { mut r => now < r.script.mum })
+        if mum && (name.to_str() ?? "") == "AXFocused" { fail .Busy }
+        provide { Ax.Fake(f) } { Ax.number(h, name)? }
+    }
     fn offers(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.offers(h, name)? } }
     fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.can(h, action)? } }
     fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.settable(h, name)? } }
@@ -332,11 +344,8 @@ test "what says how it is needs no expectation" {
     let slow = f.valued(1, "AXCheckBox", "Slow", .Number(0.0))
     for h in [dark, sound, shy, slow] { f.els[h.to_u64()].can.push("AXPress") }
     let list = f.titled(1, "AXTable", "Notes")
-    for name in ["Ada", "Bob"] {
-        let row = f.titled(list, "AXRow", "")
-        f.els[row.to_u64()].can.push("AXSelected")
-        f.text(row, name)
-    }
+    f.els[list.to_u64()].can.push("AXSelectedRows")
+    for name in ["Ada", "Bob"] { f.text(f.titled(list, "AXRow", ""), name) }
     let script = Script { does: [on(dark, "AXPress", 30, [.Turn(dark, 1.0)]), on(sound, "AXPress", 30, [.Turn(sound, 0.0)])] }
     provide { std.sys.Clock.Test, Live(f, script) } {
         let p = Person {}
@@ -348,7 +357,70 @@ test "what says how it is needs no expectation" {
         assert p.say("set {Shy} on")? == "Not sent: #3 doesn't say whether it's on."
         assert p.say("set {Bob} on")? == "Not sent: #7 can't be on or off. It's a row."
         assert p.say("set {Slow} on")? == "Unclear: `set #4 on` was sent, but #4 is off."
-        assert Stage.log() == ["AXPress Dark mode", "AXPress Sound", "AXSelected ", "AXPress Slow"]
+        assert Stage.log() == ["AXPress Dark mode", "AXPress Sound", "AXSelectedRows ", "AXPress Slow"]
+    }
+}
+
+test "a row in an app only ever gets selected, and never pressed" {
+    // In Reminders, pressing one ticks it off, and nothing says so before.
+    let f = using("Reminders")
+    let table = f.titled(1, "AXTable", "Today")
+    let row = f.pressable(table, "AXRow", "")
+    f.text(row, "Call mum")
+    let list = f.titled(1, "AXTable", "Scheduled")
+    let cell = f.pressable(list, "AXCell", "Buy bread")
+    f.pressable(1, "AXCell", "Water the plants")
+    provide { std.sys.Clock.Test, Live(f.clone(), Script {}) } {
+        let p = Person {}
+        assert p.say("press {Call mum}")? == "Not sent: #2 can't be selected, and pressing a row could do something else."
+        assert p.say("press {Call mum} expect \"Done\"")? == "Not sent: #2 can't be selected, and pressing a row could do something else."
+        assert p.say("press {Buy bread}")? == "Not sent: #4 can't be selected, and pressing a cell could do something else."
+        assert p.say("press {Water the plants}")? == "Not sent: #5 can't be selected, and pressing a cell could do something else."
+        assert Stage.log().is_empty()
+    }
+    f.els[table.to_u64()].can.push("AXSelectedRows")
+    f.els[cell.to_u64()].can.push("AXSelected")
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("press {Call mum}")? == "Worked: #2 is selected."
+        assert p.say("press {Buy bread}")? == "Worked: #4 is selected."
+        assert Stage.log() == ["AXSelectedRows ", "AXSelected Buy bread"]
+    }
+}
+
+test "a row is selected once its list says so, and names no other" {
+    let f = using("Mail")
+    let list = f.titled(1, "AXTable", "Messages")
+    let rows: Vec<u32> = []
+    for name in ["Ada", "Bob", "Grace"] {
+        let row = f.titled(list, "AXRow", "")
+        f.els[row.to_u64()].can.push("AXSelected")
+        f.text(row, name)
+        rows.push(row)
+    }
+    let (ada, bob, grace) = (rows[0], rows[1], rows[2])
+    // Grace is selected, and out of sight.
+    f.els[grace.to_u64()].away = true
+    f.els[grace.to_u64()].node.selected = true
+    // Telling a row that it's selected can add it to the others.
+    for alone in [true, false] {
+        let then: Vec<Change> = if alone { [.Deselect(grace)] } else { [] }
+        provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [on(bob, "AXSelected", 30, then)] }) } {
+            let p = Person {}
+            let said = p.say("press {Bob}")?
+            assert said == if alone { "Worked: #3 is selected." } else { "Unclear: `press #3` was sent, but #3 may not be the only one that's selected." }
+            assert Stage.log() == ["AXSelected "]
+        }
+    }
+    // So the list gets told if it lets us. Of several, that leaves only the one.
+    f.els[list.to_u64()].can.push("AXSelectedRows")
+    f.els[ada.to_u64()].node.selected = true
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("press {Ada}")? == "Worked: #2 is selected."
+        assert p.say("press {Ada}")? == "Not sent: #2 is already selected."
+        assert p.say("press {Bob}")? == "Worked: #3 is selected."
+        assert Stage.log() == ["AXSelectedRows ", "AXSelectedRows "]
     }
 }
 
@@ -592,6 +664,18 @@ test "a yes is only about what was asked" {
         assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
         assert Stage.log() == ["AXPress Send", "AXPress Send Later"]
     }
+    // A sheet has a button of the same name, and while it's open, the list is only of that.
+    let sheet = f.hide(f.add(1, Node { role: "AXSheet", title: "Feedback", frame: .Some(Rect { width: 300.0, height: 200.0 }) }))
+    let other = f.pressable(sheet, "AXButton", "Send")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(other, "AXPress", 20, [.Hide(sheet), .Close(2)])] }) } {
+        let p = Person {}
+        assert p.say("press {Send}")?.starts_with("Unclear: ")
+        Stage.change(.Show(sheet))
+        Stage.change(.Window(2, 0))
+        p.look()?
+        assert p.tell("press {Send} expect no \"Feedback\"", true)?.starts_with("Worked: the sheet with \"Feedback\" closed.")
+        assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
+    }
 }
 
 test "an old message that comes into sight doesn't mean that one was sent" {
@@ -658,6 +742,23 @@ test "an app can change while we're looking at it" {
             p.look()?
             std.time.sleep(std.time.millis(40))
             assert p.tell("press {Send} expect \"Hi Ada\"", false)?.starts_with("Unclear: ")
+        }
+    }
+}
+
+test "what's still moving doesn't count yet" {
+    // Each look finds it further down, until it rests there, or is gone again.
+    for stays in [true, false] {
+        let f = using("Chat")
+        let send = f.pressable(1, "AXButton", "Send")
+        let sent = f.hide(f.text(1, "Sent"))
+        let does: Vec<Reaction> = [on(send, "AXPress", 10, [.Show(sent)])]
+        for n in 1..=10u64 { does.push(on(sent, "next read", 0, [.Slide(sent, n.to_f64() * 10.0)])) }
+        if !stays { does.push(on(sent, "next read", 0, [.Hide(sent)])) }
+        provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+            let p = Person {}
+            let said = p.say("press {Send} expect \"Sent\"")?
+            if stays { assert said == "Worked: \"Sent\" appeared." } else { assert said.starts_with("Unclear: ") }
         }
     }
 }
@@ -898,10 +999,10 @@ test "pressing a row shows something else next to it" {
     // but the row says that it's selected.
     let f = using("Chats")
     let list = f.titled(1, "AXTable", "People")
+    f.els[list.to_u64()].can.push("AXSelectedRows")
     let rows: Vec<u32> = []
     for name in ["Ada", "Bob"] {
         let row = f.titled(list, "AXRow", "")
-        f.els[row.to_u64()].can.push("AXSelected")
         f.text(row, name)
         rows.push(row)
     }
@@ -910,7 +1011,7 @@ test "pressing a row shows something else next to it" {
     for text in ["Hi Ada", "How are you?"] { f.text(ada, text) }
     let bob = f.hide(f.add(1, Node { role: "AXGroup", frame: .Some(side) }))
     for text in ["Hi Bob", "Lunch?", "How are you?"] { f.text(bob, text) }
-    let switches = on(rows[1], "AXSelected", 30, [.Hide(ada), .Show(bob)])
+    let switches = on(rows[1], "AXSelectedRows", 30, [.Hide(ada), .Show(bob)])
     provide { std.sys.Clock.Test, Live(f, Script { does: [switches.clone()] }) } {
         let p = Person {}
         assert p.say("press {Bob} expect \"Lunch\"")? == "Worked: #3 is selected, and \"Lunch\" is there."
@@ -1131,6 +1232,12 @@ test "a browser's guess doesn't count" {
         assert ms() - start < 200
         assert p.say("press {Gift wrap} expect no \"Wrapped\"")?.starts_with("Unclear: ")
     }
+    // If it doesn't say whether it has the focus, we couldn't tell later whether that's new.
+    provide { std.sys.Clock.Test, Live(has_it, Script { does: [guess.clone()], mum: 30 }) } {
+        let p = Person {}
+        assert p.say("set {Gift wrap} on")? == "Not sent: #1 doesn't answer."
+        assert Stage.log().is_empty()
+    }
     // Other apps don't guess.
     provide { std.sys.Clock.Test, Live(page_in(false), Script { does: [guess] }) } {
         let p = Person {}
@@ -1178,6 +1285,39 @@ test "what's around a page in a browser is the browser's own" {
         p.look()?
         Stage.change(.Turn(tab, 0.0))
         assert p.tell("press {Delete}", false)? == "Not sent: \"Ada\" is off now."
+    }
+}
+
+test "what a browser says about its own tabs and fields proves nothing" {
+    // Chrome says that a tab is selected once it's pressed, and can still show the other page.
+    // An address bar that gets a text goes somewhere else.
+    let f = using("Browser")
+    let tabs = f.add(1, Node { role: "AXTabGroup" })
+    f.valued(tabs, "AXRadioButton", "Mail", .Number(1.0))
+    let docs = f.valued(tabs, "AXRadioButton", "Docs", .Number(0.0))
+    f.field(1, "Address", "mail.example.com")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { y: 65.0, width: 800.0, height: 535.0 }) })
+    let tea = f.valued(page, "AXRadioButton", "Tea", .Number(0.0))
+    f.field(page, "Name", "")
+    for h in [docs, tea] { f.els[h.to_u64()].can.push("AXPress") }
+    let does: Vec<Reaction> = [on(docs, "AXPress", 10, [.Turn(docs, 1.0)]), on(tea, "AXPress", 10, [.Turn(tea, 1.0)])]
+    for browser in [true, false] {
+        provide { std.sys.Clock.Test, Live(Fake { browser, ..f.clone() }, Script { does: does.clone() }) } {
+            let p = Person {}
+            let click = "Not sent: #2 needs a real click, and I can't click yet."
+            if browser {
+                assert p.say("press {Docs}")? == click && p.say("set {Docs} on")? == click
+                assert p.say("press {Docs} expect \"Notes\"")? == click
+                assert p.say("set {Address} \"docs.example.com\"")? == "Not sent: #3 can only be typed into, and I can't type yet."
+                assert Stage.log().is_empty()
+            } else {
+                assert p.say("set {Docs} on")? == "Worked: #2 is selected."
+                assert p.say("set {Address} \"docs.example.com\"")? == "Worked: #3 says \"docs.example.com\"."
+            }
+            // On its page, it's the page that says so.
+            assert p.say("set {Tea} on")? == "Worked: #4 is on."
+            assert p.say("set {Name} \"Ada\"")? == "Worked: #5 says \"Ada\"."
+        }
     }
 }
 
