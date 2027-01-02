@@ -58,12 +58,13 @@ static uint64_t post(CGEventRef e) {
     return at;
 }
 
-// For how long the last key was down. A sleep can take longer than it should.
+// For how long the last key was down. Even an exact wait can take longer than it should.
 static double g_down_ms;
 
 static uint64_t tap_key(CGEventSourceRef source, CGKeyCode key, int ms) {
     uint64_t at = post(CGEventCreateKeyboardEvent(source, key, true));
-    usleep((useconds_t)ms * 1000);
+    double rest = ms - ms_between(at, now_ns());
+    if (rest > 0) sleep_ms(rest);
     g_down_ms = ms_between(at, post(CGEventCreateKeyboardEvent(source, key, false)));
     return at;
 }
@@ -75,6 +76,7 @@ static uint64_t move_to(CGEventSourceRef source, double x, double y) {
 // Reads what to do, and for how long. Answers with the time at which it should have stopped us, and
 // for how long a key really was down.
 static int person(void) {
+    be_on_time(5, 1);
     CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     char what[16];
     int ms;
@@ -377,9 +379,8 @@ static void try_again(uint32_t run, const char *when) {
 }
 
 // One try. Returns how long it took until the gate was closed, and how many calls there were.
-// Less than 0 means that macOS was too busy: the gate had closed before we got to do anything, no
-// call was going out, or a very short tap took longer than that. Then the try is right, but it
-// proves nothing.
+// Less than 0 means that macOS was too busy: the gate had closed before we got to do anything, or no
+// call was going out. Then the try is right, but it proves nothing.
 static double try_once(const struct Situation *s, const char *input, int i, int *calls) {
     static NSUInteger read = 0;  // how much of the target's log has been compared
     __block uint32_t why = OPEN;
@@ -405,7 +406,8 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     uint64_t start = now_ns();
     BOOL person = s->how == BY_PERSON || s->how == BRIEFLY;
     if (person) start = person_does(input, s->how == BRIEFLY ? 1 + i * 5 % 14 : 15 + i * 7 % 46);
-    BOOL too_long = s->how == BRIEFLY && g_down_ms >= HIDDEN_MS;
+    // Posting a key can take long as well. Then it isn't a very short tap, and has to be noticed sooner.
+    double most = s->how == BRIEFLY && g_down_ms < HIDDEN_MS ? MOST_BRIEF_MS : MOST_MS;
     if (s->how == FREEZE_LISTENER) start = freeze();
     if (s->how == SWITCH_OFF) CGEventTapEnable(g_tap, false);
     __block uint64_t closed = 0;
@@ -463,7 +465,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
 
     double took = over ? ms_between(start, closed) : 0;
     if (!over) problem(@"the gate never closed");
-    else if (took > (s->how == BRIEFLY ? MOST_BRIEF_MS : MOST_MS)) problem([NSString stringWithFormat:@"the gate closed only after %.1f ms", took]);
+    else if (took > most) problem([NSString stringWithFormat:@"the gate closed only after %.1f ms", took]);
     if (over && why != reason_for(input)) problem([NSString stringWithFormat:@"the gate closed for reason %u", why]);
     // The input has to come in the way a person's does. Password fields hide the keyboard from
     // every program, and elsewhere we can hear it.
@@ -473,7 +475,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
         if (s->password && !strcmp(input, "letter") && !typed) problem(@"the letter never arrived in the password field");
     }
     BOOL idle = s->work == PRESSING && !silent && !early && !busy_at(start, from);
-    return idle || too_long ? -1 : took;
+    return idle ? -1 : took;
 }
 
 static int compare(const void *a, const void *b) {
@@ -499,17 +501,18 @@ static BOOL run_all(int only) {
         const struct Situation *s = &g_situations[n];
         int inputs = 0;
         while (s->inputs[inputs]) inputs++;
-        double took[TRIES];
-        int calls = 0, early = 0;
+        double took[TRIES], down[TRIES];
+        int calls = 0, early = 0, again = 0;
         for (int i = 0; i < TRIES; i++) @autoreleasepool {
             [g_problems removeAllObjects];
             snprintf(g_trying, sizeof g_trying, "FAILED  %s, %s, try %d: it got stuck\n", s->name, s->inputs[i % inputs], i + 1);
             alarm(60);
             took[i] = try_once(s, s->inputs[i % inputs], i, &calls);
-            // Then once more. But it can't be too busy all the time.
-            BOOL again = took[i] < 0 && ++early < TRIES;
-            if (!again) tries++;
-            if (took[i] < 0 && !again) problem(@"macOS was too busy each time");
+            down[i] = g_down_ms;
+            // Then once more. But it can't be too busy each time.
+            again = took[i] < 0 && again < 9 ? again + 1 : 0;
+            if (again) early++; else tries++;
+            if (took[i] < 0 && !again) problem(@"macOS was too busy ten times in a row");
             if (g_problems.count) failed++;
             for (NSString *p in g_problems) printf("FAILED  %s, %s, try %d: %s\n", s->name, s->inputs[i % inputs], i + 1, p.UTF8String);
             if (again) i--;
@@ -520,6 +523,13 @@ static BOOL run_all(int only) {
             for (int i = k; i < TRIES; i += inputs) of[count++] = took[i];
             qsort(of, count, sizeof *of, compare);
             printf("%-26s %-9s %2d tries   median %5.1f   slowest %5.1f ms\n", k ? "" : s->name, s->inputs[k], count, of[count / 2], of[count - 1]);
+        }
+        if (s->how == BRIEFLY) {
+            int brief = 0;
+            for (int i = 0; i < TRIES; i++) brief += down[i] < HIDDEN_MS;
+            qsort(down, TRIES, sizeof *down, compare);
+            printf("%-26s the key was down for %.1f to %.1f ms, and %d times for less than %d\n", "", down[0], down[TRIES - 1], brief, HIDDEN_MS);
+            if (brief < TRIES / 2) printf("FAILED  %s: too few of them were that short\n", s->name), failed++;
         }
         printf("%-26s %d calls were let through\n", "", calls);
         if (early) printf("%-26s %d more tries didn't count, because macOS was too busy\n", "", early);
