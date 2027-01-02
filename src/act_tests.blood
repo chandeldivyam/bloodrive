@@ -970,11 +970,14 @@ priv fn settings(then: Change) -> (Fake, Script) {
 }
 
 test "an app that hangs or quits doesn't pass for one in which nothing happens" {
-    for c in [(Change.Freeze(60_000), "is not responding"), (Change.Restart, "has quit")] {
+    for c in [(Change.Freeze(60_000), "is not responding", 5000u64), (Change.Restart, "has quit", 100u64)] {
         let s = settings(c.0)
         provide { std.sys.Clock.Test, Live(s.0, s.1) } {
             let p = Person {}
+            let start = ms()
             assert p.say("press {Save} expect \"Saved\"")? == "Unclear: `press #2` was sent. Notes ${c.1}."
+            // Nothing comes from an app that has quit, so there's no need to wait.
+            assert (ms() - start) / c.2 <= 1
         }
     }
     let s = settings(.Freeze(60_000))

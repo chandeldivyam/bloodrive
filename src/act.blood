@@ -338,7 +338,7 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec
         // again, we know whether they've touched anything, so it's worth looking on.
         let why = Hands.gate(run)
         let now = timer.elapsed_ms()
-        let over = now >= (if blind { WATCH_MS } else { SEEN_MS })
+        let over = now >= (if blind { WATCH_MS } else { SEEN_MS }) || lost == .Some(.NoApp)
         if why is .Some(w) {
             if w != .Silence || (over && !Hands.hears()) { return .Unclear("${stop_words(w)} `${c.short()}` had already been sent.") }
         }
