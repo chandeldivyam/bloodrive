@@ -262,6 +262,9 @@ if [ "${1:-}" = apps ]; then
     has front 'System Settings · unnamed window · everything visible' 'row "General" · selected' 'button "About"'
     screencapture -x "$out/screen.png"
     for app in textedit finder finder-list calculator notes settings; do echo "=== $app"; cat "$out/$app.txt"; done
+    # Our own windows open behind all others, and Safari's engine puts a page to sleep once another
+    # window covers it. So the next test needs these out of the way.
+    pkill -x 'TextEdit|Calculator|Notes|System Settings'
 fi
 
 # On GitHub, show the times on the run's page.
