@@ -91,7 +91,15 @@ test "after a line break, it goes on only in a new line" {
         p.look()?
         let start = ms()
         assert p.tell("type \"Ada\\nBob\"", false)? == "Worked: #2 says \"Hi\\nAda\\nBob\"."
-        assert ms() - start < 500
+        assert ms() - start < 300
+    }
+    // What was typed doesn't have to stay as it was.
+    provide { std.sys.Clock.Test, Live(writing(), Script { does: [on(body, "types (c) Ada", 5, [.Say(body, "© Ada")])] }) } {
+        let p = Person {}
+        p.look()?
+        let start = ms()
+        assert p.tell("type \"(c) Ada\\n\"", false)?.starts_with("Sent: `type \"(c) Ada\\n\"`, but #2 says \"© Ada\\n\".")
+        assert ms() - start < 2000
     }
     // macOS corrects a word once Return is pressed.
     provide { std.sys.Clock.Test, Live(writing(), Script { does: [on(body, "key return", 20, [.Say(body, "It's the\n")])] }) } {
@@ -101,7 +109,10 @@ test "after a line break, it goes on only in a new line" {
     // A line break at the end is for sending, and nothing comes after that.
     provide { std.sys.Clock.Test, Live(chatting(), Script { does: [on(body, "key return", 30, [.Say(body, ""), .Show(sent)])] }) } {
         let p = Person {}
-        assert p.say("type \"Hi\\n\"")? == "Sent: `type \"Hi\\n\"`, but #2 is empty. New since then: text \"You: Hi\"."
+        p.look()?
+        let start = ms()
+        assert p.tell("type \"Hi\\n\"", false)? == "Sent: `type \"Hi\\n\"`, but #2 is empty. New since then: text \"You: Hi\"."
+        assert ms() - start < 500
     }
     // Something was written there already.
     provide { std.sys.Clock.Test, Live(written("Hi"), Script { does: [on(body, "key return", 30, [.Say(body, "")])] }) } {
@@ -482,13 +493,14 @@ test "a field that only takes keys is typed into" {
     }
 }
 
-/// The same app, and a page with a draft. Its caret is at the start.
-priv fn composing() -> Fake {
-    let f = writing()
+/// The same app or a browser, and a page with a draft. Its carets are at the start.
+priv fn composing(browser: bool) -> Fake {
+    let f = Fake { browser, ..writing() }
     let page = f.add(1, Node { role: "AXWebArea", title: "Inbox", frame: .Some(Rect { y: 200.0, width: 800.0, height: 300.0 }) })
     let draft = f.field(page, "Draft", "Hi Ada\nThanks!")
     f.els[draft.to_u64()].node.role = "AXTextArea"
-    f.els[draft.to_u64()].selected = .Some(Span { from: 0, count: 0 })
+    let copies = f.field(page, "Copies", "1")
+    for h in [draft, copies] { f.els[h.to_u64()].selected = .Some(Span { from: 0, count: 0 }) }
     f
 }
 
@@ -513,10 +525,14 @@ test "a text can go to the end of any field" {
         }
     }
     // Pages count what's between two paragraphs in their own ways, so there, a key goes to the end.
-    provide { std.sys.Clock.Test, Live(composing(), Script { does: [on(4, "AXSelectedTextRange", 0, [.Mark(4, 0, 0)])] }) } {
-        let p = Person {}
-        assert p.say("type {Draft} \"\\nBye\"")? == "Worked: #3 says \"Hi Ada\\nThanks!\\nBye\"."
-        assert Stage.log() == ["AXFocused Draft", "key cmd+down", "key return", "types Bye"]
+    for browser in [false, true] {
+        provide { std.sys.Clock.Test, Live(composing(browser), Script { does: [on(5, "AXSelectedTextRange", 0, [.Mark(5, 0, 0)])] }) } {
+            let p = Person {}
+            assert p.say("type {Draft} \"\\nBye\"")? == "Worked: #3 says \"Hi Ada\\nThanks!\\nBye\"."
+            // A field for a number would count down.
+            assert p.say("type {Copies} \"0\"")? == "Worked: #4 says \"10\"."
+            assert Stage.log() == ["AXFocused Draft", "key cmd+down", "key return", "types Bye", "AXFocused Copies", "AXSelectedTextRange Copies", "types 0"]
+        }
     }
     // Its caret can't be moved, or it doesn't get the focus.
     for (secret, wait, says) in [(true, 0u64, "I couldn't get to the end of what's in #1."), (false, 9000, "Something else has the keyboard now.")] {
@@ -533,6 +549,21 @@ test "a text can go to the end of any field" {
         let p = Person {}
         assert p.say("type #2 \"Hi\"")? == "Sent: `type #2 \"Hi\"`, but #2 is empty. Nothing has changed in the window since."
         assert p.say("type \"Hi\"")? == "I saw no change after typing \"Hi\". Type it again?"
+    }
+}
+
+test "a password can be sent right away" {
+    let password: u32 = 4
+    let f = browsing()
+    f.els[password.to_u64()].value = words("")
+    f.focus(password)
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(password, "types secret", 5, [.Say(password, "••••••")])] }) } {
+        let p = Person {}
+        p.look()?
+        let start = ms()
+        assert p.tell("type \"secret\\n\"", false)?.starts_with("Sent: `type \"secret\\n\"`. A password field doesn't say what's in it. ")
+        assert Stage.log() == ["types secret", "key return"]
+        assert ms() - start < 300
     }
 }
 

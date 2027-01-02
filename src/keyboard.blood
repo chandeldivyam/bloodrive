@@ -163,7 +163,7 @@ priv fn misplaced(look: Look, to: Option<u32>) -> Option<str> needs { Ax } {
     if line_of(lines, to).is_none() {
         let h = now ?? return .None
         let n = Ax.read(h) ?? return .Some("I can't tell what has the keyboard.")
-        if is_backdrop(n) || !(takes_text(n) || line_of(lines, .Some(h)).is_some()) { return .None }
+        if !takes_text(n) && line_of(lines, .Some(h)).is_none() { return .None }
     }
     .Some("Something else has the keyboard now.")
 }
@@ -270,8 +270,6 @@ priv fn length_of(h: u32) -> Option<u64> needs { Ax } {
 
 priv fn selected(h: u32) -> Option<Span> needs { Ax } { Ax.range(h, c"AXSelectedTextRange") ?? .None }
 
-/// Where the next character goes. `.None` if the field doesn't say.
-priv fn caret(h: u32) -> Option<u64> needs { Ax } { .Some(selected(h)?.from) }
 
 /// What's in a field. `.None` if it doesn't say.
 priv fn content(h: u32) -> Option<str> needs { Ax } {
@@ -302,8 +300,8 @@ priv fn has_new_line(h: u32, before: str) -> bool needs { Ax, std.sys.Clock } {
     Ax.budget(TYPED_MS)
     while timer.elapsed_ms() < TYPED_MS {
         let now = plain_text(content(h) ?? return false)
-        if times_in(now, "\n") > times_in(old, "\n") && now.contains(kept) { return true }
-        if now.len() < old.len() && !now.contains(kept) { return false }
+        if times_in(now, "\n") > times_in(old, "\n") && has_part(now, kept) { return true }
+        if now.len() < old.len() && !has_part(now, kept) { return false }
         std.time.sleep(std.time.millis(LOOK_MS.to_i64()))
     }
     false
