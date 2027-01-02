@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title></title>
+<!-- A reply, as in Mail. Its window lets someone write anywhere in it: fixture.m, "letter". -->
+<body><div><br></div><div>On Friday, Eve wrote:</div><blockquote type="cite">Lunch? <a href="https://example.com/menu">The menu</a></blockquote>
+<script>
+  function log(what) {
+    const x = new XMLHttpRequest()
+    x.open('POST', '/log', false)
+    x.send(what.replaceAll('\n', '\\n'))
+  }
+  let later
+  document.addEventListener('input', () => {
+    clearTimeout(later)
+    later = setTimeout(() => log(`typed ${document.body.innerText.trimEnd()}`), 500)
+  })
+  log('ready')
+</script>

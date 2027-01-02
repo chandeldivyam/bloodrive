@@ -14,7 +14,7 @@
 // element has no such thing.
 enum { READ_OK = 0, READ_GONE = 1, READ_LATE = 2, READ_BUSY = 3, READ_UNSUPPORTED = 4, READ_FAILED = 5, READ_NOTHING = 6 };
 enum { NONE = UINT32_MAX };
-enum { FLAG_FRAME = 1, FLAG_DISABLED = 2, FLAG_SELECTED = 4, FLAG_OPEN = 8, FLAG_CLOSED = 16, FLAG_LENGTH = 32 };
+enum { FLAG_FRAME = 1, FLAG_DISABLED = 2, FLAG_SELECTED = 4, FLAG_OPEN = 8, FLAG_CLOSED = 16, FLAG_LENGTH = 32, FLAG_WRITABLE = 64 };
 enum { VALUE_TEXT = 0, VALUE_NUMBER = 1 };
 
 // What bd_read reports besides text. Matches `Facts` in src/mac.blood.
@@ -547,6 +547,21 @@ int32_t bd_search(uint32_t h, uint32_t *out, size_t most, uint32_t *count) {
     }
 }
 
+// Whether someone can write anywhere in a page, as in a new message in Mail. A page whose body can be
+// edited says that, too, but then there's a text box right inside it.
+static int32_t is_writable(AXUIElementRef page, BOOL *out) {
+    Boolean can = false;
+    AXError error = AXUIElementIsAttributeSettable(page, kAXValueAttribute, &can);
+    if (error != kAXErrorSuccess || !can) return is_none(error) || error == kAXErrorSuccess ? READ_OK : status(error);
+    CFArrayRef first = NULL;
+    error = AXUIElementCopyAttributeValues(page, kAXChildrenAttribute, 0, 1, &first);
+    NSArray *inside = CFBridgingRelease(first);
+    CFTypeRef role = NULL;
+    if (error == kAXErrorSuccess && inside.count) error = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)inside[0], kAXRoleAttribute, &role);
+    *out = ![CFBridgingRelease(role) isEqual:@"AXTextArea"];
+    return is_none(error) || error == kAXErrorSuccess ? READ_OK : status(error);
+}
+
 // What an element is and what it's called. Its value is a separate call, because only
 // some elements have one and it can be very long.
 int32_t bd_read(uint32_t h, BDFacts *out, uint8_t *text, size_t cap) {
@@ -595,8 +610,24 @@ int32_t bd_read(uint32_t h, BDFacts *out, uint8_t *text, size_t cap) {
         }
         out->parent = number_of(v[11]);
         if ([v[12] isKindOfClass:NSNumber.class]) out->level = (uint32_t)MAX([v[12] intValue], 0);
+        if ([v[0] isEqual:@"AXWebArea"]) {
+            BOOL writable = NO;
+            int32_t code = is_writable(e, &writable);
+            if (code != READ_OK) return code;
+            if (writable) out->flags |= FLAG_WRITABLE;
+        }
         return READ_OK;
     }
+}
+
+// All that's written in a page. Its value says nothing of that.
+static int32_t page_text(AXUIElementRef e, id *out) {
+    CFTypeRef all = NULL, text = NULL;
+    AXError error = AXUIElementCopyParameterizedAttributeValue(e, CFSTR("AXTextMarkerRangeForUIElement"), e, &all);
+    id range = CFBridgingRelease(all);
+    if (error == kAXErrorSuccess) error = AXUIElementCopyParameterizedAttributeValue(e, CFSTR("AXStringForTextMarkerRange"), (__bridge CFTypeRef)range, &text);
+    *out = CFBridgingRelease(text);
+    return status(error);
 }
 
 // An element's value, and whether it's text or a number. `spoken` is where the text ends and
@@ -607,11 +638,15 @@ int32_t bd_value(uint32_t h, uint32_t *kind, double *number, uint8_t *text, size
         if (!e) return READ_LATE;
         CFArrayRef found = NULL;
         AXError error = AXUIElementCopyMultipleAttributeValues(e,
-            (__bridge CFArrayRef)@[@"AXValue", @"AXValueDescription"], 0, &found);
+            (__bridge CFArrayRef)@[@"AXValue", @"AXValueDescription", @"AXRole"], 0, &found);
         NSArray *v = CFBridgingRelease(found);
         if (error != kAXErrorSuccess) return status(error);
-        if (v.count != 2) return READ_FAILED;
+        if (v.count != 3) return READ_FAILED;
         id value = v[0];
+        if ([v[2] isEqual:@"AXWebArea"]) {
+            int32_t code = page_text(e, &value);
+            if (code != READ_OK) return code;
+        }
         error = error_in(value);
         // Having no value isn't the same as having an empty one.
         if (error != kAXErrorSuccess) return is_none(error) ? READ_NOTHING : status(error);

@@ -133,7 +133,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let goal: Goal = .Nothing
     let what = c.what.clone()
     // In a browser's address bar, nobody goes on at the end of the old address.
-    if look.browser && !in_page { if c.what is .Type(text) { what = .Put(text.clone()) } }
+    if look.browser && !in_page && !s.node.written_page { if c.what is .Type(text) { what = .Put(text.clone()) } }
     match what {
         .Press => {
             // Pages can have rows that do more than get selected.
@@ -177,7 +177,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
             if l.kind != "popup" {
                 // In Safari, a password field takes only what's typed. And an address bar shows
                 // what it was told, but goes somewhere else.
-                let typed_only = if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { look.browser }
+                let typed_only = s.node.written_page || (if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { look.browser })
                 if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? {
                     way = .TypeOver(text.clone())
                     // That's for sending it, and then the field can say anything.

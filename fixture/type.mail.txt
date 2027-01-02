@@ -1,0 +1,17 @@
+# What comes of typing into a page that someone can write in as a whole, like a message in Mail.
+# scripts/act.py explains the format.
+
+# It goes where the caret is. In a reply, that's above what it answers.
+> type "Sure!\n\nAda"
+Worked: {message body} says "Sure!\n\nAda\nOn Friday, Eve wrote:\nLunch? The menu".
+~ typed Sure!\n\nAda\nOn Friday, Eve wrote:\nLunch? The menu
+
+# Or to the end.
+> type {message body} "\nI'll bring cake."
+Worked: {message body} says "Sure!\n\nAda\nOn Friday, Eve wrote:\nLunch? The menu\nI'll bring cake.".
+~ typed Sure!\n\nAda\nOn Friday, Eve wrote:\nLunch? The menu\nI'll bring cake.
+
+# Or in place of all of it.
+> set {message body} "No, sorry."
+Worked: {message body} says "No, sorry.".
+~ typed No, sorry.

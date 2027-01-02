@@ -18,6 +18,8 @@ pub struct Node {
     level: u32 = 0
     /// How long the text in a field is.
     characters: Option<u64> = .None
+    /// A whole page that someone can write in, such as a new message in Mail. Its role is that of a text box.
+    written_page: bool = false
     /// The element around this one, if we've come across it.
     parent: Option<u32> = .None
 }

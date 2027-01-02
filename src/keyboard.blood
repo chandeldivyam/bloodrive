@@ -216,7 +216,14 @@ priv fn type_over(look: Look, p: Plan, run: u32, h: u32, whole: str) -> u32 need
     let sends = text.ends_with("\n")
     if sends { text = text[..text.len() - 1].clone() }
     let all = Span { from: 0, count: length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." } }
-    if all.count > 0 && !select(look, run, h, all)? { fail Refused { why: "I couldn't select what's in ${p.label}." } }
+    if all.count > 0 {
+        // A page that someone can write in doesn't say what's selected.
+        if look.seen[p.target].node.written_page {
+            let (place, held) = Ax.layout().press(Chord { key: "a", command: true }) ?? fail Refused { why: "This keyboard has no key for cmd+a." }
+            if stopped(Hands.key(run, place, held)) is .Some(why) { fail Refused { why: stop_words(why) } }
+        }
+        else if !select(look, run, h, all)? { fail Refused { why: "I couldn't select what's in ${p.label}." } }
+    }
     let t = typing(h, text)
     let last = if text.is_empty() { Hands.key(run, DELETE_KEY, 0) } else { type_out(look, run, h, text)? }
     if stopped(last) is .Some(why) { fail Refused { why: stop_words(why) } }
@@ -238,8 +245,9 @@ priv fn type_over(look: Look, p: Plan, run: u32, h: u32, whole: str) -> u32 need
 
 /// Puts the caret at the end of what's in field `h`.
 priv fn to_end(look: Look, p: Plan, run: u32, h: u32) needs { Ax, Hands, std.sys.Clock } fails { Refused } {
-    // Pages count the characters between two paragraphs in several ways. There, cmd+down always gets there.
-    if p.pins.in_page && p.kind == "text box" {
+    // Pages count the characters between two paragraphs in several ways, or not at all. There, cmd+down
+    // always gets there.
+    if (p.pins.in_page && p.kind == "text box") || look.seen[p.target].node.written_page {
         if stopped(Hands.key(run, DOWN_KEY, COMMAND)) is .Some(why) { fail Refused { why: stop_words(why) } }
         return
     }
