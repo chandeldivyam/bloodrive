@@ -99,6 +99,8 @@ priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut t
     Ax.budget(CHECK_MS)
     let keys = c.what is .Type(_) | .Key(_)
     let p = if keys { plan_keys(shown, c)? } else { plan(shown, c)? }
+    // In our own terminal, they would end up in the next command.
+    if p.pins.keys && Ax.holds_us(shown.look.app.pid) { fail Refused { why: "I'm running in ${inert(shown.look.app.name, MOST_NAME)} myself, so I press no keys there." } }
     // Filling in the same text again, or picking the same row or choice, does no harm.
     let again = if c.what is .Key(k) { !k.is_harmless() } else { p.way is .Press | .Type(_) }
     let press: Option<Press> = if again { .Some(press_on(shown.look, p.target, p.name, if keys { c.what.clone() } else { .Press })) } else { .None }
@@ -174,7 +176,6 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
                 // what it was told, but goes somewhere else.
                 let typed_only = if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { look.browser }
                 if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? {
-                    if Ax.holds_us(look.app.pid) { fail Refused { why: "$label can only be typed into, and I'm running in that app myself." } }
                     way = .TypeOver(text.clone())
                 }
                 else { way = .Fill(text.clone()) }
@@ -684,7 +685,7 @@ priv fn sent(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> Do
     Ax.budget(CHECK_MS)
     let out = "`${c.short()}`"
     let h = shown.seen[p.target].handle
-    if p.kind == "password field" { out.push(". A password field doesn't say what's in it.") }
+    if p.kind == "password field" && c.what is .Put(_) | .Type(_) { out.push(". A password field doesn't say what's in it.") }
     else if p.goal is .Nothing { out.push(".") }
     else {
         match try got.target(h) {

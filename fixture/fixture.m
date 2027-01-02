@@ -89,7 +89,7 @@ static void did(NSString *what) {
     // How often it has changed.
     f.tag++;
     NSInteger now = f.tag;
-    after(200, ^{ if (f.tag == now) did([NSString stringWithFormat:@"typed %@ = %@", name, f.stringValue]); });
+    after(500, ^{ if (f.tag == now) did([NSString stringWithFormat:@"typed %@ = %@", name, f.stringValue]); });
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { (void)table; return ROWS; }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {

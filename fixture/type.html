@@ -29,7 +29,7 @@
   const later = new Map()
   addEventListener('input', ({ target }) => {
     clearTimeout(later.get(target))
-    later.set(target, setTimeout(() => log(`typed ${name(target)} = ${text(target)}`), 200))
+    later.set(target, setTimeout(() => log(`typed ${name(target)} = ${text(target)}`), 500))
   }, true)
 
   // In a chat, Return sends.
