@@ -74,6 +74,7 @@ int main(void) {
             expect("it's closed when that was noticed", (uint32_t)(g_gate.closed / NSEC_PER_MSEC), (uint32_t)g_ms);
             listen_once();
             expect("the old run, with the listener back", try_call(run), STOP_SILENCE);
+            expect("we hear again", (uint32_t)bd_hears(), 1);
             uint32_t next = begin();
             expect("the old run, with a new one on", try_call(run), STOP_ENDED);
             expect("the new run", try_call(next), OPEN);
@@ -84,6 +85,7 @@ int main(void) {
         g_hears = NO;
         for (int i = 0; i < 11; i++) { g_ms += 5; listen_once(); }
         expect("macOS switches us off", try_call(run), STOP_SILENCE);
+        expect("we don't hear then", (uint32_t)bd_hears(), 0);
         expect("no run begins without a tap", begin(), 0);
         g_hears = YES;
 
@@ -127,6 +129,16 @@ int main(void) {
         hear(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft));
         expect("the first reason stays", try_call(run), STOP_KEY);
         expect("and so does its time", g_gate.closed == closed, 1);
+
+        // A click that happened during the silence, and only arrives after it.
+        run = begin();
+        g_ms += 60;
+        watch_once();
+        closed = g_gate.closed;
+        g_ms += 60;
+        hear(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft));
+        expect("a click that arrives late", try_call(run), STOP_CLICK);
+        expect("the gate was closed already", g_gate.closed == closed, 1);
 
         if (!g_failed) puts("ok: the gate");
         return g_failed;

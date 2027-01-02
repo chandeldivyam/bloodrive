@@ -31,6 +31,7 @@ typedef struct {
 // A window on screen. Matches `Window` in src/mac.blood.
 typedef struct {
     double x, y, width, height;
+    double alpha;  // from 1, which is opaque, to 0
     uint32_t number;
     int32_t layer;
 } BDWindow;
@@ -202,6 +203,20 @@ int32_t bd_has(int32_t pid, const char *pattern) {
         if (glob([folder stringByAppendingFormat:@"/%s", pattern].fileSystemRepresentation, 0, NULL, &found) != 0) return 0;
         globfree(&found);
         return 1;
+    }
+}
+
+// Whether the app is a browser, which means that macOS can open web pages with it.
+int32_t bd_browses(int32_t pid) {
+    @autoreleasepool {
+        NSURL *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleURL;
+        NSArray *kinds = app ? [NSBundle bundleWithURL:app].infoDictionary[@"CFBundleURLTypes"] : nil;
+        if (![kinds isKindOfClass:NSArray.class]) return 0;
+        for (NSDictionary *kind in kinds) {
+            NSArray *schemes = [kind isKindOfClass:NSDictionary.class] ? kind[@"CFBundleURLSchemes"] : nil;
+            if ([schemes isKindOfClass:NSArray.class] && [schemes containsObject:@"https"]) return 1;
+        }
+        return 0;
     }
 }
 
@@ -423,7 +438,7 @@ uint32_t bd_windows(BDWindow *out, size_t most) {
             CGRect at = CGRectZero;
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge id)kCGWindowBounds], &at);
             out[count++] = (BDWindow){ at.origin.x, at.origin.y, at.size.width, at.size.height,
-                n.unsignedIntValue, [w[(__bridge id)kCGWindowLayer] intValue] };
+                [w[(__bridge id)kCGWindowAlpha] doubleValue], n.unsignedIntValue, [w[(__bridge id)kCGWindowLayer] intValue] };
         }
         owners = now;
         return count;

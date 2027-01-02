@@ -1,13 +1,13 @@
 # What comes of each command with an alert open. An alert can take clicks and keys, so this is
 # only for a virtual Mac. scripts/act.py explains the format.
 > press {Cancel} expect no "Delete this project?"
-Worked: the window with "Delete this project?" closed.
+Worked: the dialog with "Delete this project?" closed.
 ~ choose Cancel
 
 # The app only answers this press once the alert is closed.
 > press {Share this project} expect "Delete this project?"
-Worked: a window opened, "Delete this project?".
+Worked: a dialog opened, "Delete this project?".
 ~ press Share this project
 > press {Delete} expect no "Delete this project?"
-Worked: the window with "Delete this project?" closed.
+Worked: the dialog with "Delete this project?" closed.
 ~ choose Delete

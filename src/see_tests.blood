@@ -10,6 +10,7 @@ priv struct Fake {
     broken: bool = false
     /// It's built on Chromium, like Chrome.
     chromium: bool = false
+    browser: bool = false
     /// Its web pages can list what's visible.
     searches: bool = true
     /// Its web pages answer only after this many milliseconds.
@@ -127,6 +128,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
     fn front() -> i32 { 7 }
     fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: f.started, name: "Notes" }) } else { .None } }
     fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
+    fn browses(_pid: i32) -> bool { f.browser }
     fn budget(_ms: u64) {}
     fn late() -> bool { f.is_frozen() || f.is_stuck() }
     fn turn_on(_name: std.ffi.CStr) -> Option<u64> fails { AxError } {
@@ -1234,6 +1236,9 @@ test "an open menu is listed without what's behind it" {
     // The submenu has a window of its own, and it's the first one.
     f.shown = in_front(101, inner)
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})? == wanted }
+    // Something was chosen, so it fades away.
+    f.shown[0].alpha = 0.9
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.starts_with("Notes · window \"Main\"") }
     // Something else on that layer isn't a menu.
     f.shown = in_front(101, Rect { x: 600.0, y: 300.0, width: 10.0, height: 10.0 })
     provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.starts_with("Notes · window \"Main\"") }

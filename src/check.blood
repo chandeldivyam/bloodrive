@@ -10,6 +10,8 @@ pub struct Pins {
     /// It's a page in Chromium, which answers some questions with a guess, before the page has
     /// seen the press or was asked what lies on top.
     guesses: bool
+    /// What counts is between these elements: everything, or a page in a browser.
+    from: u64, to: u64
     pins: Vec<Pin>
 }
 
@@ -28,14 +30,17 @@ pub const CHECK_MS: u64 = 500
 /// `whom`, that's only what says this name, what's selected, the window and the page.
 pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<str>) -> Pins needs { Ax } fails { Refused } {
     let pins: Vec<Pin> = []
-    for i in 0..look.seen.len() {
+    let page = page_browsed(look, target)
+    let from = page ?? 0
+    let to = look.end(from)
+    for i in from..to {
         let apart = look.entry(i).is_none() && !is_other_choice(look, i, target)
-        let always = i == 0 || look.seen[i].node.role == "AXWebArea" || look.is_in(i, target) || is_beside(look, i, target) || is_chosen(look, i)
+        let always = i == from || look.seen[i].node.role == "AXWebArea" || look.is_in(i, target) || is_beside(look, i, target) || is_chosen(look, i)
         if always || (whom.is_none() && apart) { pins.push(Pin { i }) }
     }
     if whom is .Some(name) {
         let wanted = tidy(name)
-        let found = has_part(look.window, wanted)
+        let found = has_part(if page.is_some() { name_of(look.seen[from]) } else { look.window }, wanted)
         let place: Map<u32, u64> = Map.new()
         for i in 0..look.seen.len() { place.insert(look.seen[i].handle, i) }
         let at = [place.get(l.handle ?? 0) ?? 0 for l in lines]
@@ -43,7 +48,7 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
             let i = at[k]
             // What's typed in the field isn't about whom it's for.
             let value = if look.is_in(i, target) { "" } else { tidy(text_of(look.seen[i])) }
-            if i == 0 || !(has_part(lines[k].name, wanted) || has_part(value, wanted)) { continue }
+            if i <= from || i >= to || !(has_part(lines[k].name, wanted) || has_part(value, wanted)) { continue }
             if look.entry(i).is_some() || look.is_in(i, target) {
                 if look.is_in(i, target) || is_beside(look, i, target) || is_chosen(look, i) { found = true }
                 continue
@@ -61,10 +66,22 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
     for n in 0..pins.len() {
         let i = pins[n].i
         let name = names.get(look.seen[i].handle) ?? ""
-        pins[n].called = if i == target { label.clone() } else if i == 0 { "The window" } else if name.is_empty() { called_now(look.seen[i]) } else { quoted(name, MOST_NAME) }
+        pins[n].called = if i == target { label.clone() } else if i == 0 { "The window" } else if look.seen[i].node.role == "AXWebArea" { "The page" } else if name.is_empty() { called_now(look.seen[i]) } else { quoted(name, MOST_NAME) }
     }
     let in_page = page_around(look, target).is_some()
-    Pins { target, label: label.clone(), in_page, guesses: in_page && Ax.has(look.app.pid, CHROMIUM), pins }
+    Pins { target, label: label.clone(), in_page, guesses: in_page && Ax.has(look.app.pid, CHROMIUM), from, to, pins }
+}
+
+/// The page that element `i` is on, if it's from the web and in a browser. What's around it is
+/// the browser's own then, and changes by itself: Chrome adds "Audio playing" or how much
+/// memory it takes to the name of a tab, and to the title of the window. Elsewhere, what's
+/// around a page can tell whose it is, as with an email.
+priv fn page_browsed(look: Look, i: u64) -> Option<u64> needs { Ax } {
+    let page = page_around(look, i) ?? return .None
+    // Of several around each other, the outermost.
+    while page_around(look, look.seen[page].parent) is .Some(outer) { page = outer }
+    let address = look.seen[page].address
+    if (address.starts_with("https://") || address.starts_with("http://")) && Ax.browses(look.app.pid) { .Some(page) } else { .None }
 }
 
 /// Whether element `i` belongs to the same entry of a list as the target, such as its row.
@@ -92,27 +109,42 @@ priv fn says_it(s: Seen, wanted: str) -> bool { has_part(name_of(s), wanted) || 
 /// Asks the app again about everything in `pins`, right before a call. If that's for a choice,
 /// its menu may have opened since, and may cover the target.
 pub fn check(look: Look, p: Pins, choice: Option<Choice>) needs { Ax, std.sys.Clock } fails { Refused } {
-    let timer = std.time.Timer.start()
-    Ax.budget(CHECK_MS)
-    // Chromium asks its page now, and has the answer once we get to `check_place`.
-    let asked = spot_in(in_sight(look, p.target), SPOTS[0])
-    if p.guesses { let _ = found_at(asked) }
     let app = inert(look.app.name, MOST_NAME)
     let .Some(now) = Ax.app(look.app.pid) else { fail Refused { why: "$app has quit." } }
     if now.started != look.app.started { fail Refused { why: "$app has been restarted." } }
+    let part = in_sight(look, p.target)
+    // A menu that fades away still lies over what's behind it.
+    let fading = std.time.Timer.start()
+    while choice.is_none() && fades_over(part) && fading.elapsed_ms() < FADE_MS { std.time.sleep(std.time.millis(5)) }
+    let timer = std.time.Timer.start()
+    Ax.budget(CHECK_MS)
+    // Chromium asks its page now, and has the answer once we get to `check_place`.
+    let asked = spot_in(part, SPOTS[0])
+    if p.guesses { let _ = found_at(asked) }
     for w in Ax.windows() {
         if look.shown.contains(w.number) { continue }
-        if choice is .Some(c) { if w.number == c.window.number { continue } }
+        if choice is .Some(c) { if w.number == c.window.number { if w.is_menu() { continue }; fail Refused { why: CLOSED } } }
         fail Refused { why: "$app has opened another window." }
     }
-    if look.behind is .Some(h) {
+    if p.from > 0 {
+        let page = look.seen[p.from]
+        let title = name_of(ask(page.handle, "The page")?)
+        if title != name_of(page) { fail Refused { why: "The page is called ${quoted(title, MOST_NAME)} now." } }
+    } else if look.behind is .Some(h) {
         let window = ask(h, "The window")?
         if title_of(window.node) != look.window { fail Refused { why: "The window is called ${quoted(title_of(window.node), MOST_NAME)} now." } }
     }
-    for x in p.pins { check_one(look, p, x)? }
-    for s in look.seen { check_selection(look, s)? }
+    for x in p.pins { check_one(look, p, x, choice.is_some())? }
+    for i in p.from..p.to { check_selection(look, look.seen[i])? }
     check_entry(look, p)?
     if choice is .Some(c) { check_choice(c)? } else { check_place(look, p, asked, timer)? }
+}
+
+/// How long to wait for a menu that fades away. That took macOS up to 0.37 s.
+priv const FADE_MS: u64 = 500
+
+priv fn fades_over(part: Rect) -> bool needs { Ax } {
+    Ax.windows().any({ w => w.layer == MENUS && !w.is_menu() && !w.frame.within(part).is_empty() })
 }
 
 /// Reads an element again, or says that it's gone.
@@ -120,7 +152,8 @@ pub fn ask(h: u32, what: str) -> Seen needs { Ax } fails { Refused } {
     ask_again(h) catch { e => fail Refused { why: if e == .Gone { "$what is gone." } else { "$what doesn't answer." } } }
 }
 
-priv fn check_one(look: Look, p: Pins, x: Pin) needs { Ax } fails { Refused } {
+/// `opened` means that the target is a popup that was pressed.
+priv fn check_one(look: Look, p: Pins, x: Pin, opened: bool) needs { Ax } fails { Refused } {
     let was = look.seen[x.i]
     let what = x.called
     // Most of what's only there for layout says nothing. Only the target has to be there.
@@ -133,7 +166,7 @@ priv fn check_one(look: Look, p: Pins, x: Pin) needs { Ax } fails { Refused } {
     if change(was, now) is .Some(how) { fail Refused { why: "$what $how now." } }
     if x.i == p.target {
         if now.node.disabled { fail Refused { why: "$what is disabled." } }
-        if was.node.open != now.node.open { fail Refused { why: "$what is ${if now.node.open == .Some(true) { "open" } else { "closed" }} now." } }
+        if !opened && was.node.open != now.node.open { fail Refused { why: "$what is ${if now.node.open == .Some(true) { "open" } else { "closed" }} now." } }
     }
     if was.node.role == "AXWebArea" {
         let address = Ax.address(was.handle) catch { _ => fail Refused { why: "The page doesn't answer." } }

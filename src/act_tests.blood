@@ -2,26 +2,28 @@ namespace bloodrive
 
 /// What the app does, this many milliseconds after something is done to element `to`. `what`
 /// is the action, or the attribute that's set. With "read", it's once we've looked at it.
-priv struct Reaction { to: u32, what: str, after: u64, then: Vec<Change> }
+pub struct Reaction { to: u32, what: str, after: u64, then: Vec<Change> }
 
-priv enum Change {
+pub enum Change {
     Show(u32), Hide(u32), Disable(u32)
     /// It's called this, or says this, now.
     Say(u32, str)
     /// It's on or off now.
     Turn(u32, f64)
+    /// It says that it's open now, or closed.
+    Open(u32, bool)
     Select(u32), Deselect(u32), Focus(u32)
     /// It's inside another element now.
     Move(u32, u32)
     /// It shows another page now.
     Visit(u32, str)
-    /// A window with this number comes up, at this layer, or goes away.
-    Window(u32, i32), Close(u32)
+    /// A window with this number comes up, at this layer, fades, or goes away.
+    Window(u32, i32), Fade(u32), Close(u32)
     Restart
 }
 
 /// How the app and the person behave while someone uses the app.
-priv struct Script {
+pub struct Script {
     does: Vec<Reaction> = []
     /// How long the app takes to answer a call.
     slow: u64 = 0
@@ -30,6 +32,8 @@ priv struct Script {
     page: Option<u64> = .None
     /// The person holds a key down until then, and touches something at that time.
     held: u64 = 0, touch: Option<(u64, Stop)> = .None
+    /// We can't hear the person from the first time to the second.
+    deaf: Option<(u64, u64)> = .None
 }
 
 /// The app while it's being used. `log` is what reached it.
@@ -46,7 +50,7 @@ priv struct Due { at: u64, change: Change }
 @derive(Copy)
 priv struct Made { at: u64, refused: Option<Stop> }
 
-priv fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+pub fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
 priv fn Running.settle(mut r: Running, now: u64) {
     for d in r.due.clone() { if d.at <= now { r.apply(d.change) } }
@@ -60,12 +64,14 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Disable(h) => r.f.els[h.to_u64()].node.disabled = true
         .Say(h, text) => r.f.say(h, text)
         .Turn(h, n) => r.f.els[h.to_u64()].value = .Number(n)
+        .Open(h, open) => r.f.els[h.to_u64()].node.open = .Some(open)
         .Select(h) => r.f.els[h.to_u64()].node.selected = true
         .Deselect(h) => r.f.els[h.to_u64()].node.selected = false
         .Focus(h) => r.f.focus(h)
         .Move(h, to) => r.f.els[h.to_u64()].within = to
         .Visit(h, address) => r.f.els[h.to_u64()].address = address.clone()
         .Window(number, layer) => r.f.shown.push(OnScreen { number, layer, frame: Rect { width: 300.0, height: 200.0 } })
+        .Fade(number) => for i in 0..r.f.shown.len() { if r.f.shown[i].number == number { r.f.shown[i].alpha = 0.5 } }
         .Close(number) => r.f.shown.retain({ w => w.number != number })
         .Restart => r.f.started += 1
     }
@@ -113,9 +119,14 @@ priv fn Running.react(mut r: Running, h: u32, what: str, now: u64) {
 
 priv fn Running.gate(r: Running, run: u32, now: u64) -> Option<Stop> {
     if r.over || run != r.runs { return .Some(.Ended) }
-    if r.script.touch is .Some(t) { if now >= t.0 { return .Some(t.1) } }
+    // What's touched while we can't hear it arrives after that.
+    let hears = r.script.hears(now)
+    if r.script.touch is .Some(t) { if now >= t.0 && hears { return .Some(t.1) } }
+    if r.script.deaf is .Some(d) { if now >= d.0 { return .Some(.Silence) } }
     .None
 }
+
+priv fn Script.hears(s: Script, now: u64) -> bool { if s.deaf is .Some(d) { now < d.0 || now >= d.1 } else { true } }
 
 priv fn started(f: Fake, script: Script) -> std.sync.Shared<std.sync.Mutex<Running>> {
     std.sync.Shared.new_mutex<Running>(Running { f: f.clone(), script: script.clone() })
@@ -133,16 +144,16 @@ priv fn send_in(state: std.sync.Shared<std.sync.Mutex<Running>>, run: u32, h: u3
 }
 
 /// For tests to see what reached the app, and to change it.
-priv service Stage {
+pub service Stage {
     fn log() -> Vec<str>
     fn change(c: Change)
 }
 
-priv layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.sys.Clock } {
+pub layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.sys.Clock } {
     let state: std.sync.Shared<std.sync.Mutex<Running>> = started(f, script)
     fn log() -> Vec<str> { std.sync.Shared.with_mutex<Running, Vec<str>>(state, { mut r => r.log.clone() }) }
     fn change(c: Change) { std.sync.Shared.with_mutex<Running, ()>(state, { mut r => r.apply(c) }) }
-    fn forget() {}
+    fn forget() { std.sync.Shared.with_mutex<Running, ()>(state, { mut r => r.log.push("forgets what was typed") }) }
     fn listen() -> bool { true }
     fn begin(wait_ms: u64) -> Option<u32> {
         let now = ms()
@@ -155,6 +166,10 @@ priv layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std
     fn gate(run: u32) -> Option<Stop> {
         let now = ms()
         std.sync.Shared.with_mutex<Running, Option<Stop>>(state, { mut r => r.gate(run, now) })
+    }
+    fn hears() -> bool {
+        let now = ms()
+        std.sync.Shared.with_mutex<Running, bool>(state, { mut r => r.script.hears(now) })
     }
     fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 { send_in(state, run, h, action.to_str() ?? "", "") }
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, _on: bool) -> u32 { send_in(state, run, h, name.to_str() ?? "", "") }
@@ -173,6 +188,7 @@ priv layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std
     fn front() -> i32 { 7 }
     fn app(pid: i32) -> Option<App> { let f = now_in(state); provide { Ax.Fake(f) } { Ax.app(pid) } }
     fn has(pid: i32, pattern: std.ffi.CStr) -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.has(pid, pattern) } }
+    fn browses(pid: i32) -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.browses(pid) } }
     fn budget(_ms: u64) {}
     fn late() -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.late() } }
     fn turn_on(name: std.ffi.CStr) -> Option<u64> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.turn_on(name)? } }
@@ -245,14 +261,14 @@ priv fn Person.say(mut p: Person, line: str) -> str needs { Ax, Hands, std.sys.C
 }
 
 /// Something that can be pressed.
-priv fn Fake.pressable(mut f: Fake, within: u32, role: str, title: str) -> u32 {
+pub fn Fake.pressable(mut f: Fake, within: u32, role: str, title: str) -> u32 {
     let h = f.titled(within, role, title)
     f.els[h.to_u64()].can.push("AXPress")
     h
 }
 
 /// A field that can be filled in.
-priv fn Fake.field(mut f: Fake, within: u32, title: str, text: str) -> u32 {
+pub fn Fake.field(mut f: Fake, within: u32, title: str, text: str) -> u32 {
     let h = f.valued(within, "AXTextField", title, words(text))
     f.els[h.to_u64()].can = ["AXFocused", "AXValue"]
     h
@@ -260,10 +276,10 @@ priv fn Fake.field(mut f: Fake, within: u32, title: str, text: str) -> u32 {
 
 priv fn Fake.hide(mut f: Fake, h: u32) -> u32 { f.els[h.to_u64()].gone = true; h }
 
-priv fn on(to: u32, what: str, after: u64, move then: Vec<Change>) -> Reaction { Reaction { to, what: what.clone(), after, then } }
+pub fn on(to: u32, what: str, after: u64, move then: Vec<Change>) -> Reaction { Reaction { to, what: what.clone(), after, then } }
 
 /// A window on screen, which every app needs to notice another one.
-priv fn using(title: str) -> Fake { Fake { shown: [OnScreen { number: 1, frame: Rect { width: 800.0, height: 600.0 } }], ..app_with(title) } }
+pub fn using(title: str) -> Fake { Fake { shown: [OnScreen { number: 1, frame: Rect { width: 800.0, height: 600.0 } }], ..app_with(title) } }
 
 test "a press has worked once what it should bring up has come" {
     let f = using("Projects")
@@ -452,6 +468,32 @@ test "touching anything closes the gate, and it says what was sent before" {
     }
 }
 
+test "if it can't hear the person for a moment, nothing more goes out, but it looks on" {
+    let f = using("Notes")
+    let save = f.pressable(1, "AXButton", "Save")
+    f.field(1, "Note", "")
+    let status = f.text(1, "Draft")
+    let does: Vec<Reaction> = [on(save, "AXPress", 100, [.Say(status, "Saved")])]
+    let cases: [(Option<(u64, u64)>, Option<(u64, Stop)>, str); 4] = [
+        (.Some((60, 200)), .None, "Worked: \"Saved\" appeared.")
+        // What was touched meanwhile only turns up now.
+        (.Some((60, 200)), .Some((90, .Click)), "Unclear: Stopped, because you clicked. `press #1` had already been sent.")
+        (.Some((60, 90_000)), .None, "Unclear: Stopped, because I couldn't tell any more whether you touch anything. `press #1` had already been sent.")
+        (.Some((0, 200)), .None, "Not sent: Stopped, because I couldn't tell any more whether you touch anything.")
+    ]
+    for c in cases {
+        provide { std.sys.Clock.Test, Live(f, Script { does: does.clone(), deaf: c.0, touch: c.1 }) } {
+            let p = Person {}
+            assert p.say("press {Save} expect \"Saved\"")? == c.2
+        }
+    }
+    provide { std.sys.Clock.Test, Live(f, Script { slow: 200, deaf: .Some((100, 150)) }) } {
+        let p = Person {}
+        assert p.say("set {Note} \"Hi\"")? == "Unclear: #2 got the focus, but the text wasn't sent. Stopped, because I couldn't tell any more whether you touch anything."
+        assert Stage.log() == ["AXFocused Note"]
+    }
+}
+
 test "what may have worked isn't done again without a yes" {
     let f = using("Chat")
     let send = f.pressable(1, "AXButton", "Send")
@@ -633,13 +675,27 @@ priv const OTHER_MENU: u32 = 8
 priv fn opens(after: u64) -> Reaction { on(SIZE, "AXPress", after, [.Show(MENU), .Window(5, 101)]) }
 
 test "a popup opens, and the choice gets picked" {
-    let picks = on(LARGE, "AXPress", 20, [.Hide(MENU), .Close(5), .Say(SIZE, "Large")])
-    provide { std.sys.Clock.Test, Live(with_popup(), Script { does: [opens(40), picks] }) } {
+    let fades = on(LARGE, "AXPress", 220, [.Fade(5)])
+    let picks = on(LARGE, "AXPress", 320, [.Say(SIZE, "Large")])
+    let closes = on(LARGE, "AXPress", 530, [.Hide(MENU), .Close(5)])
+    provide { std.sys.Clock.Test, Live(with_popup(), Script { does: [opens(40), fades, picks, closes] }) } {
         let p = Person {}
         assert p.say("set {Size} \"Medium\"")? == "Not sent: #2 already says that."
         // Small letters will do if there's only one such choice.
         assert p.say("set {Size} \"large\"")? == "Worked: #2 says \"Large\"."
         assert Stage.log() == ["AXPress Size", "AXPress Large"]
+        // The menu is still fading, but what counts now is the window.
+        assert ms() < 530
+        assert p.say("press {Size} expect \"Large\"")? == "Worked: a menu opened, \"Large\"."
+    }
+    // In a browser, the popup says whether it's open, and says everything once the menu is gone.
+    let opens = on(SIZE, "AXPress", 40, [.Show(MENU), .Window(5, 101), .Open(SIZE, true)])
+    let done = on(LARGE, "AXPress", 510, [.Hide(MENU), .Close(5), .Open(SIZE, false), .Say(SIZE, "Large")])
+    let web = with_popup()
+    web.els[SIZE.to_u64()].node.open = .Some(false)
+    provide { std.sys.Clock.Test, Live(web, Script { does: [opens, done] }) } {
+        let p = Person {}
+        assert p.say("set {Size} \"Large\"")? == "Worked: #2 says \"Large\"."
     }
     // One that can't be pressed has to be clicked.
     let f = with_popup()
@@ -660,6 +716,7 @@ test "nothing is chosen if the menu or anything else isn't what it should be" {
         ([opens(40), on(LARGE, "read", 0, [.Hide(MENU), .Show(OTHER_MENU)])], "Its menu has closed, or another one is open now.")
         ([opens(40), on(LARGE, "read", 0, [.Hide(MENU), .Close(5)])], "Its menu has closed, or another one is open now.")
         ([opens(40), on(SMALL, "read", 0, [.Hide(MENU), .Close(5)])], "Its menu has closed, or another one is open now.")
+        ([opens(40), on(LARGE, "read", 0, [.Fade(5)])], "Its menu has closed, or another one is open now.")
         ([opens(40), on(LARGE, "read", 0, [.Close(5), .Window(6, 101)])], "Notes has opened another window.")
         ([opens(40), on(LARGE, "read", 0, [.Say(LARGE, "Delete")])], "\"Large\" is called \"Delete\" now.")
         ([opens(40), on(LARGE, "read", 0, [.Move(LARGE, 1)])], "\"Large\" isn't in its menu any more.")
@@ -750,6 +807,46 @@ test "a browser's guess doesn't count" {
         let start = ms()
         assert p.tell("set {Gift wrap} on", false)? == "Worked: #1 is on."
         assert ms() - start < 50
+    }
+}
+
+test "what's around a page in a browser is the browser's own" {
+    let f = using("Ada - Browser")
+    let sign_in = f.pressable(1, "AXButton", "Sign In")
+    let tab = f.valued(1, "AXRadioButton", "Ada", .Number(1.0))
+    let page = f.add(1, Node { role: "AXWebArea", title: "Ada", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    f.els[page.to_u64()].address = "https://example.com/ada"
+    let email = f.text(page, "ada@example.com")
+    f.pressable(page, "AXButton", "Delete")
+    let cases: [(Change, str, str, str); 6] = [
+        (.Say(sign_in, "You"), "{Delete}", "", "\"Sign In\" is called \"You\" now.")
+        (.Say(1, "Ada - Audio playing - Browser"), "{Delete}", "", "The window is called \"Ada - Audio playing - Browser\" now.")
+        // What's on the page tells whose it is, and so do its title and its address.
+        (.Say(email, "bob@example.com"), "{Delete}", "\"ada@example.com\" says \"bob@example.com\" now.", "\"ada@example.com\" says \"bob@example.com\" now.")
+        (.Say(page, "Bob"), "{Delete}", "The page is called \"Bob\" now.", "")
+        (.Visit(page, "https://example.com/bob"), "{Delete}", "The window shows another page now.", "The window shows another page now.")
+        // The browser's buttons are about the page.
+        (.Say(email, "bob@example.com"), "{Sign In}", "\"ada@example.com\" says \"bob@example.com\" now.", "\"ada@example.com\" says \"bob@example.com\" now.")
+    ]
+    for c in cases {
+        for browser in [true, false] {
+            provide { std.sys.Clock.Test, Live(Fake { browser, ..f.clone() }, Script {}) } {
+                let p = Person {}
+                p.look()?
+                Stage.change(c.0)
+                let why = if browser { c.2 } else { c.3 }
+                let said = p.tell("press ${c.1}", false)?
+                if why.is_empty() { assert said.starts_with("Unclear: `press ") } else { assert said == "Not sent: $why" }
+            }
+        }
+    }
+    // Only a page from the web has all of it on the page.
+    f.els[page.to_u64()].address = "file:///Mail/message.html"
+    provide { std.sys.Clock.Test, Live(Fake { browser: true, ..f.clone() }, Script {}) } {
+        let p = Person {}
+        p.look()?
+        Stage.change(.Turn(tab, 0.0))
+        assert p.tell("press {Delete}", false)? == "Not sent: \"Ada\" is off now."
     }
 }
 

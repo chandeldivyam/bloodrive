@@ -17,15 +17,21 @@ the answer if it's asked for one, which is otherwise no. A line that starts with
 is only for that KIND of app. So one file fits every browser.
 
 LOG has one line for everything that happened in the app. The first one can be its pid.
+
+On a virtual Mac, macOS is sometimes too busy to hear anyone who would want to stop it. Then
+bloodrive sends nothing more, and the command is given again.
 """
 import difflib
 import http.server
+import itertools
 import os
 import re
 import select
 import subprocess
 import sys
 import time
+
+BUSY = "Stopped, because I couldn't tell any more whether you touch anything."
 
 
 def now():
@@ -59,7 +65,7 @@ class Act:
     """A session with `bloodrive act`."""
 
     def __init__(self, program, pid, log):
-        self.log, self.read = log, 0
+        self.log, self.read, self.busy = log, 0, 0
         self.p = subprocess.Popen([program, "act", "--pid", pid, "--timing"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.effects()
@@ -103,8 +109,31 @@ class Act:
         new, self.read = lines[self.read:], len(lines)
         return [line.split(" ", 1) for line in new if " " in line]
 
+    def wait_for(self, count):
+        """Waits until that much more has happened in the app, for up to 3 seconds."""
+        end, read = time.time() + 3, self.read
+        while len(self.effects()) < count and time.time() < end:
+            self.read = read
+            time.sleep(0.05)
+        self.read = read
+
     def say(self, command, answer="no"):
         """Gives a command. Returns what came of it, when that was known, and its times."""
+        for _ in range(10):
+            before = self.line(self.number((re.findall(r"\{(.*?)\}", command) + [""])[0]))
+            out = self.once(command, answer)
+            if BUSY not in out[0] or "had already been sent" in out[0]:
+                break
+            self.busy += 1
+            if "nothing was chosen" in out[0]:
+                # Its menu is open now. Choosing what was chosen before closes it again.
+                chosen = re.search(r'= "(.*?)"', before)[1]
+                other = next(m for m in re.findall(r'menu item "(.*?)"', self.list) if m != chosen)
+                self.once(f'press {{{chosen}}} expect no "{other}"', "yes")
+                self.effects()
+        return out
+
+    def once(self, command, answer):
         names = {self.number(n): n for n in re.findall(r"\{(.*?)\}", command)}
         for number, name in names.items():
             command = command.replace("{" + name + "}", number)
@@ -139,19 +168,26 @@ def steps(program, pid, log, file, kind, *more):
     if not more:
         wanted = wanted.split("# Only on a virtual Mac\n")[0]
     act, got = Act(program, pid, log), []
-    for line in wanted.split("\n"):
+    wanted = wanted.split("\n")
+    for i, line in enumerate(wanted):
         if line.startswith("> "):
             command, _, answer = line[2:].partition(" → ")
             got += [line, act.say(command, answer or "no")[0]]
-            # Whatever would happen twice has to get the time to do that.
+            # A page that nobody sees can take its time. And whatever would happen twice has
+            # to get the time to do that.
+            effects = list(itertools.takewhile(lambda l: l.startswith("~ "), wanted[i + 2:]))
+            act.wait_for(len(effects))
             time.sleep(0.25)
             got += ["~ " + what for _, what in act.effects()]
         elif line.startswith("#") or not line:
             got.append(line)
     time.sleep(1)
     got = "\n".join(got + ["~ later: " + what for _, what in act.effects()])
-    diff = list(difflib.unified_diff(wanted.split("\n"), got.split("\n"), "expected", "got", lineterm=""))
-    print("\n".join(diff))
+    diff = list(difflib.unified_diff(wanted, got.split("\n"), "expected", "got", lineterm=""))
+    if diff:
+        print("\n".join(diff))
+    if act.busy:
+        print(f"{act.busy} commands were given again, because macOS was too busy to hear anyone.")
     sys.exit(1 if diff else 0)
 
 

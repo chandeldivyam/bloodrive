@@ -76,6 +76,7 @@
   get('swap').addEventListener('click', () => setTimeout(() => {
     const rows = all('li', list('Toppings')).map(li => li.firstChild), a = rows[0], b = rows[rows.length - 1]
     ;[a.data, b.data] = [b.data, a.data]
+    log('swapped')
   }, 150))
   for (const s of all('[role=switch]')) s.onclick = () => s.setAttribute('aria-checked', s.textContent = s.getAttribute('aria-checked') !== 'true')
   for (const b of all('[aria-pressed]')) b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true')

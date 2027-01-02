@@ -43,8 +43,13 @@ pub enum AxError {
 }
 
 /// A window that's on screen. `number` is what macOS calls it. Menus have the layer `MENUS`.
+/// It can be seen through if its `alpha` is below 1.
 @derive(Copy)
-pub struct OnScreen { number: u32, layer: i32 = 0, frame: Rect }
+pub struct OnScreen { number: u32, layer: i32 = 0, alpha: f64 = 1.0, frame: Rect }
+
+/// Whether this may be an open menu. Once something has been chosen, a menu fades away, and
+/// stays around for a third of a second. A menu that opens is opaque at once.
+pub fn OnScreen.is_menu(o: OnScreen) -> bool { o.layer == MENUS && o.alpha >= 1.0 }
 
 /// Read access to other apps. `Ax.Mac` is the real one, and tests use a made-up app.
 /// Elements are numbers. 0 is the app that's being read, and the others get theirs when
@@ -58,6 +63,8 @@ pub service Ax {
     /// Whether the app comes with a file matching this pattern, which starts from the
     /// folder its program is in.
     fn has(pid: i32, pattern: std.ffi.CStr) -> bool
+    /// Whether the app is a browser.
+    fn browses(pid: i32) -> bool
     /// Starts a new time limit.
     fn budget(ms: u64)
     fn late() -> bool
@@ -326,7 +333,7 @@ priv fn start(mut w: Walk, only: Option<u32>) needs { Ax } fails { Full } {
     // Sheets and menus are windows of their own. Most of the time, there's only one window.
     if windows.len() > 1 { front = sheet_on(mut w, window)? }
     for o in windows {
-        if o.layer != MENUS { continue }
+        if !o.is_menu() { continue }
         if menu_in(mut w, o)? is .Some(menu) { front = .Some(menu); w.front = .Menu; w.open.push(menu); break }
     }
     if only.is_some() { front = only; w.front = .Window }

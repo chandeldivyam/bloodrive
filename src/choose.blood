@@ -16,7 +16,7 @@ pub fn find_choice(shown: Look, wanted: str, run: u32) -> Choice needs { Ax, Han
         if Hands.gate(run) is .Some(why) { fail .Stopped(why) }
         Ax.budget(CHECK_MS)
         for w in Ax.windows() {
-            if shown.shown.contains(w.number) || w.layer != MENUS { continue }
+            if shown.shown.contains(w.number) || !w.is_menu() { continue }
             if menu_at(w) is .Some(menu) { return choice_in(w, menu, wanted)? }
         }
         if timer.elapsed_ms() >= MENU_MS { fail .NotOpened }
@@ -44,7 +44,7 @@ priv fn choice_in(window: OnScreen, menu: u32, wanted: str) -> Choice needs { Ax
     found.pop() ?? fail .Missing("There's no ${quoted(wanted, MOST_NAME)} in its menu${if items.len() == MOST_CHOICES { ", as far as I can read it" } else { "" }}.")
 }
 
-priv const CLOSED: str = "Its menu has closed, or another one is open now."
+pub const CLOSED: str = "Its menu has closed, or another one is open now."
 
 priv fn unread(e: AxError) -> str { if e == .Gone { CLOSED } else { "Its menu doesn't answer." } }
 

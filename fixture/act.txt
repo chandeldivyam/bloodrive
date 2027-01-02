@@ -92,6 +92,7 @@ Not sent: {Lock} is disabled.
 > press {Swap}
 Worked: {Swap} is on.
 ~ click Swap
+~ swapped
 > press {Remove}
 Not sent: "Cheese" says "Olives" now.
 

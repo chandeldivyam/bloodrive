@@ -11,13 +11,14 @@ priv struct Facts {
 
 /// Matches `BDWindow` in `mac/ax.m`.
 @repr(C) @derive(Copy)
-priv struct Window { x: f64 = 0.0, y: f64 = 0.0, width: f64 = 0.0, height: f64 = 0.0, number: u32 = 0, layer: i32 = 0 }
+priv struct Window { x: f64 = 0.0, y: f64 = 0.0, width: f64 = 0.0, height: f64 = 0.0, alpha: f64 = 0.0, number: u32 = 0, layer: i32 = 0 }
 
 priv extern service Shim {
     fn trusted() -> i32 = "bd_trusted"
     fn front() -> i32 = "bd_front"
     fn app(pid: i32, mut started: u64, mut name: [u8]) -> u32 = "bd_app"
     fn has(pid: i32, pattern: std.ffi.CStr) -> i32 = "bd_has"
+    fn browses(pid: i32) -> i32 = "bd_browses"
     fn budget(ms: f64) = "bd_budget"
     fn late() -> i32 = "bd_late"
     fn turn_on(name: std.ffi.CStr) -> f64 = "bd_turn_on"
@@ -49,6 +50,7 @@ priv extern service Gate {
     fn begin(wait_ms: u32, reach: f64, quiet_ms: u32) -> u32 = "bd_begin"
     fn end() = "bd_end"
     fn gate(run: u32, mut ago: f64) -> u32 = "bd_gate"
+    fn hears() -> i32 = "bd_hears"
     fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 = "bd_press"
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: i32) -> u32 = "bd_set_flag"
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: [u8]) -> u32 = "bd_set_text"
@@ -96,6 +98,7 @@ layer Ax.Mac: Ax needs { Shim } {
     fn trusted() -> bool { Shim.trusted() == 1 }
     fn front() -> i32 { Shim.front() }
     fn has(pid: i32, pattern: std.ffi.CStr) -> bool { Shim.has(pid, pattern) == 1 }
+    fn browses(pid: i32) -> bool { Shim.browses(pid) == 1 }
     fn budget(ms: u64) { Shim.budget(ms.to_f64()) }
     fn late() -> bool { Shim.late() == 1 }
 
@@ -147,7 +150,7 @@ layer Ax.Mac: Ax needs { Shim } {
     fn windows() -> Vec<OnScreen> {
         let out = Vec.filled<Window>(64, Window {})
         let n = Shim.windows(mut out.items.slice_mut(0, 64))
-        [OnScreen { number: w.number, layer: w.layer, frame: Rect { x: w.x, y: w.y, width: w.width, height: w.height } }
+        [OnScreen { number: w.number, layer: w.layer, alpha: w.alpha, frame: Rect { x: w.x, y: w.y, width: w.width, height: w.height } }
             for w in out[..n.to_u64()]]
     }
 
@@ -248,6 +251,7 @@ layer Hands.Mac: Hands needs { Gate } {
         let why = Gate.gate(run, mut ago)
         if why == 0 { .None } else { .Some(stop_of(why)) }
     }
+    fn hears() -> bool { Gate.hears() == 1 }
     fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32 { Gate.press(run, h, action) }
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: bool) -> u32 { Gate.set_flag(run, h, name, if on { 1 } else { 0 }) }
     fn set_text(run: u32, h: u32, name: std.ffi.CStr, text: str) -> u32 { Gate.set_text(run, h, name, std.bytes.of_str(text)) }

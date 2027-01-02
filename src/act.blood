@@ -327,12 +327,20 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec
                 after = .Some(l)
             }
         }
-        // Only what happens before the person touches anything counts, so this comes last.
-        if Hands.gate(run) is .Some(why) { return .Unclear("${stop_words(why)} `${c.short()}` had already been sent.") }
+        // Only what happens before the person touches anything counts, so this comes last. If we
+        // couldn't hear them for a moment, nothing more goes out. But once we can hear them
+        // again, we know whether they've touched anything, so it's worth looking on.
+        let why = Hands.gate(run)
         let now = timer.elapsed_ms()
-        if seen is .Some(how) { return .Worked("$how (${since(call)} ms)") }
-        if now >= (if blind { WATCH_MS } else { SEEN_MS }) { break }
-        if blind { if changed is .Some(at) { if now - at >= CALM_MS { break } } }
+        let over = now >= (if blind { WATCH_MS } else { SEEN_MS })
+        if why is .Some(w) {
+            if w != .Silence || (over && !Hands.hears()) { return .Unclear("${stop_words(w)} `${c.short()}` had already been sent.") }
+        }
+        if why.is_none() || Hands.hears() {
+            if seen is .Some(how) { return .Worked("$how (${since(call)} ms)") }
+            if blind { if changed is .Some(at) { if now - at >= CALM_MS { break } } }
+        }
+        if over { break }
         // Looking keeps the app busy, so there's a longer pause each time.
         std.time.sleep(std.time.millis(std.num.min(5 + now / 10, 100).to_i64()))
     }

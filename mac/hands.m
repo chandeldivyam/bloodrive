@@ -43,6 +43,8 @@ static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 // These need g_gate_lock.
 static void close_gate(uint32_t why) {
+    // While macOS is busy, what the person does arrives late. It still says more than silence.
+    if (g_gate.why == STOP_SILENCE && why < STOP_SILENCE) g_gate.why = why;
     if (g_gate.why) return;
     g_gate.why = why;
     g_gate.closed = now_ns();
@@ -258,6 +260,14 @@ uint32_t bd_gate(uint32_t run, double *ago) {
     *ago = why && run == g_gate.run ? (double)(now - g_gate.closed) / 1e6 : 0;
     os_unfair_lock_unlock(&g_gate_lock);
     return why;
+}
+
+// Whether we can hear the person right now. This opens nothing that has closed.
+int32_t bd_hears(void) {
+    os_unfair_lock_lock(&g_gate_lock);
+    BOOL yes = now_ns() - g_gate.sign <= g_gate.quiet;
+    os_unfair_lock_unlock(&g_gate_lock);
+    return yes;
 }
 
 // A call to another app. Guarded by g_calls_lock.

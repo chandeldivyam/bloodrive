@@ -236,6 +236,13 @@ static uint32_t note(NSString *effect, uint32_t number) {
     return number;
 }
 
+static BOOL is_at_home(void) {
+    CGEventRef here = CGEventCreate(NULL);
+    CGPoint p = CGEventGetLocation(here);
+    CFRelease(here);
+    return hypot(p.x - HOME_X, p.y - HOME_Y) < 1;
+}
+
 static uint32_t press(uint32_t run, uint32_t h) { return note(g_names[h], bd_press(run, h, "AXPress")); }
 
 // Waits until a call has come back. NO if it wasn't let through.
@@ -355,6 +362,8 @@ static void try_again(uint32_t run, const char *when) {
 }
 
 // One try. Returns how long it took until the gate was closed, and how many calls there were.
+// Less than 0 means that macOS was too busy to hear anyone, so the gate had closed before the
+// person did anything. That's right, but it proves nothing.
 static double try_once(const struct Situation *s, const char *input, int i, int *calls) {
     static NSUInteger read = 0;  // how much of the target's log has been compared
     static thread_t listener;
@@ -362,6 +371,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     __block uint32_t why = OPEN;
     BOOL silent = !strcmp(input, "no calls");
     person_does("home", 0);
+    if (!wait_until(3000, ^BOOL { return is_at_home(); })) problem(@"the pointer didn't move");
     if (s->password) tell(g_target, "password");
     if (s->password && !wait_until(3000, ^BOOL { return IsSecureEventInputEnabled(); })) problem(@"the keyboard isn't hidden");
     usleep(50000);
@@ -392,6 +402,9 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     uint64_t repaired = now_ns();
     if (!wait_until(1000, ^BOOL { return last_sign() > repaired; })) problem(@"no more signs of life from the listener");
     if (!over) over = (closed = closed_at(run, &why)) != 0;
+    // While macOS is busy, silence closes the gate, and the input arrives later.
+    wait_until(1000, ^BOOL { closed_at(run, &why); return why == reason_for(input); });
+    BOOL early = s->how == BY_PERSON && over && closed < start;
     try_again(run, "with the listener back");
 
     // Let everything arrive, and then mark the end of it in the target's log.
@@ -401,7 +414,9 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     try_again(run, "with a new run on");
     if (dispatch_group_wait(working, dispatch_time(DISPATCH_TIME_NOW, 9 * (int64_t)NSEC_PER_SEC))) problem(@"a call never came back");
     uint32_t to = call_count();
-    if (!finish(press(next, MARKER))) problem(@"the marker didn't go out");
+    int refused = 0;
+    while (!finish(press(next, MARKER)) && ++refused < 10) next = bd_begin(3000, REACH, QUIET_MS);
+    if (refused == 10) problem(@"the marker didn't go out");
     if (!wait_until(3000, ^BOOL { return [log_from(read) containsObject:@"Marker"]; })) problem(@"the marker never arrived");
     bd_end();
     if (s->password && !strcmp(input, "letter")) wait_until(1000, ^BOOL { return [log_from(read) containsObject:@"(typed)"]; });
@@ -432,10 +447,9 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
 
     double took = over ? ms_between(start, closed) : 0;
     if (!over) problem(@"the gate never closed");
-    else if (took < 0) problem([NSString stringWithFormat:@"the gate had closed %.1f ms before", -took]);
     else if (took > MOST_MS) problem([NSString stringWithFormat:@"the gate closed only after %.1f ms", took]);
     if (over && why != reason_for(input)) problem([NSString stringWithFormat:@"the gate closed for reason %u", why]);
-    if (!silent && !busy_at(start, from)) problem(@"there was nothing left to stop");
+    if (!silent && !early && !busy_at(start, from)) problem(@"there was nothing left to stop");
     // The input has to come in the way a person's does. Password fields hide the keyboard from
     // every program, and elsewhere we can hear it.
     if (reason_for(input) == STOP_KEY) {
@@ -460,13 +474,17 @@ static BOOL run_all(int only) {
         int inputs = 0;
         while (s->inputs[inputs]) inputs++;
         double took[TRIES];
-        int calls = 0;
+        int calls = 0, early = 0;
         for (int i = 0; i < TRIES; i++) @autoreleasepool {
             [g_problems removeAllObjects];
             took[i] = try_once(s, s->inputs[i % inputs], i, &calls);
-            tries++;
+            // Then once more. But it can't be too busy all the time.
+            BOOL again = took[i] < 0 && ++early < TRIES;
+            if (!again) tries++;
+            if (took[i] < 0 && !again) problem(@"the gate had closed before");
             if (g_problems.count) failed++;
             for (NSString *p in g_problems) printf("FAILED  %s, %s, try %d: %s\n", s->name, s->inputs[i % inputs], i + 1, p.UTF8String);
+            if (again) i--;
         }
         for (int k = 0; k < inputs; k++) {
             double of[TRIES];
@@ -476,6 +494,7 @@ static BOOL run_all(int only) {
             printf("%-26s %-9s %2d tries   median %5.1f   slowest %5.1f ms\n", k ? "" : s->name, s->inputs[k], count, of[count / 2], of[count - 1]);
         }
         printf("%-26s %d calls were let through\n", "", calls);
+        if (early) printf("%-26s %d more tries didn't count, because macOS was too busy\n", "", early);
         fflush(stdout);
     }
     // Whatever arrives late has to be noticed, too.

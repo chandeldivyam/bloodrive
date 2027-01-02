@@ -31,8 +31,11 @@ pub service Hands {
     fn begin(wait_ms: u64) -> Option<u32>
     /// Ends whatever run is on.
     fn end()
-    /// What closed the gate. `.None` while it's open.
+    /// What closed the gate. `.None` while it's open. After a `Silence`, it can still turn out
+    /// that the person has touched something.
     fn gate(run: u32) -> Option<Stop>
+    /// Whether we can hear the person right now. That opens nothing that has closed.
+    fn hears() -> bool
     /// These return the number of the call at once, and the call goes on by itself.
     fn press(run: u32, h: u32, action: std.ffi.CStr) -> u32
     fn set_flag(run: u32, h: u32, name: std.ffi.CStr, on: bool) -> u32

@@ -82,6 +82,7 @@ steps() {
     esac
     if /usr/bin/python3 scripts/act.py steps .build/bloodrive "$2" "$out/$1.log" fixture/$file $kind $all > "$out/$1.diff" 2>&1; then
         echo "$1: every command did what it should, and only once"
+        cat "$out/$1.diff"
     else
         fail "$1" "something went differently"
         cat "$out/$1.diff"
