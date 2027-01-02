@@ -821,6 +821,172 @@ priv const SCENES: str = """
             10 button@60,80,106,21 Archive is open
             11 button@168,80,53,21 Cover
           12 text@8,110,80,16 3 unread
+    = a long message next to a short one, and both rows are used for others now | came | Budget | none
+    1 window Mail
+      2 LIST@0,0,300,100
+        3 ROW@0,0,300,20
+          4 text@0,0,60,20 Ada
+          5 text@60,0,60,20 Lunch
+          6 text@120,0,60,20 Today
+        7 ROW@0,20,300,60
+          8 text@0,20,60,20 Bob
+          9 text@60,20,60,60 Shall we go for a long walk?
+          10 text@120,20,60,20 Monday
+        11 ROW@0,80,300,20
+          12 text@0,80,60,20 Cleo
+          13 text@60,80,60,20 Hi
+          14 text@120,80,60,20 Sunday
+    >>
+    1 window Mail
+      2 LIST@0,0,300,100
+        3 ROW@0,0,300,20
+          4 text@0,0,60,20 Ada
+          5 text@60,0,60,20 Budget
+          6 text@120,0,60,20 Today
+        7 ROW@0,20,300,60
+          8 text@0,20,60,20 Dan
+          9 text@60,20,60,60 The numbers are all in the other table.
+          10 text@120,20,60,20 Friday
+        11 ROW@0,80,300,20
+          12 text@0,80,60,20 Cleo
+          13 text@60,80,60,20 Hi
+          14 text@120,80,60,20 Sunday
+    = a mail app shows each email in a page of its own, and uses them again | went | Lunch | none
+    1 window Mail
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,60
+          4 page@0,0,300,60 about:blank
+            5 text@0 Lunch
+        6 ROW@0,60,300,60
+          7 page@0,60,300,60 about:blank
+            8 text@60 Plan
+    >>
+    1 window Mail
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        6 ROW@0,0,300,60
+          7 page@0,0,300,60 about:blank
+            8 text@0 Plan
+        3 ROW@0,60,300,60
+          4 page@0,60,300,60 about:blank
+            10 text@60 Budget
+    = the same with pages from the web | went | Lunch | none
+    1 window Mail
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,60
+          4 page@0,0,300,60 https://mail.example/view
+            5 text@0 Lunch
+        6 ROW@0,60,300,60
+          7 page@0,60,300,60 https://mail.example/view
+            8 text@60 Plan
+    >>
+    1 window Mail
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        6 ROW@0,0,300,60
+          7 page@0,0,300,60 https://mail.example/view
+            8 text@0 Plan
+        3 ROW@0,60,300,60
+          4 page@0,60,300,60 https://mail.example/view
+            10 text@60 Budget
+    = the same with only one of them in sight | went | Lunch | none
+    1 window Mail
+      9 button@120 Delete
+      2 list@0,0,300,60
+        3 group@0,0,300,60
+          4 page@0,0,300,60 https://mail.example/view
+            5 text@0 Lunch
+    >>
+    1 window Mail
+      9 button@120 Delete
+      2 list@0,0,300,60
+        3 group@0,0,300,60
+          4 page@0,0,300,60 https://mail.example/view
+            5 text@0 Budget
+    = a page goes on to another address, and a button next to the address bar changes | went | Lunch | none
+    1 window Shop
+      2 group@0,0,900,46
+        3 field@180,11,500,24 Address
+        4 button@700,6,160,34 Sign In to Chrome?
+      5 group@0,46,900,500
+        6 page@0,46,900,500 https://shop.example/1 = Shop
+          7 text@8,54,880,18 Lunch
+    >>
+    1 window Shop
+      2 group@0,0,900,46
+        3 field@180,11,640,24 Address
+        4 button@840,6,34,34 You
+      5 group@0,46,900,500
+        6 page@0,46,900,500 https://shop.example/2 = Shop
+          7 text@8,54,880,18 Budget
+    = a slideshow that uses the same elements for each picture | went | Lunch | none
+    1 window Pictures
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          4 text@0 Lunch
+          5 image@0,20,300,100 Beach
+    >>
+    1 window Pictures
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          4 text@0 Budget
+          5 image@0,20,300,100 City
+    = the same as a table, which even says that it's another row | went | Lunch | none
+    1 window Pictures
+      9 button@120 Delete
+      2 table@0,0,300,120 3 100
+        3 row@0,0,300,120
+          4 text@0 Lunch
+          5 image@0,20,300,100 Beach
+    >>
+    1 window Pictures
+      9 button@120 Delete
+      2 table@0,0,300,120 4 100
+        3 row@0,0,300,120
+          4 text@0 Budget
+          5 image@0,20,300,100 City
+    = the same if nobody has described the pictures | went | Lunch | none
+    1 window Pictures
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          4 text@0 Lunch
+    >>
+    1 window Pictures
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          4 text@0 Budget
+    = the same if all that's in the list is a text | went | Lunch | none
+    1 window Pictures
+      9 button@120 Delete
+      2 list@0,0,300,20
+        3 text@0 Lunch
+    >>
+    1 window Pictures
+      9 button@120 Delete
+      2 list@0,0,300,20
+        3 text@0 Budget
+    = a table shows one row at a time, and the next one says almost the same | went | Lunch | none
+    1 window Pictures
+      9 button@120 Delete
+      2 table@0,0,300,120 3 100
+        3 row@0,0,300,120
+          4 text@0 Lunch
+          5 text@20 Ada
+          6 text@40 Today
+    >>
+    1 window Pictures
+      9 button@120 Delete
+      2 table@0,0,300,120 4 100
+        3 row@0,0,300,120
+          4 text@0 Budget
+          5 text@20 Ada
+          6 text@40 Today
     = the same while the page scrolls | came | Budget | none
     1 window Shop
       2 group@0,0,900,46
@@ -878,4 +1044,4 @@ priv fn said_by(before: str, after: str, text: str, came_up: bool) -> str {
     }
 }
 
-priv const COUNT: u64 = 53
+priv const COUNT: u64 = 63

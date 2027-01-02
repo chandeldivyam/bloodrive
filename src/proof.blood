@@ -249,12 +249,20 @@ priv fn is_new(a: Side, b: Side, i: u64, mut known: Vec<Both>) -> bool {
     }
 }
 
-/// Whether element `i` is a page that's in both looks, at the same address. Then it doesn't matter
-/// what goes on around it. Chrome changes a button next to the address bar whenever it likes.
+/// Whether element `i` is the page of a browser, and still the same one. Then it doesn't matter what
+/// goes on around it. Chrome changes a button next to the address bar whenever it likes.
 priv fn is_same_page(a: Side, b: Side, i: u64) -> bool {
-    let s = a.look.seen[i]
-    if s.node.role != "AXWebArea" || s.address.is_empty() { return false }
-    if b.place.get_cloned(s.handle) is .Some(j) { b.look.seen[j].address == s.address } else { false }
+    let .Some(j) = b.place.get_cloned(a.look.seen[i].handle) else { return false }
+    is_only_page(a.look, i) && is_only_page(b.look, j) && a.look.seen[i].address == b.look.seen[j].address
+}
+
+/// Whether element `i` is a page from the web, and there's no other one in the window but for those
+/// inside it. A mail app can have one in each row, and use it again for another email.
+priv fn is_only_page(l: Look, i: u64) -> bool {
+    let s = l.seen[i]
+    if s.node.role != "AXWebArea" || !(s.address.starts_with("https://") || s.address.starts_with("http://")) || l.entry(i).is_some() { return false }
+    for k in 1..l.seen.len() { if l.seen[k].node.role == "AXWebArea" && (k < i || k >= l.end(i)) { return false } }
+    true
 }
 
 /// Whether element `i` itself wasn't the same in the look right before, in either of the two.
@@ -347,6 +355,9 @@ priv fn has_lost(a: Side, b: Side, i: u64, j: u64) -> bool {
     here.handles.any({ h => !a.place.contains(h) && !there.handles.contains(h) })
 }
 
+/// The number of the first row in sight, if a table tells. Otherwise it's 0.
+priv fn Side.first_row(s: Side, i: u64) -> u64 { if s.look.seen[i].order is .Some(o) { o.from } else { 0 } }
+
 /// Whether element `i`, or anything in it, wasn't the same in the look right before.
 priv fn Side.is_moving(s: Side, i: u64) -> bool { s.look.seen[i..s.look.end(i)].any({ x => x.moving }) }
 
@@ -409,9 +420,11 @@ priv fn place(a: Side, b: Side, c: Both, at: u64) -> Place {
     let between = between_others(a, b, c, at)
     if between == .Empty { return .Empty }
     if c.restless { return .Unknown }
+    // A table tells whether it starts with the same row as before.
+    let scrolled = c.lost || a.first_row(c.i) != b.first_row(c.j)
     if twin is .Some(m) { if b.look.seen[m].parent == c.j {
-        if b.all(m).is_empty() { return .Same }
-        return if !c.lost && (between == .Same || is_same(a, b, c, at, m) || (!has_moved(a, b, (at, m)) && is_quiet(a, b, c, at))) { .Same } else { .Unknown }
+        if b.all(m).is_empty() || (!c.lost && between == .Same) { return .Same }
+        return if !scrolled && (is_same(a, b, c, at, m) || (!has_moved(a, b, (at, m)) && is_quiet(a, b, c, at))) { .Same } else { .Unknown }
     } }
     if is_covered(a, b, c.j) { return .Unknown }
     if has_room(a, b, c, at) { return .Same }
@@ -421,7 +434,7 @@ priv fn place(a: Side, b: Side, c: Both, at: u64) -> Place {
     let g = gap(a, b, c, at) ?? return .Unknown
     if is_next(a, b, c, g) { return .Empty }
     if (!c.lost || c.anew) && is_listed(a, b, c, g) { return .Empty }
-    if !c.lost && is_quiet(a, b, c, at) { .Same } else { .Unknown }
+    if !scrolled && is_quiet(a, b, c, at) { .Same } else { .Unknown }
 }
 
 /// Whether element `at` is what it was before, though it says something else now. In the other
@@ -430,11 +443,14 @@ priv fn is_same(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
     if has_moved(a, b, (at, m)) { return false }
     let one = a.look.seen[at].node
     let alone = !c.here.any({ k => k != at && same_kind(a.look.seen[k].node, one) }) && !c.there.any({ k => k != m && same_kind(b.look.seen[k].node, one) })
-    if alone && is_all_in_sight(a, c.i, at) && is_all_in_sight(b, c.j, m) { return true }
-    // A pane still says most of what it said, and a high row that fills the whole list doesn't.
     let now = a.own(c.here, at)
     let then = b.own(c.there, m)
     let kept = count_kept(now, then)
+    // A list can have only one of its rows in sight, and show another in its place. And if all of a
+    // pane says something else, what it said isn't gone. It may be a slideshow, or the next email.
+    let another = is_list(a.look.seen[c.i].node) || (!a.later && kept == 0 && !is_small(a, at))
+    if alone && !another && is_all_in_sight(a, c.i, at) && is_all_in_sight(b, c.j, m) { return true }
+    // A pane still says most of what it said, and a high row that fills the whole list doesn't.
     if kept * 2 <= std.num.max(now.len(), then.len()) || !is_near(a.width(at), b.width(m)) { return false }
     // If it's as wide as others, it could be one of several rows that say a lot alike. But in a list
     // that has scrolled, the others don't stay what they were.
@@ -442,12 +458,13 @@ priv fn is_same(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
 }
 
 /// Whether everything else says what it said, is still at its place or has only given way to this
-/// one, and some of it is as alike as the rows of a list. Something much higher can say something
-/// else. It's a part of the window by itself, like the list between two rows of buttons.
+/// one, and some of it is as alike as the rows of a list. Something much higher that's made of other
+/// things can say something else. It's a part of the window by itself, like the list between two rows
+/// of buttons.
 priv fn have_likes_stayed(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
     let still = c.stayed()
     if !has_only_grown(a, b, c, (at, m)) || !still.any({ p => are_alike(a.look, at, p.0) }) { return false }
-    for k in c.new { if a.twin(b, k) is .Some(n) { if is_in_place(a, b, (k, n)) && a.height(k) > 2.0 * a.height(at) { still.push((k, n)) } } }
+    for k in c.new { if a.twin(b, k) is .Some(n) { if is_in_place(a, b, (k, n)) && a.height(k) > 2.0 * a.height(at) && a.look.built(k) != a.look.built(at) { still.push((k, n)) } } }
     c.here.all({ k => k == at || still.any({ p => p.0 == k }) }) && c.there.all({ n => n == m || still.any({ p => p.1 == n }) })
 }
 
@@ -593,18 +610,19 @@ priv fn is_quiet(a: Side, b: Side, c: Both, at: u64) -> bool {
     if old.is_empty() { return true }
     // When the last row in sight is deleted, the next one comes up, or what's below the list.
     if new.any({ k => is_one_of(a, c.here, k, [p.0 for p in c.stayed()]) }) || old.any({ m => is_one_of(b, c.there, m, [p.1 for p in c.stayed()]) }) { return false }
-    // And where there's room for only one row, that gives way to the next one. But a label, or something
-    // with only one in it, just says something else.
-    let one = new.len() == 1 && old.len() == 1
-    if new.any({ k => !(one && is_small(a, k)) && is_row_after_row(a, b, k, old) }) { return false }
+    // And where there's room for only one row, that gives way to the next one. But outside of a list, a
+    // label just says something else, or something with only one text in it.
+    let in_list = is_list(a.look.seen[c.i].node)
+    let one = new.len() == 1 && old.len() == 1 && !in_list
+    if new.any({ k => !(one && is_small(a, k)) && is_row_after_row(a, b, k, old, in_list) }) { return false }
     old.all({ m => is_all_in_sight(b, c.j, m) }) && (new.len() == 1 || old.len() == 1)
 }
 
-/// Whether something other than a text is of the same kind as one of these, which are in the other
-/// look.
-priv fn is_row_after_row(a: Side, b: Side, i: u64, others: Vec<u64>) -> bool {
+/// Whether something is of the same kind as one of these, which are in the other look. Outside of a
+/// list, a text by itself is seldom a row.
+priv fn is_row_after_row(a: Side, b: Side, i: u64, others: Vec<u64>, in_list: bool) -> bool {
     let n = a.look.seen[i].node
-    n.role != "AXStaticText" && others.any({ m => same_kind(b.look.seen[m].node, n) })
+    (in_list || n.role != "AXStaticText") && others.any({ m => same_kind(b.look.seen[m].node, n) })
 }
 
 /// Whether something is as alike to one of these as the rows of a list. That's in another line, and

@@ -897,6 +897,34 @@ test "something else can change at the same time" {
     assert came(before.replace("4 group", "4 list"), after.replace("4 group", "4 list"), "OK") == ITSELF
 }
 
+test "what a pane doesn't show any more isn't gone" {
+    let before = """
+        1 window Mail
+          9 button@130 Delete
+          2 group@0,0,300,120
+            3 group@0,0,300,120
+              4 text@0 Lunch
+              5 image@0,20,300,100 Beach
+        """
+    // The next email, or a slideshow that has moved on by itself.
+    let after = std.text.replace(std.text.replace(before, "Lunch", "Budget"), "Beach", "City")
+    assert came(before, after, "Budget") == ITSELF
+    assert went(before, after, "Lunch") == .None
+    // If some of it stays the same, it's the same one.
+    assert went(before, std.text.replace(before, "Lunch", "Budget"), "Lunch") == ITSELF
+    // Apps show emails in a page as well, and use that again.
+    let email = std.text.replace(before, "3 group@0,0,300,120", "3 page@0,0,300,120 about:blank")
+    assert went(email, std.text.replace(std.text.replace(email, "Lunch", "Budget"), "Beach", "City"), "Lunch") == .None
+    // But a label says just one thing, and something else can change along with it.
+    let label = """
+        1 window Notes
+          2 group@0,0,300,20
+            3 text Draft
+          4 button@30 Publish
+        """
+    assert went(label, std.text.replace(std.text.replace(label, "Draft", "Public"), "Publish", "Hide"), "Draft") == ITSELF
+}
+
 test "a label that changes together with the list below it" {
     // Two rows of buttons, and a list in between that has gone on to other messages.
     let before = """

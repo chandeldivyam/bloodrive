@@ -184,11 +184,13 @@ pub fn Look.entry(l: Look, i: u64) -> Option<u64> {
     while at > 0 {
         let parent = l.seen[at].parent
         if l.seen[at].node.role == "AXRow" { return .Some(at) }
-        if l.seen[parent].node.role is "AXList" | "AXTable" | "AXOutline" | "AXGrid" | "AXBrowser" { return .Some(at) }
+        if is_list(l.seen[parent].node) { return .Some(at) }
         at = parent
     }
     .None
 }
+
+pub fn is_list(n: Node) -> bool { n.role is "AXList" | "AXTable" | "AXOutline" | "AXGrid" | "AXBrowser" }
 
 /// The web page that element `i` is on, or is. Of several around each other, the innermost.
 pub fn Look.page(l: Look, i: u64) -> Option<u64> {

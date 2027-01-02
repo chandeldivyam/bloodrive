@@ -406,8 +406,8 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         let seen: Option<str> = .None
         if c.expect.is_none() { if state is .Some(s) { seen = .Some("$s.") } }
         // An app can change while we're looking at it. Then a row that we've read before that
-        // seems to have stayed, and the next one to be new. So two looks in a row have to say it,
-        // and only what's the same in both of them can prove it.
+        // seems to have stayed, and the next one to be new. So two looks in a row have to prove it.
+        // And if it's the text's place that proves it, only what's the same in both of them counts.
         let once = false
         if !before.front.is_empty() {
             match try look_once(shown, .None) {
