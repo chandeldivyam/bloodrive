@@ -7,9 +7,9 @@ distinguished_name=dn
 x509_extensions=ext
 prompt=no
 [dn]
-CN=mail.bloodrive.test
+CN=mail.example.com
 [ext]
-subjectAltName=DNS:mail.bloodrive.test,DNS:imap.bloodrive.test,DNS:smtp.bloodrive.test,DNS:bloodrive.test,DNS:localhost,IP:127.0.0.1
+subjectAltName=DNS:mail.example.com,DNS:imap.example.com,DNS:smtp.example.com,DNS:example.com,DNS:localhost,IP:127.0.0.1
 basicConstraints=critical,CA:TRUE
 keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign
 extendedKeyUsage=serverAuth

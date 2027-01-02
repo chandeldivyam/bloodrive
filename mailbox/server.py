@@ -12,8 +12,8 @@ import sys
 
 CERT, KEY, IMAP, SMTP, LOG = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 FIRST = (
-    "From: Eve <eve@bloodrive.test>\r\nTo: Ada <ada@bloodrive.test>\r\nSubject: Lunch on Friday?\r\n"
-    "Date: Sat, 02 Jan 2027 09:00:00 +0000\r\nMessage-ID: <1@bloodrive.test>\r\nMIME-Version: 1.0\r\n"
+    "From: Eve <eve@example.com>\r\nTo: Ada <ada@example.com>\r\nSubject: Lunch on Friday?\r\n"
+    "Date: Sat, 02 Jan 2027 09:00:00 +0000\r\nMessage-ID: <1@example.com>\r\nMIME-Version: 1.0\r\n"
     "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n"
     "Hi Ada,\r\n\r\nlunch on Friday at one?\r\n\r\nEve\r\n"
 ).encode()

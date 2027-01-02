@@ -18,24 +18,13 @@ pid() { for _ in $(seq 100); do pgrep -x "$1" | head -1 | grep . && return; slee
 ./mailbox/cert.sh "$out/tls"
 sudo security authorizationdb write com.apple.trust-settings.admin allow 2>&1 | tail -1
 sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$out/tls/cert.pem"; echo "trusting the certificate: $?"
-echo "127.0.0.1 bloodrive.test mail.bloodrive.test imap.bloodrive.test smtp.bloodrive.test" | sudo tee -a /etc/hosts > /dev/null
+echo "127.0.0.1 example.com mail.example.com imap.example.com smtp.example.com" | sudo tee -a /etc/hosts > /dev/null
 : > "$out/server.log"
 sudo /usr/bin/python3 -I mailbox/server.py "$out/tls/cert.pem" "$out/tls/key.pem" 993 465 "$out/server.log" 2> "$out/server.err.log" &
 sleep 2
-curl -sS --max-time 5 "imaps://imap.bloodrive.test/INBOX" --user ada:secret -X "STATUS INBOX (MESSAGES)"
+curl -sS --max-time 5 "imaps://imap.example.com/INBOX" --user ada:secret -X "STATUS INBOX (MESSAGES)"
 
 open -a Mail; p=$(pid Mail); sleep 8
-{
-xcrun clang -fobjc-arc -O1 -framework Cocoa scripts/fill.m -o "$out/fill"
-xcrun swiftc -parse-as-library -O scripts/fields.swift -o "$out/fields" && "$out/fields" > "$out/fields.log" & sleep 45; f=$(pgrep -x fields)
-echo "## Mail"
-for way in value focus+value focus+value+confirm focus+insert; do "$out/fill" "$p" $way user@example.com ada@bloodrive.test Continue; "$out/fill" "$p" focus+insert user@example.com "" Continue; done
-for field in Email Plain Secret Name Note; do
-    echo "## $field"
-    for way in value focus+value focus+value+confirm focus+insert; do "$out/fill" "$f" $way $field "$way" Continue; tail -1 "$out/fields.log"; done
-done
-"$out/webarea" "$f" > "$out/fields.tree.txt"; screencapture -x "$out/fields.png"; kill "$f"
-} 2>&1 | tee "$out/fill.txt"
 open -a Mail; sleep 1
 /usr/bin/python3 mailbox/setup.py .build/bloodrive "$p" "$out/setup" 2>&1 | tee "$out/setup.txt"
 tree setup "$p"
@@ -45,7 +34,7 @@ wait 3
 EOF
 tree new "$p"
 go letter "$p" <<'EOF'
-type "eve@bloodrive.test"
+type "eve@example.com"
 key tab
 key tab
 type "Lunch"

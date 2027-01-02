@@ -9,8 +9,8 @@ import act
 
 a = act.Act(sys.argv[1], sys.argv[2], "/dev/null")
 ANSWERS = [  # the first that fits a field's name
-    (r"incoming", "imap.bloodrive.test"), (r"outgoing", "smtp.bloodrive.test"), (r"password", "secret"),
-    (r"e-?mail|example\.com|address", "ada@bloodrive.test"), (r"user ?name", "ada"), (r"name", "Ada"),
+    (r"incoming", "imap.example.com"), (r"outgoing", "smtp.example.com"), (r"password", "secret"),
+    (r"e-?mail|example\.com|address", "ada@example.com"), (r"user ?name", "ada"), (r"name", "Ada"),
 ]
 BUTTONS = ["Sign In", "Continue", "Next", "Connect", "Done", "OK"]
 done = set()
@@ -22,7 +22,7 @@ for turn in range(14):
     for number, kind, name, rest in re.findall(r'^ *(#\d+) (field|password field|search field) (?:"(.*?)"|with no name)?(.*)$', a.list, re.M):
         if kind == "search field":
             continue
-        text = next((t for p, t in ANSWERS if re.search(p, name + (" password" if kind == "password field" else ""), re.I)), "ada@bloodrive.test")
+        text = next((t for p, t in ANSWERS if re.search(p, name + (" password" if kind == "password field" else ""), re.I)), "ada@example.com")
         if f'= "{text}"' in rest or "filled in" in rest:
             continue
         if "=" in rest:  # the wrong one
