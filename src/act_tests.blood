@@ -26,6 +26,8 @@ pub enum Change {
     Restart
     /// It doesn't answer until then.
     Freeze(u64)
+    /// What's inside it can't be read any more, or can be again.
+    Mute(u32, bool)
 }
 
 /// How the app and the person behave while someone uses the app.
@@ -84,6 +86,7 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Close(number) => r.f.shown.retain({ w => w.number != number })
         .Restart => r.f.started += 1
         .Freeze(till) => r.f.frozen = till
+        .Mute(h, on) => r.f.els[h.to_u64()].secret = if on { ["AXChildren"].to_vec() } else { [] }
     }
 }
 
@@ -1393,6 +1396,32 @@ test "it says why a text doesn't count" {
         assert p.tell("press {Save} expect no \"Saved\"", true)? == "Unclear: `press #1` was sent. \"Saved\" wasn't there before, either. Nothing has changed in the window since."
         assert p.say("set {Name} \"Al\" expect no \"Enter a\"")?.starts_with("Unclear: `set #2 \"Al\"` was sent, and #2 says \"Al\". \"Enter a\" is still there. New since then: ")
         assert p.say("set {Name} \"Alexandra\" expect \"longer\"")?.contains(" and #2 says \"Alexandra\". \"longer\" was there before, too.")
+    }
+}
+
+test "what can't be read isn't gone, and wasn't new before" {
+    for muted in [true, false] {
+        let f = using("Order")
+        let save = f.pressable(1, "AXButton", "Save")
+        let status = f.text(1, "Draft")
+        let list = f.titled(1, "AXGroup", "Items")
+        f.text(list, "Tea")
+        if !muted { f.els[list.to_u64()].secret = ["AXChildren"] }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 10, [.Mute(list, muted), .Say(status, "Saved")])] }) } {
+            let p = Person {}
+            let said = p.say("press {Save}")?
+            let rest = if muted { "New since then: text \"Saved\"." } else { "Gone: text \"Draft\"." }
+            assert said == "Unclear: `press #1` was sent. You didn't say what to expect, so I can't tell whether it worked. I can't read all of the window. $rest"
+        }
+    }
+    // If that doesn't take long, it waits until it can read everything again.
+    let f = using("Order")
+    let save = f.pressable(1, "AXButton", "Save")
+    let list = f.titled(1, "AXGroup", "Items")
+    f.text(list, "Tea")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 10, [.Mute(list, true)]), on(save, "AXPress", 500, [.Mute(list, false)])] }) } {
+        let p = Person {}
+        assert p.say("press {Save}")?.ends_with("so I can't tell whether it worked. Nothing has changed in the window since.")
     }
 }
 

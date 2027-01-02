@@ -436,7 +436,8 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         if !silent {
             if seen is .Some(how) { return .Worked("$how (${since(call)} ms)") }
             if never && got.sure.is_some() && right { break }
-            if blind { if changed is .Some(at) { if now - at >= CALM_MS { break } } }
+            // If something couldn't be read, the app is still busy.
+            if blind { if changed is .Some(at) { if got.look is .Some(l) { if l.is_complete() && now - at >= CALM_MS { break } } } }
         }
         // The second look comes right after the first one.
         let first = once && !found
@@ -565,7 +566,7 @@ priv fn so_far(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> 
     if c.expect is .Some(e) { out.push(if got.sure is .Some(how) { " ${capital(how)}" } else { " ${quoted(e.text, MOST_NAME)} ${missed(e, before.front, after)}." }) }
     let last = before.front[before.front.len() - 1]
     if !last.is_complete() || !after.is_complete() { out.push(" I can't read all of the window.") }
-    out.push(" ${changes(last, after)}")
+    for s in changes(last, after) { out.push(" $s") }
     out
 }
 
@@ -584,17 +585,18 @@ priv fn missed(e: Expect, before: Vec<Look>, after: Look) -> str {
 priv const MOST_CHANGES: u64 = 6
 
 /// What's different in the window, for someone to judge. We don't say that it's because of us.
-priv fn changes(before: Look, after: Look) -> str {
-    if before.seen[0].handle != after.seen[0].handle { return "Something else is in front now." }
+/// What we couldn't read before isn't new, and what we can't read now isn't gone.
+priv fn changes(before: Look, after: Look) -> Vec<str> {
+    if before.seen[0].handle != after.seen[0].handle { return ["Something else is in front now."].to_vec() }
     let was = phrases(before)
     let now = phrases(after)
     let new = without(now, was)
     let gone = without(was, now)
-    if new.is_empty() && gone.is_empty() { return "Nothing has changed in the window since." }
-    let parts: Vec<str> = []
-    if !new.is_empty() { parts.push("New since then: ${some_of(new)}.") }
-    if !gone.is_empty() { parts.push("Gone: ${some_of(gone)}.") }
-    std.text.join(parts, " ")
+    let out: Vec<str> = []
+    if before.is_complete() && !new.is_empty() { out.push("New since then: ${some_of(new)}.") }
+    if after.is_complete() && !gone.is_empty() { out.push("Gone: ${some_of(gone)}.") }
+    if before.is_complete() && after.is_complete() && out.is_empty() { out.push("Nothing has changed in the window since.") }
+    out
 }
 
 /// The lines of the list without numbers, and without saying what has the focus.

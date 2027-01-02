@@ -141,10 +141,14 @@ class Act:
                     self.list, _ = self.look()
                     others = self.choices()
             if others:
-                # The menu is open. Choosing what was chosen before closes it again.
+                # The menu is open. Choosing what was chosen before closes it again. That can
+                # fail as well while the Mac is so busy.
                 chosen = re.search(r'= "(.*?)"', before)[1]
                 others.remove(chosen)
-                self.once(f'press {{{chosen}}} expect no "{others[0]}"', "yes")
+                for _ in range(10):
+                    self.once(f'press {{{chosen}}} expect no "{others[0]}"', "yes")
+                    if not self.choices():
+                        break
                 # A native popup reports that, a moment after its menu has closed.
                 self.wait_for(1, 1)
                 self.effects()
