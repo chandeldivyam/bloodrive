@@ -52,12 +52,13 @@
     if (e.target.matches('select')) log(`change ${name(e.target)} = ${e.target.value}`)
   }, true)
 
+  log('ready')
   const get = id => document.getElementById(id)
   const list = name => document.querySelector(`[aria-label=${name}]`)
   const add = (to, text) => to.append(Object.assign(document.createElement('li'), { textContent: text }))
   const dialog = document.querySelector('dialog')
-  get('new').onclick = () => setTimeout(() => dialog.showModal(), 50)
-  get('create').onclick = () => setTimeout(() => { dialog.close(); add(list('Projects'), dialog.querySelector('input').value) }, 50)
+  get('new').onclick = () => dialog.showModal()
+  get('create').onclick = () => { dialog.close(); add(list('Projects'), dialog.querySelector('input').value) }
   // It works, and doesn't say so. Meanwhile something else changes.
   get('order').onclick = () => { get('badge').textContent = '4 unread' }
   get('slow').onclick = () => setTimeout(() => { get('saved').textContent = 'Saved' }, 400)

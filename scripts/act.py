@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Uses an app through `bloodrive act`, and compares what came of it with a text file.
 
-    act.py serve PORT LOG                    serves fixture/, and writes down what a page says
-                                             happened in it
+    act.py serve LOG                         serves fixture/ on a free port, which it prints,
+                                             and writes down what a page says happened in it
     act.py steps PROGRAM PID LOG FILE KIND [all]
                                              gives the commands in FILE. Without "all", it
                                              stops at the line "# Only on a virtual Mac"
-    act.py times PROGRAM PID LOG NAME ON OFF COUNT
-                                             gives two commands in turn, and prints how long
-                                             that takes
+    act.py times PROGRAM PID LOG NAME COUNT COMMAND...
+                                             gives these commands in turn, COUNT in all, and
+                                             prints how long that takes
 
 FILE has commands ("> set {Gift wrap} off"), what bloodrive says afterwards, and what the
 app itself noticed ("~ change Gift wrap = off"). {Gift wrap} stands for the number that the
-list gives it, and {Remove 2} for the second thing with that name. A line that starts with
-"(Safari)" is only for that KIND of app. So one file fits every browser.
+list gives it, and {Remove 2} for the second thing with that name. "→ yes" after a command is
+the answer if it's asked for one, which is otherwise no. A line that starts with "(Safari)"
+is only for that KIND of app. So one file fits every browser.
 
 LOG has one line for everything that happened in the app. The first one can be its pid.
 """
@@ -27,12 +28,17 @@ import sys
 import time
 
 
-def serve(port, log):
+def now():
+    """The clock that the logs use as well, in seconds."""
+    return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+
+
+def serve(log):
     class Page(http.server.SimpleHTTPRequestHandler):
         def do_POST(self):
             what = self.rfile.read(int(self.headers["Content-Length"])).decode()
             with open(log, "a") as f:
-                f.write(f"{time.clock_gettime(time.CLOCK_UPTIME_RAW)} {what}\n")
+                f.write(f"{now():.6f} {what}\n")
             self.send_response(204)
             self.end_headers()
 
@@ -44,22 +50,24 @@ def serve(port, log):
             pass
 
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixture"))
-    http.server.ThreadingHTTPServer(("127.0.0.1", int(port)), Page).serve_forever()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    print(server.server_port, flush=True)
+    server.serve_forever()
 
 
 class Act:
     """A session with `bloodrive act`."""
 
     def __init__(self, program, pid, log):
-        self.log, self.read, self.text = log, 0, b""
+        self.log, self.read = log, 0
         self.p = subprocess.Popen([program, "act", "--pid", pid, "--timing"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.effects()
-        self.list = self.until(b"\n> ")
+        self.list, _ = self.until(b"\n> ")
 
     def until(self, *ends):
-        """What it prints up to one of these."""
-        out, end = b"", time.time() + 30
+        """What it prints up to one of these, and when the first line of that was there."""
+        out, end, first = b"", time.time() + 30, None
         while not any(out.endswith(e) for e in ends):
             if time.time() > end or not select.select([self.p.stdout], [], [], 30)[0]:
                 sys.exit(f"bloodrive said nothing for 30 s, after:\n{out.decode()}")
@@ -67,16 +75,23 @@ class Act:
             if not more:
                 sys.exit(f"bloodrive has quit, after:\n{out.decode()}")
             out += more
-        return out.decode()
+            if first is None and b"\n" in out:
+                first = now()
+        return out.decode(), first
+
+    def line(self, number):
+        """What the list says about a number."""
+        found = re.search(rf"^ *{number} .*", self.list, re.M)
+        return found[0].strip() if found else "nothing"
 
     def number(self, name):
         """The number of something in the list, by its name."""
         nth = re.fullmatch(r"(.*) (\d)", name)
-        lines = [m for m in re.finditer(r'^ *#(\d+) [a-z ]+? "(.*?)"', self.list, re.M)]
+        lines = list(re.finditer(r'^ *(#\d+) [a-z ]+? "(.*?)"', self.list, re.M))
         found = [m[1] for m in lines if m[2] == name]
         if not found and nth:
             found = [m[1] for m in lines if m[2] == nth[1]][int(nth[2]) - 1:]
-        return "#" + (found[0] if found else "0")
+        return found[0] if found else "#0"
 
     def effects(self):
         """What happened in the app since the last time, with the time."""
@@ -89,29 +104,32 @@ class Act:
         return [line.split(" ", 1) for line in new if " " in line]
 
     def say(self, command, answer="no"):
-        """Gives a command, and returns what came of it and its times."""
+        """Gives a command. Returns what came of it, when that was known, and its times."""
         names = {self.number(n): n for n in re.findall(r"\{(.*?)\}", command)}
         for number, name in names.items():
             command = command.replace("{" + name + "}", number)
         self.p.stdin.write((command + "\n").encode())
         self.p.stdin.flush()
-        out = self.until(b"\n> ", b"(yes or no) ")
+        out, known = self.until(b"\n> ", b"(yes or no) ")
         asked = ""
         if out.endswith("(yes or no) "):
             asked = out[:-len(" (yes or no) ")] + f" {answer}\n"
             self.p.stdin.write((answer + "\n").encode())
             self.p.stdin.flush()
-            out = self.until(b"\n> ")
-        known = time.clock_gettime(time.CLOCK_UPTIME_RAW)
+            out, known = self.until(b"\n> ")
         said, _, rest = out.partition("\n")
         if re.search(r"^\S.* · ", rest, re.M):
             self.list = rest
+        took = re.search(r" \((\d+) ms\)$", said)
+        said = said[:took.start()] if took else said
+        # The new list mustn't contradict what we've just been told.
+        state = re.fullmatch(r'Worked: (#\d+) (?:is (.*)|says (".*"))\.', said)
+        if state and (f"· {state[2]}" if state[2] else f"= {state[3]}") not in self.line(state[1]):
+            said += f" But the list has: {self.line(state[1])}"
         for number, name in names.items():
             said = re.sub(re.escape(number) + r"\b", lambda _: "{" + name + "}", said)
-        took = re.search(r" \((\d+) ms\)$", said)
         to_call = re.search(r"command to call ([\d.]+) ms", rest)
-        return (asked + (said[:took.start()] if took else said), known,
-                float(took[1]) if took else None, float(to_call[1]) if to_call else None)
+        return asked + said, known, float(took[1]) if took else None, float(to_call[1]) if to_call else None
 
 
 def steps(program, pid, log, file, kind, *more):
@@ -137,22 +155,20 @@ def steps(program, pid, log, file, kind, *more):
     sys.exit(1 if diff else 0)
 
 
-def times(program, pid, log, name, on, off, count):
+def times(program, pid, log, name, count, *commands):
     act, call, known, app = Act(program, pid, log), [], [], []
     for i in range(int(count)):
-        said, at, took, to_call = act.say(off if i % 2 else on)
+        said, at, took, to_call = act.say(commands[i % len(commands)])
         effects = act.effects()
-        if took is None or not effects:
+        if not said.startswith("Worked") or "But the list" in said or not effects:
             sys.exit(f"{name}: {said}, and the app noticed {effects}")
         call.append(to_call)
         known.append(took)
-        # What's left of the time once the app has reacted is ours.
-        app.append(max(0, took - (at - float(effects[0][0])) * 1000))
-
-    def of(all):
+        # What we need after the app has done it is ours, and the rest is the app's.
+        app.append(max(0, took - (at - float(effects[-1][0])) * 1000))
+    for what, all in (("command to call", call), ("call to outcome", known), ("of that, the app", app)):
         all = sorted(all)
-        return f"median {all[len(all) // 2]:5.1f}, p95 {all[int(len(all) * 0.95)]:5.1f}, slowest {all[-1]:5.1f} ms"
-    print(f"{name:14} command to call: {of(call)}\n{'':14} call to outcome: {of(known)}\n{'':14} of that, the app: {of(app)}")
+        print(f"{name:20} {what:17} median {all[len(all) // 2]:5.1f}, p95 {all[int(len(all) * 0.95)]:5.1f}, slowest {all[-1]:5.1f} ms")
 
 
 if __name__ == "__main__":

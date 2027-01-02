@@ -110,3 +110,16 @@ Unclear: {Notes} got the focus, but the text wasn't sent. "Notes about Bob" is g
 Worked: {Notes} says "call back".
 (Safari) ~ input Notes = 
 ~ input Notes = call back
+
+# Only on a virtual Mac
+# A popup opens its menu, and the choice is pressed there. Capitals don't matter.
+> set {Size} "large"
+Worked: {Size} says "Large".
+~ change Size = Large
+> set {Size} "Large"
+Not sent: {Size} already says that.
+> set {Size} "Huge"
+Unclear: {Size} was pressed, but nothing was chosen. There's no "Huge" in its menu.
+> press {Small} expect no "Large"
+Worked: the menu with "Large" closed.
+~ change Size = Small

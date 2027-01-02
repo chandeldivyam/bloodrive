@@ -1,5 +1,5 @@
-// Shows a page, from a file or an address, in an Electron window that can't take the keyboard. Prints its pid once
-// the page is there, and quits after two minutes.
+// Shows a page, from a file or an address, in an Electron window that can't take the
+// keyboard. Prints its pid once the page is there, and quits after two minutes.
 const { app, BrowserWindow } = require('electron')
 app.setActivationPolicy('accessory')
 app.whenReady().then(() => {
