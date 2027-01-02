@@ -3,7 +3,8 @@
 
     act.py serve PORT LOG                    serves fixture/, and writes down what a page says
                                              happened in it
-    act.py steps PROGRAM PID LOG FILE [all]  gives the commands in FILE. Without "all", it
+    act.py steps PROGRAM PID LOG FILE KIND [all]
+                                             gives the commands in FILE. Without "all", it
                                              stops at the line "# Only on a virtual Mac"
     act.py times PROGRAM PID LOG NAME ON OFF COUNT
                                              gives two commands in turn, and prints how long
@@ -11,8 +12,8 @@
 
 FILE has commands ("> set {Gift wrap} off"), what bloodrive says afterwards, and what the
 app itself noticed ("~ change Gift wrap = off"). {Gift wrap} stands for the number that the
-list gives it, and {Remove 2} for the second thing with that name. So the same file fits every
-browser.
+list gives it, and {Remove 2} for the second thing with that name. A line that starts with
+"(Safari)" is only for that KIND of app. So one file fits every browser.
 
 LOG has one line for everything that happened in the app. The first one can be its pid.
 """
@@ -34,6 +35,10 @@ def serve(port, log):
                 f.write(f"{time.clock_gettime(time.CLOCK_UPTIME_RAW)} {what}\n")
             self.send_response(204)
             self.end_headers()
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
 
         def log_message(self, *_):
             pass
@@ -109,9 +114,10 @@ class Act:
                 float(took[1]) if took else None, float(to_call[1]) if to_call else None)
 
 
-def steps(program, pid, log, file, *more):
+def steps(program, pid, log, file, kind, *more):
     with open(file) as f:
-        wanted = f.read()
+        lines = [re.fullmatch(r"(?:\((\w+)\) )?(.*)", line) for line in f.read().split("\n")]
+    wanted = "\n".join(m[2] for m in lines if m[1] in (None, kind))
     if not more:
         wanted = wanted.split("# Only on a virtual Mac\n")[0]
     act, got = Act(program, pid, log), []

@@ -498,7 +498,7 @@ test "a press that has worked can be repeated" {
         let p = Person {}
         assert p.say("press {Add} expect \"2 items\"")? == "Worked: \"2 items\" appeared."
         // The same text is there already, so this time we can't tell.
-        assert p.say("press {Add} expect \"2 items\"")?.starts_with("Unclear: `press #1` was sent, but \"2 items\" hasn't turned up, as far as I can tell.")
+        assert p.say("press {Add} expect \"2 items\"")?.starts_with("Unclear: `press #1` was sent. \"2 items\" was there before, too.")
         p.look()?
         // If it has worked with a yes, there's nothing left to ask.
         Stage.change(.Say(count, "1 item"))
@@ -601,7 +601,7 @@ test "a menu over the window doesn't make anything go away" {
     let opens = Script { does: [on(more, "AXPress", 30, [.Show(menu), .Window(5, 101)])] }
     provide { std.sys.Clock.Test, Live(f, opens) } {
         let p = Person {}
-        assert p.say("press {More} expect no \"Draft\"")?.starts_with("Unclear: `press #1` was sent, but \"Draft\" isn't gone, as far as I can tell.")
+        assert p.say("press {More} expect no \"Draft\"")?.starts_with("Unclear: `press #1` was sent. \"Draft\" isn't in sight, but I can't tell whether it's gone. Something else is in front now.")
     }
     provide { std.sys.Clock.Test, Live(f, Script { does: [on(more, "AXPress", 30, [.Hide(draft)])] }) } {
         let p = Person {}
@@ -777,6 +777,44 @@ test "what lies over something counts, even if the browser notices only later" {
             p.look()?
             Stage.change(.Show(OVER))
             assert p.tell("set {Gift wrap} on", false)? == "Not sent: #1 is out of sight, or something lies over it."
+        }
+    }
+}
+
+test "it says why a text doesn't count" {
+    let f = using("Projects")
+    let save = f.pressable(1, "AXButton", "Save")
+    let name = f.field(1, "Name", "")
+    let error = f.text(1, "Enter a name")
+    // While the dialog is open, a browser doesn't tell what's on the page behind it.
+    let dialog = f.hide(f.add(1, Node { role: "AXSheet", frame: .Some(Rect { width: 300.0, height: 200.0 }) }))
+    f.text(dialog, "Replace it?")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(name, "AXValue", 20, [.Say(error, "Enter a longer name")])] }) } {
+        let p = Person {}
+        assert p.say("press {Save} expect \"Saved\"")? == "Unclear: `press #1` was sent. \"Saved\" hasn't turned up. Nothing has changed in the window since."
+        assert p.tell("press {Save} expect no \"Saved\"", true)? == "Unclear: `press #1` was sent. \"Saved\" wasn't there before, either. Nothing has changed in the window since."
+        assert p.say("set {Name} \"Al\" expect no \"Enter a\"")?.starts_with("Unclear: `set #2 \"Al\"` was sent, and #2 says \"Al\". \"Enter a\" is still there. New since then: ")
+        // The field says so, and that's enough. The text only has to be there, or be gone.
+        assert p.say("set {Name} \"Alexandra\" expect \"longer\"")? == "Worked: #2 says \"Alexandra\", and \"longer\" is there."
+    }
+}
+
+test "a page in Chromium can be used once the app treats us like a screen reader" {
+    let f = Fake { chromium: true, states_after: 2000, ..using("Shop") }
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    f.pressable(page, "AXButton", "Buy")
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        assert see_to_use(7, Limits {})?.seen.len() == 3
+        assert ms() == 2000
+        // The next time there's nothing to wait for.
+        let _ = see_to_use(7, Limits {})?
+        assert ms() == 2000
+    }
+    // If that never happens, we still list what there is. Nor do we wait in other apps.
+    for chromium in [true, false] {
+        provide { std.sys.Clock.Test, Live(Fake { chromium, states_after: 60_000, ..f.clone() }, Script {}) } {
+            assert see_to_use(7, Limits {})?.seen.len() == 3
+            assert ms() == if chromium { 5000 } else { 0 }
         }
     }
 }

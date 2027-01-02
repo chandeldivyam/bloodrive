@@ -14,7 +14,8 @@ priv struct Fake {
     searches: bool = true
     /// Its web pages answer only after this many milliseconds.
     page_after: u64 = 0
-    /// It tells whether boxes are ticked only after this many milliseconds.
+    /// It tells whether boxes are ticked, and lets itself be used, only after this many
+    /// milliseconds.
     states_after: u64 = 0
     /// Its web pages have finished loading.
     loaded: bool = true
@@ -162,7 +163,9 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         }
     }
     fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can_open }
-    fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(action.to_str() ?? "") }
+    fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } {
+        f.els[h.to_u64()].can.contains(action.to_str() ?? "") && std.sys.Clock.now() >= f.states_after * 1_000_000
+    }
     fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(name.to_str() ?? "") }
     fn windows() -> Vec<OnScreen> { f.shown.clone() }
     fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError } {

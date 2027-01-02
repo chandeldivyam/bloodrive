@@ -15,7 +15,7 @@ pub fn play(pid: i32, timing: bool) -> u8 needs { Ax, Hands, Terminal, std.sys.S
     let doubts = Doubts {}
     loop {
         let shown: Option<Shown> = .None
-        match try see(app, Limits {}) {
+        match try see_to_use(app, Limits {}) {
             .Ok(look) => {
                 // Our terminal will be in front from now on.
                 app = look.app.pid

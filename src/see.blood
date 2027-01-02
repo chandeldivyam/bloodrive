@@ -250,6 +250,21 @@ pub fn see(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails {
     }
 }
 
+/// The same for someone who wants to use the window. In Chromium, nothing on a page can be
+/// pressed until the app treats us like a screen reader, and that takes it two seconds.
+pub fn see_to_use(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } fails { SeeError } {
+    let found = see(pid, limits)?
+    let i = found.seen.find_index({ s => s.node.role is "AXButton" | "AXLink" | "AXCheckBox" | "AXRadioButton" | "AXPopUpButton" && !s.node.disabled && is_in_page(found, s) }) ?? return found
+    let h = found.seen[i].handle
+    while !(Ax.can(h, c"AXPress") ?? false) && will_tell(found.app, limits) {
+        std.time.sleep(std.time.millis(50))
+        if Ax.can(h, c"AXPress") ?? false { return see(found.app.pid, limits)? }
+    }
+    found
+}
+
+priv fn is_in_page(l: Look, s: Seen) -> bool { l.seen[0].handle != s.handle && page_around(l, s.parent).is_some() }
+
 /// Whether less than `most` milliseconds have passed since this was first asked.
 priv fn is_within(mut since: Option<u64>, now: u64, most: u64) -> bool {
     let start = since ?? now

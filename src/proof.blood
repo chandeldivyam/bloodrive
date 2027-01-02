@@ -125,7 +125,12 @@ priv fn opened_around(a: Side, b: Side, i: u64) -> Option<str> {
 priv fn is_open_only_in(a: Side, b: Side, i: u64, kind: str) -> bool {
     // We know of every window, sheet and menu, also of those that weren't listed.
     if i == 0 { return !b.look.open.contains(a.look.seen[0].handle) }
-    if a.twin(b, i) is .Some(_) || may_be_there(a, b, i) { return false }
+    if a.twin(b, i) is .Some(j) {
+        // In Safari, a dialog that has closed stays on the page as an empty group.
+        let left = b.look.seen[j]
+        let .Some(inside) = left.order else { return false }
+        if layer(left.node).is_some() || inside.total > 0 { return false }
+    } else if may_be_there(a, b, i) { return false }
     // Some pages make everything anew while it stays open. Then it said the same before.
     for j in 0..b.look.seen.len() {
         let same = (layer(b.look.seen[j].node) ?? "") == kind && !a.place.contains(b.look.seen[j].handle)

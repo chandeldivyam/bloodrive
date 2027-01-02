@@ -379,6 +379,18 @@ test "a dialog on a page hides everything else" {
     // A dialog that's made anew while it stays open is still the same one.
     let again = std.text.replace(std.text.replace(PAGE_WITH_DIALOG, "9 dialog", "19 dialog"), "10 button", "20 button")
     assert came(PAGE_WITH_DIALOG, again, "Delete order 7?") == .None
+    // In Safari, it stays as an empty group, which still has its name.
+    let closed = std.text.replace(page, "5 button New", "5 button New\n      9 group Delete order 7?")
+    for text in ["Delete order 7?", "Delete"] {
+        assert came(closed, PAGE_WITH_DIALOG, text) == .Some(.With("dialog"))
+        assert went(PAGE_WITH_DIALOG, closed, text) == .Some(.With("dialog"))
+    }
+    // If there's something in that group, it may have been open as well.
+    let open = std.text.replace(closed, "9 group Delete order 7?", "9 group Delete order 7?\n        10 button Delete")
+    for text in ["Delete order 7?", "Delete"] {
+        assert came(open, PAGE_WITH_DIALOG, text) == .None
+        assert went(PAGE_WITH_DIALOG, open, text) == .None
+    }
     // Some corners of a page stay in sight next to a dialog.
     let with_corner = """
         1 window Shop
