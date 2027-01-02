@@ -1663,3 +1663,68 @@ test "the title of a window counts as well" {
     assert came("1 window Untitled", "2 window Letter", "Letter") == .Some(.With("window"))
     assert came("1 window Letter", "1 window Letter", "Letter") == .None
 }
+
+test "a long text shows another part of itself" {
+    for (kind, fixed) in [("field", false), ("field", true), ("text", false)] {
+        let first = sketch("""
+            1 window Notes
+              2 button Next
+              3 $kind Essay = From Ada to Bob
+              4 button Close
+            """)
+        let second = first.clone()
+        second.seen[2].value = .Text { text: "Dear Cleo", spoken: "" }
+        for l in [(false, false), (false, true), (true, false), (true, true)] {
+            let (a, b) = (first.clone(), second.clone())
+            a.seen[2].fixed = fixed
+            b.seen[2].fixed = fixed
+            if l.0 { a.seen[2].node.characters = .Some(5000) }
+            if l.1 { b.seen[2].node.characters = .Some(5000) }
+            // If all of it was read at the time it wasn't there, it has come or gone.
+            assert appeared(a, b, "Cleo").is_some() == !l.0
+            assert vanished(a, b, "Bob").is_some() == !l.1
+        }
+        // Some apps make the text anew when it scrolls.
+        let inside = sketch("""
+            1 window Notes
+              2 button Next
+              3 scroll
+                4 $kind Essay = From Ada to Bob
+            """)
+        inside.seen[3].node.characters = .Some(5000)
+        let anew = inside.clone()
+        anew.seen[3].handle = 9
+        anew.seen[3].value = .Text { text: "Dear Cleo", spoken: "" }
+        assert appeared(inside, anew, "Cleo").is_none() && vanished(inside, anew, "Bob").is_none()
+    }
+    // What comes up next to one is still new.
+    let before = sketch("""
+        1 window Notes
+          2 field Essay = From Ada to Bob
+          3 button Close
+        """)
+    before.seen[1].node.characters = .Some(5000)
+    let after = sketch("""
+        1 window Notes
+          2 field Essay = From Ada to Bob
+          3 button Close
+          4 text Saved
+        """)
+    after.seen[1].node.characters = .Some(5000)
+    assert appeared(before, after, "Saved").is_some()
+}
+
+test "what nobody can change isn't a field" {
+    let look = sketch("""
+        1 window Chat
+          2 button Clear
+          3 scroll
+            4 field Log = Ada: Hello
+          5 field Message = Hi Ada
+        """)
+    look.seen[3].fixed = true
+    let sent = look.clone()
+    sent.seen[3].value = .Text { text: "Ada: Hello\nBob: Hi Ada", spoken: "" }
+    sent.seen[4].value = .Text { text: "", spoken: "" }
+    assert appeared(look, sent, "Hi Ada") == .Some(.Itself)
+}

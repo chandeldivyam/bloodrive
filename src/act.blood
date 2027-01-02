@@ -44,7 +44,10 @@ priv struct Pick { list: u32, selected: std.ffi.CStr, by_list: bool }
 
 /// What the target itself says if it worked. With `Alone`, the list has to say that it's
 /// selected, and nothing else.
-priv enum Goal { Nothing, State(str), NotState(str), Text(str), Choice(str), Alone(Pick) }
+priv enum Goal { Nothing, State(str), NotState(str), Text(Told), Choice(str), Alone(Pick) }
+
+/// What a field should say, and whether it said that already but for more line ends.
+priv struct Told { text: str, almost: bool }
 
 priv struct Plan {
     target: u64, label: str, kind: str, name: str, way: Way, goal: Goal, pins: Pins
@@ -65,6 +68,8 @@ priv const FOCUS_MS: u64 = 1500
 /// What a page changes because a field got the focus can show up a moment after the focus. In
 /// Safari's engine, that took up to 4 ms.
 priv const PAGE_MS: u64 = 20
+/// How long a page may take to show suggestions for what's been filled in.
+priv const OFFER_MS: u64 = 500
 /// How long to watch a box in Chromium if nothing can tell us that the page has confirmed it.
 priv const GUESS_MS: u64 = 250
 /// How often to look again before the call if things are changing. Some never stop.
@@ -158,8 +163,18 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
                 goal = .Choice(tidy(text))
             }
             else if l.kind != "password field" {
-                if text_of(s) == text { fail Refused { why: "$label already says that." } }
-                goal = .Text(text.clone())
+                let almost = true
+                if full_text(s, text) is .Some(now) {
+                    if is_same_text(now, text) { fail Refused { why: "$label already says that." } }
+                    almost = is_almost(now, text)
+                }
+                goal = .Text(Told { text: text.clone(), almost })
+            }
+            // Chrome says of any combo box on a page that it can be filled in. But only a field is part of
+            // something that can be edited. Safari doesn't tell.
+            if in_page && l.kind == "combo box" && Ax.has(look.app.pid, CHROMIUM) && !answer(has(s.handle, c"AXEditableAncestor"), label)? {
+                let how = if answer(try Ax.can(s.handle, c"AXPress"), label)? { "Press it, and then the one you want." } else { "It needs a real click, and I can't click yet." }
+                fail Refused { why: "$label takes no text, only one of its choices. $how" }
             }
             if l.kind != "popup" {
                 // In Safari, a password field takes only what's typed. And an address bar shows
@@ -173,12 +188,19 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     if way is .Press | .Choose(_) {
         // Chrome says that another tab is selected as soon as that's pressed, and can still show
         // the same page.
-        let only_says_so = !in_page && l.kind is "tab" | "radio button" && Ax.browses(look.app.pid)
-        if only_says_so || !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } }
+        let tab = !in_page && l.kind is "tab" | "radio button" && Ax.browses(look.app.pid)
+        // Safari's engine offers a press for any text on a page, and then does nothing. And many menus
+        // that a page draws itself listen only to the mouse.
+        let in_vain = tab || (in_page && (l.kind == "menu item" || (s.node.role == "AXStaticText" && !Ax.has(look.app.pid, CHROMIUM))))
+        if in_vain || !answer(try Ax.can(s.handle, c"AXPress"), label)? { fail Refused { why: "$label needs a real click, and I can't click yet." } }
     }
     let pins = pin(look, shown.lines, target, label, c.whom)?
     let guesses = pins.guesses && l.kind is "checkbox" | "switch" | "toggle" | "radio button"
     Plan { target, label, kind: l.kind.clone(), name: l.name.clone(), way, goal, pins, guesses }
+}
+
+priv fn has(h: u32, name: std.ffi.CStr) -> Result<bool, AxError> needs { Ax } {
+    match try Ax.get(h, name) { .Ok(found) => .Ok(found.is_some()), .Err(e) => .Err(e) }
 }
 
 priv fn answer(move given: Result<bool, AxError>, label: str) -> bool fails { Refused } {
@@ -330,6 +352,8 @@ priv fn choose(shown: Look, p: Plan, c: Command, run: u32, before: Before, text:
         .Err(.NotOpened) => Done { outcome: .Unclear("$pressed Its menu hasn't opened."), presses: 1 }
         .Err(.Missing(why)) => Done { outcome: .Unclear("$pressed $why") }
         .Ok(choice) => {
+            // Whether or not it's picked again, the popup would say the same.
+            if choice.name == tidy(text_of(shown.seen[p.target])) { return Done { outcome: .Unclear("$pressed It already says ${quoted(choice.name, MOST_NAME)}.") } }
             if (try check(shown, p.pins, .Some(choice.clone()))) is .Err(e) { return Done { outcome: .Unclear("$pressed ${e.why}") } }
             let call = Hands.press(run, choice.item, c"AXPress")
             if stopped(call) is .Some(why) { return Done { outcome: .Unclear("$pressed ${stop_words(why)}") } }
@@ -436,7 +460,11 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         if why is .Some(w) { if w != .Silence || (silent && now >= limit + DEAF_MS) { return .Unclear("${stop_words(w)} `${c.short()}` had already been sent.") } }
         if got.lost == .Some(.NoApp) { break }
         if !silent {
-            if seen is .Some(how) { return .Worked("$how (${since(call)} ms)") }
+            if seen is .Some(how) {
+                let ago = since(call)
+                let more = if p.pins.in_page && p.kind == "combo box" && offers_more(p, h, run) { " It shows suggestions, and may only count once one is picked." } else { "" }
+                return .Worked("$how$more ($ago ms)")
+            }
             if never && got.sure.is_some() && right { break }
             // If something couldn't be read, the app is still busy.
             if blind { if changed is .Some(at) { if got.look is .Some(l) { if l.is_complete() && now - at >= CALM_MS { break } } } }
@@ -450,6 +478,33 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         std.time.sleep(std.time.millis(std.num.min(5 + now / 10, 100).to_i64()))
     }
     .Unclear(so_far(shown, p, c, before, got))
+}
+
+/// Whether a field on a page shows suggestions for what it was told. They can come a moment after the
+/// text. But once the person has touched anything, they can be for something else.
+priv fn offers_more(p: Plan, h: u32, run: u32) -> bool needs { Ax, Hands, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    Ax.budget(OFFER_MS)
+    while timer.elapsed_ms() < OFFER_MS {
+        let offers = false
+        // Some pages put another field in front of it, with the same text. That one has the focus then.
+        for x in [h, (Ax.get(0, c"AXFocusedUIElement") ?? .None) ?? h] {
+            let now = ask_again(x) ?? continue
+            if now.node.open == .Some(true) && (x == h || stands_for(now, h)) && reached(p, x).is_some() { offers = true }
+        }
+        if Hands.gate(run).is_some() { return false }
+        if offers { return true }
+        std.time.sleep(std.time.millis(20))
+    }
+    false
+}
+
+/// Whether something belongs to an element, or covers most of it.
+priv fn stands_for(s: Seen, h: u32) -> bool needs { Ax } {
+    if is_inside(s.handle, h) { return true }
+    let f = s.node.frame ?? return false
+    let g = (ask_again(h) ?? return false).node.frame ?? return false
+    f.within(g).area() * 2.0 > g.area()
 }
 
 /// Whether the last look shows that it worked, and how. `state` is what the target says if
@@ -486,21 +541,47 @@ priv fn reached(p: Plan, h: u32) -> Option<str> needs { Ax } {
         .Nothing => false
         .State(wanted) => state_of(now, p.kind) == .Some(wanted.clone())
         .NotState(old) => if state_of(now, p.kind) is .Some(s) { s != old } else { false }
-        .Text(text) => {
-            if text.len() <= LONG { text_of(now) == text }
-            // Of a long text, we otherwise only take the part that's in sight.
-            else if (try Ax.value(h)) is .Ok(.Text { text: all, .. }) { all == text } else { false }
-        }
+        .Text(t) => if full_text(now, t.text) is .Some(says) { is_same_text(says, t.text) || (!t.almost && is_almost(says, t.text)) } else { false }
         .Choice(name) => tidy(text_of(now)) == name
         .Alone(e) => is_alone_in(e, h)
     }
     if there { .Some(p.says(now)) } else { .None }
 }
 
+/// All that a field says, to compare it with `wanted`. Of a long text, a look only has a part.
+priv fn full_text(s: Seen, wanted: str) -> Option<str> needs { Ax } {
+    if s.value is .Unknown { return .None }
+    if !is_excerpt(s) && wanted.len() <= LONG { return .Some(text_of(s)) }
+    match try Ax.value(s.handle) { .Ok(.Text { text, .. }) => .Some(text.clone()), _ => .None }
+}
+
+/// Whether a field says what it was told to. Some give back another line end, or an ordinary space for
+/// a hard one.
+priv fn is_same_text(says: str, told: str) -> bool { plain_text(says) == plain_text(told) }
+
+/// Whether it does but for more line ends. A page that makes paragraphs of a text gives it back with two
+/// between them, or with one at its end.
+priv fn is_almost(says: str, told: str) -> bool {
+    let lines = plain_text(says).split("\n")
+    let at: u64 = 0
+    for line in plain_text(told).split("\n") {
+        while at < lines.len() && lines[at].is_empty() && !line.is_empty() { at += 1 }
+        if at == lines.len() || lines[at] != line { return false }
+        at += 1
+    }
+    lines[at..].all({ l => l.is_empty() })
+}
+
+priv fn plain_text(s: str) -> str {
+    let out = std.text.replace(std.text.replace(s, "\r\n", "\n"), "\r", "\n")
+    std.text.replace(out, "\u{a0}", " ")
+}
+
 /// What the target says about itself, as in "#3 is on".
 priv fn Plan.says(p: Plan, now: Seen) -> str needs { Ax } {
     if p.goal is .Text(_) | .Choice(_) {
-        let text = text_of(now)
+        // Of a long text, a look only has what's in sight.
+        let text = if p.goal is .Text(t) { full_text(now, t.text) ?? text_of(now) } else { text_of(now) }
         return if text.is_empty() { "${p.label} is empty" } else { "${p.label} says ${quoted(text, MOST_NAME)}" }
     }
     if p.goal is .Alone(e) { if now.node.selected && !is_alone_in(e, now.handle) { return "${p.label} may not be the only one that's selected" } }
@@ -583,11 +664,14 @@ priv fn missed(e: Expect, before: Vec<Look>, after: Look) -> str {
     if e.gone {
         if is { return "is still there" }
         if was { return "isn't in sight, but I can't tell whether it's gone" }
-        return if before.all({ b => b.is_complete() }) { "wasn't there before, either" } else { "isn't in sight, and I can't tell whether it was there before" }
+        return if before.all({ b => shows_all(b) }) { "wasn't there before, either" } else { "isn't in sight, and I can't tell whether it was there before" }
     }
     if is { return if was { "was there before, too" } else { "is there, but I can't tell whether it's new" } }
-    if after.is_complete() { "hasn't turned up" } else { "isn't in sight, but I can't tell whether it has turned up" }
+    if shows_all(after) { "hasn't turned up" } else { "isn't in sight, but I can't tell whether it has turned up" }
 }
+
+/// Whether everything in the window was in sight and could be read, also in a long text.
+priv fn shows_all(l: Look) -> bool { l.is_complete() && !l.seen.any({ s => is_excerpt(s) }) }
 
 /// The most things to mention that have changed.
 priv const MOST_CHANGES: u64 = 6
@@ -596,14 +680,25 @@ priv const MOST_CHANGES: u64 = 6
 /// What we couldn't read before isn't new, and what we can't read now isn't gone.
 priv fn changes(before: Look, after: Look) -> Vec<str> {
     if before.seen[0].handle != after.seen[0].handle { return ["Something else is in front now."].to_vec() }
-    let was = phrases(before)
-    let now = phrases(after)
+    let was = phrases(short_texts(before))
+    let now = phrases(short_texts(after))
     let new = without(now, was)
     let gone = without(was, now)
     let out: Vec<str> = []
     if before.is_complete() && !new.is_empty() { out.push("New since then: ${some_of(new)}.") }
     if after.is_complete() && !gone.is_empty() { out.push("Gone: ${some_of(gone)}.") }
-    if before.is_complete() && after.is_complete() && out.is_empty() { out.push("Nothing has changed in the window since.") }
+    if !before.is_complete() || !after.is_complete() { return out }
+    if out.is_empty() && now != was { out.push("The same things are in another order now.") }
+    // What's in sight of a long text can have been there before, and what isn't can still be there.
+    if out.is_empty() && phrases(before) != phrases(after) { out.push("Only a long text has changed since, or shows another part of itself.") }
+    if out.is_empty() { out.push(if shows_all(before) && shows_all(after) { "Nothing has changed in the window since." } else { "Nothing in sight has changed since." }) }
+    out
+}
+
+/// A look without what its long texts say.
+priv fn short_texts(l: Look) -> Look {
+    let out = l.clone()
+    for i in 0..out.seen.len() { if is_excerpt(out.seen[i]) { out.seen[i].value = .None } }
     out
 }
 

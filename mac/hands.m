@@ -34,6 +34,7 @@ typedef struct {
     double reach;     // how far the pointer may move from `start`
     CGPoint start;
     BOOL caps_lock;   // whether it was on when the run began
+    CGEventFlags held;  // and which of these: Caps Lock, Shift, Control, Option, Command, fn
     uint32_t keys, clicks;  // how often the person had pressed a key or a button by then
 } Gate;
 
@@ -91,6 +92,11 @@ static BOOL holds_button(void) {
     return NO;
 }
 
+static CGEventFlags modifiers(CGEventFlags all) {
+    return all & (kCGEventFlagMaskAlphaShift | kCGEventFlagMaskShift | kCGEventFlagMaskControl
+        | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskSecondaryFn);
+}
+
 // How often a key or a button has been pressed since macOS started. Only the difference means
 // something. It also shows a tap that was over before we looked. But while the keyboard is hidden,
 // macOS brings this up to date only about twice a second.
@@ -103,9 +109,9 @@ static uint32_t count_clicks(void) {
 static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *context) {
     (void)proxy, (void)context;
     uint32_t why = OPEN;
+    BOOL modifier = type == kCGEventFlagsChanged;
     switch (type) {
-        case kCGEventKeyDown:
-        case kCGEventFlagsChanged: why = STOP_KEY; break;
+        case kCGEventKeyDown: why = STOP_KEY; break;
         case kCGEventLeftMouseDown:
         case kCGEventRightMouseDown:
         case kCGEventOtherMouseDown: why = STOP_CLICK; break;
@@ -126,6 +132,9 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     }
     CGPoint at = CGEventGetLocation(e);
     os_unfair_lock_lock(&g_gate_lock);
+    // Karabiner-Elements reports this each time another app comes forward, though no key has
+    // changed.
+    if (modifier && modifiers(CGEventGetFlags(e)) != g_gate.held) why = STOP_KEY;
     if (why == STOP_MOVE && hypot(at.x - g_gate.start.x, at.y - g_gate.start.y) <= g_gate.reach) why = OPEN;
     if (why) close_gate(why);
     os_unfair_lock_unlock(&g_gate_lock);
@@ -170,6 +179,7 @@ static void listen_once(void) {
     for (int n = 0; n < 100 && CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true) == kCFRunLoopRunHandledSource; n++) {}
     BOOL hears = CGEventTapIsEnabled(g_tap), hidden = IsSecureEventInputEnabled();
     BOOL key = holds_key(), caps_lock = is_down(CAPS_LOCK), button = holds_button();
+    CGEventFlags held = modifiers(CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState));
     uint32_t keys = count_presses(kCGEventKeyDown), clicks = count_clicks();
     CGEventRef here = CGEventCreate(NULL);
     CGPoint pointer = here ? CGEventGetLocation(here) : CGPointZero;
@@ -189,6 +199,7 @@ static void listen_once(void) {
         g_gate.hidden = hidden;
         g_gate.start = pointer;
         g_gate.caps_lock = caps_lock;
+        g_gate.held = held;
         g_gate.keys = keys;
         g_gate.clicks = clicks;
         g_next.run = 0;

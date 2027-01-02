@@ -310,9 +310,16 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
                 let states = states_of(s, kind)
                 let value = value_of_control(s, kind)
                 let l = d.lines.len()
-                let loose: Loose = if name.is_empty() { .Join(l) } else if holds_text(kind) { .Drop } else { .Below(l) }
+                let loose: Loose = if name.is_empty() && !s.fixed { .Join(l) } else if holds_text(kind) { .Drop } else { .Below(l) }
                 inner = Around { depth: around.depth + 1, loose, rows: around.rows }
-                let _ = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind, name, value, states })
+                let word = kind.clone()
+                // What nobody can change is a text. But if it has the focus, it may be a terminal.
+                if s.fixed && !s.node.focused {
+                    word = "text"
+                    if name.is_empty() { name = tidy(text_of(s)) }
+                    if name == tidy(text_of(s)) { value = .None }
+                }
+                let _ = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind: word, name, value, states })
             }
         }
         .Row => {
@@ -593,7 +600,7 @@ priv fn without_repeats(lines: Vec<Line>, needless: Vec<u64>) -> Vec<Line> {
         let l = lines[i]
         while !around.is_empty() && around[around.len() - 1] >= l.depth { around.truncate(around.len() - 1) }
         if needless.contains(i) { continue }
-        if l.kind == "text" && ((i > 0 && labels(l, lines[i - 1])) || (i + 1 < lines.len() && labels(l, lines[i + 1]))) { continue }
+        if l.kind == "text" && l.value.is_none() && ((i > 0 && labels(l, lines[i - 1])) || (i + 1 < lines.len() && labels(l, lines[i + 1]))) { continue }
         if l.kind == "heading" && i + 1 < lines.len() && lines[i + 1].depth > l.depth && lines[i + 1].name == l.name { continue }
         if l.kind == "row" && l.name.is_empty() && l.states.is_empty() && i + 1 < lines.len()
             && lines[i + 1].kind == "row" && lines[i + 1].depth > l.depth { continue }
@@ -616,7 +623,7 @@ priv fn has_named_column(lines: [Line]) -> bool {
 }
 
 priv fn labels(text: Line, control: Line) -> bool {
-    control.kind != "text" && control.handle.is_some() && control.depth == text.depth
+    (control.kind != "text" || control.value.is_some()) && control.handle.is_some() && control.depth == text.depth
         && (text.name == control.name || text.name == "${control.name}:")
 }
 

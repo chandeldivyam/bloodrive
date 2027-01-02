@@ -9,6 +9,7 @@ static uint64_t g_slept;    // how long the Mac has been asleep
 static int g_key = -1;      // the key that's held down
 static BOOL g_caps_lock;
 static BOOL g_button;
+static CGEventFlags g_modifiers;
 static uint32_t g_keys, g_clicks;  // how often a key or a button has been pressed
 static BOOL g_hears = YES;  // whether macOS has left our tap on
 static BOOL g_hidden;       // whether a password field hides the keyboard
@@ -19,6 +20,7 @@ static uint64_t g_slow;     // how long macOS takes to say where the pointer is
 #define CGEventTapEnable(tap, on) ((void)(g_hears = (on)))
 #define CGEventSourceKeyState(source, key) ((key) == g_key || ((key) == 57 && g_caps_lock))
 #define CGEventSourceButtonState(source, button) g_button
+#define CGEventSourceFlagsState(source) g_modifiers
 #define CGEventSourceCounterForEventType(source, type) ((type) == kCGEventKeyDown ? g_keys : g_clicks)
 #define CFRunLoopRunInMode(mode, seconds, once) kCFRunLoopRunTimedOut
 #define IsSecureEventInputEnabled() g_hidden
@@ -59,6 +61,13 @@ static void move(double x, double y) {
 static void scroll(int by, int64_t momentum) {
     CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, by);
     CGEventSetIntegerValueField(e, kCGScrollWheelEventMomentumPhase, momentum);
+    hear(e);
+}
+
+static void report(CGEventFlags flags) {
+    CGEventRef e = CGEventCreateKeyboardEvent(NULL, 56, true);
+    CGEventSetType(e, kCGEventFlagsChanged);
+    CGEventSetFlags(e, flags);
     hear(e);
 }
 
@@ -171,6 +180,18 @@ int main(void) {
         g_caps_lock = NO;
         listen_once();
         expect("Caps Lock", try_call(run), STOP_KEY);
+
+        // A report that the modifier keys are as they were. What the keyboard is doesn't count.
+        g_modifiers = kCGEventFlagMaskAlphaShift;
+        run = begin();
+        report(kCGEventFlagMaskAlphaShift | kCGEventFlagMaskNumericPad);
+        expect("no modifier key has changed", try_call(run), OPEN);
+        report(kCGEventFlagMaskAlphaShift | kCGEventFlagMaskShift);
+        expect("Shift", try_call(run), STOP_KEY);
+        g_modifiers = 0;
+        run = begin();
+        report(kCGEventFlagMaskSecondaryFn);
+        expect("fn", try_call(run), STOP_KEY);
 
         run = begin();
         move(12, 16);

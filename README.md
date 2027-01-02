@@ -84,8 +84,9 @@ Right before anything is sent, it checks that everything around it still is as i
 - A slideshow or a player that doesn't say that it's a list can move on by itself while we wait. Then it can look as if what it showed before was gone, or as if what it shows now was the answer to a command.
 - A page that closes or goes on to another address doesn't prove that a text on it was deleted, because it can still be there. So `expect no` is unclear then.
 - If something next to a text never stops moving, we can't tell whether that text is new.
+- Of a text with more than 2,000 characters, we read only what's in sight. What turns up there can have been there before, so that's unclear.
 - After an unclear press, it asks before anything that could do the same again. That ends once you've said yes and it has worked, but only for the very same button, and only if nothing else in the window has changed in between. In a chat, which has gone on by then, or on a page that makes its buttons anew, it keeps asking.
-- What can only be clicked or typed into has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs and the address bar of a browser, and password fields in Safari.
+- What can only be clicked or typed into has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs and the address bar of a browser, menus that a page draws itself, and password fields in Safari.
 - A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
 - If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at, and the outcome is unclear.
 - Firefox and VS Code haven't been tested.

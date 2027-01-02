@@ -51,6 +51,20 @@ test "nothing that could do an unclear press again goes out without a yes" {
     assert d.question(Press { on: 9, choice: true, name: "Send" }).is_some()
     assert d.question(Press { on: 9, choice: true, name: "Save" }).is_none()
 
+    // The dots at the end can be written in two ways. But "…" alone isn't a part of every name.
+    let dots = sketch("""
+        1 window Chat
+          2 button Send…
+          3 button …
+          4 button Cancel
+        """)
+    let g = Doubts {}
+    g.note(dots, press_in(dots, "…", ""))
+    assert !asks(g, dots, "Cancel", "")
+    g.note(dots, press_in(dots, "Send…", ""))
+    assert g.question(Press { on: 9, choice: true, name: "Send..." }).is_some()
+    assert !asks(g, dots, "Cancel", "")
+
     // The same button, whatever it's called now.
     let renamed = sketch("""
         1 window Chat
@@ -174,6 +188,22 @@ test "a yes only settles what was for the same one" {
         (look.clone(), to_bob), (ada, other_ada), (torn.clone(), look.clone()), (look.clone(), torn.clone()), (torn.clone(), torn)
         (changing.clone(), changing), (strange.clone(), strange), (scrolled.clone(), scrolled)
     ] {
+        let d = Doubts {}
+        d.note(first, press_in(first, "Send", ""))
+        d.settle(second, press_in(second, "Send", ""))
+        assert asks(d, look, "Send", "")
+    }
+    // The list uses the same row and the same text for the next one, and counts it.
+    let next = look.clone()
+    next.seen[8].order = .Some(Order { from: 1, total: 2 })
+    // What one text ends with isn't what the next one begins with.
+    let east = look.clone()
+    east.seen[2].node.title = "Ada\nEast"
+    east.seen[2].node.description = "West"
+    let west = look.clone()
+    west.seen[2].node.title = "Ada"
+    west.seen[2].node.description = "East\nWest"
+    for (first, second) in [(look.clone(), next), (east, west)] {
         let d = Doubts {}
         d.note(first, press_in(first, "Send", ""))
         d.settle(second, press_in(second, "Send", ""))
