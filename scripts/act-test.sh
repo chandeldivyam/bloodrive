@@ -68,7 +68,8 @@ start() {
         webkit) .build/fixture "${typing:-web}" "$address" > "$out/$2.pid" & ;;
         electron) "$electron" fixture/electron.js $typing "$address" > "$out/$2.pid" 2> /dev/null & ;;
         chrome)
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run \
+            # It doesn't offer a guest to save a password or to sign in.
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --guest --no-first-run \
                 --no-default-browser-check --use-mock-keychain --password-store=basic \
                 --user-data-dir="$out/$2.data" "$address" > /dev/null 2>&1 &
             echo $! > "$out/$2.pid"
@@ -144,6 +145,7 @@ if [ -n "$all" ]; then
         esac
         start $app $app-type type.html
         steps $app-type "$pid" $file $kind
+        [ $app != textedit ] || cmp fixture/type.letter.txt "$out/letter.txt" || fail $app-type "it has saved something else"
         kill "$pid"
     done
 fi
