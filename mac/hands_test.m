@@ -1,6 +1,7 @@
 // Tests the gate in hands.m with a made-up clock, keyboard and mouse. Nothing is sent, and
 // nothing is heard. scripts/test.sh runs it.
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 
 static uint64_t g_ms;       // what time it is
@@ -10,6 +11,7 @@ static BOOL g_caps_lock;
 static BOOL g_button;
 static uint32_t g_keys, g_clicks;  // how often a key or a button has been pressed
 static BOOL g_hears = YES;  // whether macOS has left our tap on
+static BOOL g_hidden;       // whether a password field hides the keyboard
 
 #define clock_gettime_nsec_np(clock) ((g_ms + ((clock) == CLOCK_MONOTONIC_RAW ? g_slept : 0)) * NSEC_PER_MSEC)
 #define CGEventTapIsEnabled(tap) g_hears
@@ -17,7 +19,8 @@ static BOOL g_hears = YES;  // whether macOS has left our tap on
 #define CGEventSourceKeyState(source, key) ((key) == g_key || ((key) == 57 && g_caps_lock))
 #define CGEventSourceButtonState(source, button) g_button
 #define CGEventSourceCounterForEventType(source, type) ((type) == kCGEventKeyDown ? g_keys : g_clicks)
-#define CFRunLoopRunInMode(mode, seconds, once) ((void)0)
+#define CFRunLoopRunInMode(mode, seconds, once) kCFRunLoopRunTimedOut
+#define IsSecureEventInputEnabled() g_hidden
 // A call stops here on its way, right before the gate.
 static dispatch_semaphore_t g_arrives, g_goes_on;
 #define AXUIElementSetMessagingTimeout(e, seconds) (dispatch_semaphore_signal(g_arrives), dispatch_semaphore_wait(g_goes_on, DISPATCH_TIME_FOREVER))
@@ -33,11 +36,12 @@ static void expect(const char *what, uint32_t got, uint32_t wanted) {
     g_failed = 1;
 }
 
-// Begins a run that may go 50 ms without a sign of life. 0 if it doesn't begin.
+// Begins a run that may go 50 ms without a sign of life, or 15 with the keyboard hidden. 0 if it
+// doesn't begin.
 static uint32_t begin(void) {
     static uint32_t last;
     close_gate(STOP_ENDED);
-    g_next = (Gate){ .run = ++last, .reach = 20, .quiet = 50 * NSEC_PER_MSEC };
+    g_next = (Gate){ .run = ++last, .reach = 20, .quiet = 50 * NSEC_PER_MSEC, .quiet_hidden = 15 * NSEC_PER_MSEC };
     listen_once();
     uint32_t run = g_next.run ? 0 : last;
     g_next.run = 0;
@@ -86,6 +90,27 @@ int main(void) {
             expect("the old run, with a new one on", try_call(run), STOP_ENDED);
             expect("the new run", try_call(next), OPEN);
         }
+
+        // While the keyboard is hidden, a tap could fall in between much earlier. That also counts if
+        // it has only just been hidden, or was until now.
+        const BOOL hidden[][2] = { { YES, YES }, { NO, YES }, { YES, NO } };
+        for (int i = 0; i < 9; i++) {
+            const BOOL *is = hidden[i / 3];
+            g_hidden = is[0];
+            uint32_t run = begin();
+            g_hidden = is[1];
+            g_ms += 15;
+            closers[i % 3].first();
+            expect("15 ms are fine with the keyboard hidden", g_gate.why, OPEN);
+            g_hidden = is[0];
+            listen_once();
+            g_hidden = is[1];
+            g_ms += 16;
+            expect("we don't hear after more than that", (uint32_t)bd_hears(), 0);
+            closers[i % 3].first();
+            expect(closers[i % 3].who, try_call(run), STOP_SILENCE);
+        }
+        g_hidden = NO;
 
         // If macOS switches off our tap, there are no signs of life, however often we look.
         uint32_t run = begin();

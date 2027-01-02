@@ -4,6 +4,7 @@
 // to pass the gate right before it's made. The gate closes for good once the person uses the
 // keyboard or the mouse, and also when we can't tell any more whether they do.
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -28,6 +29,8 @@ typedef struct {
     uint64_t closed;  // when that was
     uint64_t sign;    // when the listener last gave a sign of life
     uint64_t quiet;   // how long it may go without one
+    uint64_t quiet_hidden;  // the same while the keyboard is hidden
+    BOOL hidden;      // whether it was when the listener last looked
     double reach;     // how far the pointer may move from `start`
     CGPoint start;
     BOOL caps_lock;   // whether it was on when the run began
@@ -53,8 +56,14 @@ static void close_gate(uint32_t why) {
     g_gate.closed = now_ns();
 }
 
+// While a password field hides the keyboard, nobody tells us about keys, and we can only look. So no
+// tap may fit between two looks.
+static BOOL is_silent(void) {
+    return now_ns() - g_gate.sign > (g_gate.hidden || IsSecureEventInputEnabled() ? g_gate.quiet_hidden : g_gate.quiet);
+}
+
 static void close_if_silent(void) {
-    if (now_ns() - g_gate.sign > g_gate.quiet) close_gate(STOP_SILENCE);
+    if (is_silent()) close_gate(STOP_SILENCE);
 }
 
 // Lets a call of this run through, or says why not. `when` is the time of that, so a call that
@@ -83,8 +92,8 @@ static BOOL holds_button(void) {
 }
 
 // How often a key or a button has been pressed since macOS started. Only the difference means
-// something. It also shows a tap that was over before we looked. But while a password field hides the
-// keyboard, macOS brings this up to date only about twice a second.
+// something. It also shows a tap that was over before we looked. But while the keyboard is hidden,
+// macOS brings this up to date only about twice a second.
 static uint32_t count_presses(CGEventType type) { return CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, type); }
 
 static uint32_t count_clicks(void) {
@@ -139,6 +148,14 @@ static void be_on_time(double period_ms, double work_ms) {
         (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
 }
 
+// A run loop or a semaphore with a time limit can take 90 ms longer than it should while the Mac is
+// busy. This doesn't.
+static void sleep_ms(double ms) {
+    mach_timebase_info_data_t base;
+    mach_timebase_info(&base);
+    mach_wait_until(mach_absolute_time() + (uint64_t)(ms * 1e6 * base.denom / base.numer));
+}
+
 static BOOL is_listening(void) {
     os_unfair_lock_lock(&g_gate_lock);
     BOOL on = g_listening;
@@ -148,8 +165,8 @@ static BOOL is_listening(void) {
 
 // Hears what the person does, then looks at every key, and only then gives a sign of life.
 static void listen_once(void) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, ROUND_MS / 1e3, false);
-    BOOL hears = CGEventTapIsEnabled(g_tap);
+    for (int n = 0; n < 100 && CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true) == kCFRunLoopRunHandledSource; n++) {}
+    BOOL hears = CGEventTapIsEnabled(g_tap), hidden = IsSecureEventInputEnabled();
     BOOL key = holds_key(), caps_lock = is_down(CAPS_LOCK), button = holds_button();
     uint32_t keys = count_presses(kCGEventKeyDown), clicks = count_clicks();
     CGEventRef here = CGEventCreate(NULL);
@@ -162,10 +179,12 @@ static void listen_once(void) {
     // This click may have come just now, and on_input hears of it only in the next round.
     if (button || clicks != g_gate.clicks) close_gate(STOP_CLICK);
     if (hears) g_gate.sign = now_ns();
+    g_gate.hidden = hidden;
     BOOL waits = g_next.run, begins = waits && hears && !key && !button;
     if (begins) {
         g_gate = g_next;
         g_gate.sign = now_ns();
+        g_gate.hidden = hidden;
         g_gate.start = pointer;
         g_gate.caps_lock = caps_lock;
         g_gate.keys = keys;
@@ -187,7 +206,10 @@ static void *listener(void *context) {
     while (true) {
         dispatch_semaphore_wait(g_listener_wakes, DISPATCH_TIME_FOREVER);
         CGEventTapEnable(g_tap, true);
-        while (is_listening()) @autoreleasepool { listen_once(); }
+        while (is_listening()) @autoreleasepool {
+            sleep_ms(ROUND_MS);
+            listen_once();
+        }
         CGEventTapEnable(g_tap, false);
     }
     return NULL;
@@ -208,7 +230,7 @@ static void *watchdog(void *context) {
         dispatch_semaphore_wait(g_watchdog_wakes, DISPATCH_TIME_FOREVER);
         while (is_listening()) {
             watch_once();
-            usleep(WATCH_MS * 1000);
+            sleep_ms(WATCH_MS);
         }
     }
     return NULL;
@@ -237,15 +259,15 @@ int32_t bd_listen(void) {
 
 // Begins a run as soon as the person holds no key and no button, and returns its number. 0 if
 // that takes longer than `wait_ms`. The pointer may move `reach` points, and the listener may
-// go `quiet_ms` without a sign of life.
-uint32_t bd_begin(uint32_t wait_ms, double reach, uint32_t quiet_ms) {
+// go `quiet_ms` without a sign of life, or `hidden_ms` while the keyboard is hidden.
+uint32_t bd_begin(uint32_t wait_ms, double reach, uint32_t quiet_ms, uint32_t hidden_ms) {
     static uint32_t last;
     uint32_t run = ++last;
     os_unfair_lock_lock(&g_gate_lock);
     close_gate(STOP_ENDED);
     BOOL asleep = !g_listening;
     g_listening = YES;
-    g_next = (Gate){ .run = run, .reach = reach, .quiet = (uint64_t)quiet_ms * NSEC_PER_MSEC };
+    g_next = (Gate){ .run = run, .reach = reach, .quiet = quiet_ms * NSEC_PER_MSEC, .quiet_hidden = hidden_ms * NSEC_PER_MSEC };
     os_unfair_lock_unlock(&g_gate_lock);
     if (asleep) {
         dispatch_semaphore_signal(g_listener_wakes);
@@ -280,7 +302,7 @@ uint32_t bd_gate(uint32_t run) {
 // Whether we can hear the person right now. This opens nothing that has closed.
 int32_t bd_hears(void) {
     os_unfair_lock_lock(&g_gate_lock);
-    BOOL yes = now_ns() - g_gate.sign <= g_gate.quiet;
+    BOOL yes = !is_silent();
     os_unfair_lock_unlock(&g_gate_lock);
     return yes;
 }

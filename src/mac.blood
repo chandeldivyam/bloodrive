@@ -47,7 +47,7 @@ priv struct CallFacts { ago: f64 = 0.0, state: u32 = 0, why: u32 = 0 }
 
 priv extern service Gate {
     fn listen() -> i32 = "bd_listen"
-    fn begin(wait_ms: u32, reach: f64, quiet_ms: u32) -> u32 = "bd_begin"
+    fn begin(wait_ms: u32, reach: f64, quiet_ms: u32, hidden_ms: u32) -> u32 = "bd_begin"
     fn end() = "bd_end"
     fn gate(run: u32) -> u32 = "bd_gate"
     fn hears() -> i32 = "bd_hears"
@@ -63,8 +63,10 @@ layer Terminal.Mac: Terminal needs { Gate } { fn forget() { Gate.forget() } }
 
 /// How far the pointer may move before that ends a run, in points.
 priv const REACH: f64 = 20.0
-/// How many milliseconds the listener may go without a sign of life.
+/// How many milliseconds the listener may go without a sign of life. While a password field hides the
+/// keyboard, that's less than anyone takes to press a key.
 priv const QUIET_MS: u32 = 50
+priv const HIDDEN_MS: u32 = 15
 
 priv const NONE: u32 = 0xffff_ffff
 /// Room for an element's texts, in bytes. Half of it is for a value, and that holds `LONG`
@@ -243,7 +245,7 @@ priv fn stop_of(why: u32) -> Stop {
 layer Hands.Mac: Hands needs { Gate } {
     fn listen() -> bool { Gate.listen() == 1 }
     fn begin(wait_ms: u64) -> Option<u32> {
-        let run = Gate.begin(wait_ms.to_u32(), REACH, QUIET_MS)
+        let run = Gate.begin(wait_ms.to_u32(), REACH, QUIET_MS, HIDDEN_MS)
         if run == 0 { .None } else { .Some(run) }
     }
     fn end() { Gate.end() }

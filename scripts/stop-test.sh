@@ -60,15 +60,10 @@ broken back-to-life 6 "could go on with the listener back" \
     '    if (hears) g_gate.sign = now_ns();
     if (hears && g_gate.why == STOP_SILENCE) g_gate.why = OPEN;'
 
-# A key that was down and up again before the listener got a turn isn't counted.
-broken uncounted 4 "the gate never closed" \
-    ' || keys != g_gate.keys' \
+# While the keyboard is hidden, it waits for macOS to count the keys, and doesn't look at them.
+broken only-counts 3 "closed only after" \
+    '    for (CGKeyCode k = 0; k < KEYS; k++) if (k != CAPS_LOCK && is_down(k)) return YES;' \
     ''
-
-# The listener takes its time between two looks.
-broken slow-looks 3 "closed only after" \
-    'enum { ROUND_MS = 1,' \
-    'enum { ROUND_MS = 25,'
 
 # The watchdog does nothing.
 broken no-watchdog 6 "no calls.*closed only after" \

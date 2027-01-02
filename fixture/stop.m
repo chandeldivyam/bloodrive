@@ -19,10 +19,10 @@
 #include HANDS
 
 // As in src/mac.blood.
-enum { REACH = 20, QUIET_MS = 50 };
-// How long it may take until the gate is closed. If the listener gets no turn while a hidden key is
-// down, only macOS's count of them tells, and that comes later.
-enum { MOST_MS = 100, MOST_COUNT_MS = 1000 };
+enum { REACH = 20, QUIET_MS = 50, HIDDEN_MS = 15 };
+// How long it may take until the gate is closed. While the keyboard is hidden, a tap shorter than
+// HIDDEN_MS can fall between two looks. Then only macOS's count of keys tells, and that comes later.
+enum { MOST_MS = 100, MOST_BRIEF_MS = 1000 };
 enum { TRIES = 30 };
 // An empty part of the target's window, counted from the top left of the screen.
 enum { HOME_X = 600, HOME_Y = 400 };
@@ -321,7 +321,7 @@ static uint64_t freeze(thread_t listener) {
     }
 }
 
-typedef enum { BY_PERSON, MISS_IT, FREEZE_LISTENER, SWITCH_OFF } Break;
+typedef enum { BY_PERSON, BRIEFLY, FREEZE_LISTENER, SWITCH_OFF } Break;
 
 static const struct Situation {
     const char *name;
@@ -334,7 +334,7 @@ static const struct Situation {
     { "a press hangs", HANGING, BY_PERSON, NO, NO, { "Esc", "letter", "click", "scroll", "move", "jump" } },
     { "focusing hangs", FILLING, BY_PERSON, NO, NO, { "Esc" } },
     { "in a password field", PRESSING, BY_PERSON, YES, NO, { "Esc", "letter", "click", "jump" } },
-    { "we miss it there", PRESSING, MISS_IT, YES, NO, { "Esc", "letter" } },
+    { "a very short tap there", PRESSING, BRIEFLY, YES, NO, { "Esc", "letter" } },
     { "our main thread is frozen", PRESSING, BY_PERSON, NO, YES, { "Esc" } },
     { "the listener is frozen", PRESSING, FREEZE_LISTENER, NO, NO, { "calls", "no calls" } },
     { "macOS turns us off", PRESSING, SWITCH_OFF, NO, NO, { "calls", "no calls" } },
@@ -389,7 +389,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     usleep(50000);
     int heard = g_keys_heard;
     uint32_t from = call_count();
-    uint32_t run = bd_begin(3000, REACH, QUIET_MS);
+    uint32_t run = bd_begin(3000, REACH, QUIET_MS, HIDDEN_MS);
     if (!run) { problem(@"no run began"); return 0; }
 
     dispatch_group_t working = dispatch_group_create();
@@ -401,19 +401,11 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
 
     // Now it gets stopped.
     uint64_t start = now_ns();
-    double most = s->how == MISS_IT ? MOST_COUNT_MS : MOST_MS;
-    if (s->how == BY_PERSON) start = person_does(input, 5 + i * 7 % 46);
-    if (s->how == MISS_IT) {
-        // For less time than it may go without a sign of life.
-        freeze(listener);
-        start = person_does(input, 5);
-        usleep(10000);
-        thread_resume(listener);
-    }
+    BOOL person = s->how == BY_PERSON || s->how == BRIEFLY;
+    if (person) start = person_does(input, s->how == BRIEFLY ? 1 + i * 5 % 14 : 15 + i * 7 % 46);
     if (s->how == FREEZE_LISTENER) start = freeze(listener);
     if (s->how == SWITCH_OFF) CGEventTapEnable(g_tap, false);
     __block uint64_t closed = 0;
-    BOOL person = s->how == BY_PERSON || s->how == MISS_IT;
     BOOL over = wait_until(person ? 1000 : 200, ^BOOL { return (closed = closed_at(run, &why)) != 0; });
     if (over) try_again(run, "right after that");
     // Repair what we broke. The listener's next sign of life mustn't bring back the old run.
@@ -430,13 +422,13 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
 
     // Let everything arrive, and then mark the end of it in the target's log.
     if (s->work != PRESSING) tell(g_target, "go");
-    uint32_t next = bd_begin(3000, REACH, QUIET_MS);
+    uint32_t next = bd_begin(3000, REACH, QUIET_MS, HIDDEN_MS);
     if (!next) problem(@"no new run began");
     try_again(run, "with a new run on");
     if (dispatch_group_wait(working, dispatch_time(DISPATCH_TIME_NOW, 9 * (int64_t)NSEC_PER_SEC))) problem(@"a call never came back");
     uint32_t to = call_count();
     int refused = 0;
-    while (!finish(press(next, MARKER)) && ++refused < 10) next = bd_begin(3000, REACH, QUIET_MS);
+    while (!finish(press(next, MARKER)) && ++refused < 10) next = bd_begin(3000, REACH, QUIET_MS, HIDDEN_MS);
     if (refused == 10) problem(@"the marker didn't go out");
     if (!wait_until(3000, ^BOOL { return [log_from(read) containsObject:@"Marker"]; })) problem(@"the marker never arrived");
     bd_end();
@@ -468,7 +460,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
 
     double took = over ? ms_between(start, closed) : 0;
     if (!over) problem(@"the gate never closed");
-    else if (took > most) problem([NSString stringWithFormat:@"the gate closed only after %.1f ms", took]);
+    else if (took > (s->how == BRIEFLY ? MOST_BRIEF_MS : MOST_MS)) problem([NSString stringWithFormat:@"the gate closed only after %.1f ms", took]);
     if (over && why != reason_for(input)) problem([NSString stringWithFormat:@"the gate closed for reason %u", why]);
     if (s->work == PRESSING && !silent && !early && !busy_at(start, from)) problem(@"there was nothing left to stop");
     // The input has to come in the way a person's does. Password fields hide the keyboard from
