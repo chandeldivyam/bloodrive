@@ -1,0 +1,79 @@
+namespace bloodrive
+
+/// What a session prints if someone types these lines.
+priv fn session(lines: str) -> str
+    needs { Ax, Hands, Terminal, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.feed_text(lines)
+    assert play(7, false)? == 0
+    std.sys.Stdio.Capture.stdout_text()?
+}
+
+/// A shop where "Save" works, and "Order" doesn't say whether it does.
+priv fn shop() -> (Fake, Script) {
+    let f = using("Shop")
+    let save = f.pressable(1, "AXButton", "Save")
+    f.pressable(1, "AXButton", "Order")
+    let status = f.text(1, "Draft")
+    (f, Script { does: [on(save, "AXPress", 30, [.Say(status, "Saved")])] })
+}
+
+test "a session shows the list, takes a command, says what came of it, and starts again" {
+    let s = shop()
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Live(s.0, s.1) } {
+        // It asks again for a line that it can't read, and looks again for an empty one.
+        assert session("push #1\npress #1 expect \"Saved\"\n\n")? == """
+            Notes · window "Shop" · everything visible
+            #1 button "Save"
+            #2 button "Order"
+            #3 text "Draft"
+
+            > I know "press" and "set".
+
+            > Worked: "Saved" appeared. (36 ms)
+
+            Notes · window "Shop" · everything visible
+            #1 button "Save"
+            #2 button "Order"
+            #4 text "Saved"
+
+            > Notes · window "Shop" · everything visible
+            #1 button "Save"
+            #2 button "Order"
+            #4 text "Saved"
+
+            > 
+            """
+    }
+}
+
+test "only a yes does something again" {
+    let s = shop()
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Live(s.0, s.1) } {
+        let said = session("press #2\npress #2\nno\npress #2\n yes \npress #2\n")?
+        let ask = "> I can't tell whether \"Order\" worked. Press it again? (yes or no) "
+        assert std.text.split(said, ask).len() == 4
+        assert said.contains("${ask}Not sent: You didn't say yes.\n")
+        assert said.contains("${ask}Unclear: `press #2` was sent.")
+        // There's no answer any more.
+        assert said.ends_with(ask)
+        assert Stage.log() == ["AXPress Order", "AXPress Order"]
+    }
+}
+
+test "what was typed ahead is dropped at a real terminal" {
+    let s = shop()
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Live(s.0, s.1) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        assert session("press #1 expect \"Saved\"\npress #2\n")?.contains("Worked: \"Saved\" appeared.")
+        assert Stage.log() == ["AXPress Save", "forgets what was typed"]
+    }
+}
+
+test "without a window it says why, and looks again" {
+    let f = Fake { els: [El { within: 0, node: Node { role: "AXApplication" } }] }
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Live(f, Script {}) } {
+        assert session("press #1\n")? == "Notes has no window to read.\n\n> Notes has no window to read.\n\n> "
+    }
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Live(f, Script {}) } { assert play(8, false)? == 1 }
+}

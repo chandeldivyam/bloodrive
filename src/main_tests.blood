@@ -5,6 +5,8 @@ test "options" {
     // A given app is read at once, because nobody has to switch to it.
     assert parse_args(["see", "--pid", "42"]) == .Some(Options { delay: 0, pid: 42 })
     assert parse_args(["see", "--pid", "42", "--delay", "5", "--times", "20"]) == .Some(Options { delay: 5, pid: 42, times: 20 })
+    assert parse_args(["act"]) == .Some(Options { acts: true })
+    assert parse_args(["act", "--timing", "--pid", "42"]) == .Some(Options { acts: true, delay: 0, pid: 42, timing: true })
 }
 
 test "the first look is timed apart from the others" {
@@ -23,4 +25,7 @@ test "options that make no sense are refused" {
     assert parse_args(["see", "--nope", "1"]) == .None
     assert parse_args(["see", "--pid"]) == .None
     assert parse_args(["observe"]) == .None
+    assert parse_args(["act", "--times", "3"]) == .None
+    assert parse_args(["see", "--timing"]) == .None
+    assert parse_args([]) == .None
 }

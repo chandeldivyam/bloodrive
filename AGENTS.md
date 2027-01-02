@@ -8,11 +8,14 @@
 - **Never take the user's keyboard in a test.** Our test windows can't become key. Don't send real input to a desktop someone is using.
 - This repo is public. Keep keys, screen content and personal details out of commits, issues and logs. Keys for local work go in `.env`, which is ignored.
 
-Run both of these before a PR:
+Run these before a PR:
 
 - `./scripts/test.sh` checks, tests, lints and builds.
-- `./scripts/live-test.sh electron` reads our test windows, also in Electron. It needs a desktop session with Accessibility access. CI runs it with `apps`, which also opens Safari, Chrome and some of Apple's apps, and refuses to do that outside a virtual Mac.
+- `./scripts/live-test.sh electron` reads our test windows, also in Electron. It needs a desktop session with Accessibility access.
+- `./scripts/act-test.sh electron` uses them, and compares what it says with what really happened. It also needs Input Monitoring access, and two minutes in which nobody touches the Mac.
 
-What a window should look like to a model is in `fixture/*.txt`. If a change alters it, update those files in the same PR, so the review shows what the model will see.
+CI runs the last two with `apps`, which also opens Safari, Chrome and some of Apple's apps. And it runs `./scripts/stop-test.sh`, which sends real keys and clicks. None of that works outside a virtual Mac, on purpose.
+
+What a window should look like to a model is in `fixture/*.txt`, and what should come of each command in `fixture/act*.txt` and `fixture/chat.txt`. If a change alters it, update those files in the same PR, so the review shows what the model will see.
 
 Blood is pinned in `scripts/bootstrap.sh`, and Electron in `scripts/electron.sh`. Upgrade each in its own PR.

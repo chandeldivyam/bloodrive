@@ -250,7 +250,8 @@ pub fn describe(look: Look) -> Vec<Line> {
     let d = Draft {}
     let i: u64 = 1
     while i < look.seen.len() { i = tell(mut d, look, i, Around {}) }
-    without_repeats(d.lines, [s.i for s in d.signs if !tells_apart(d, s)])
+    // By now, "$" may have become "$ 49".
+    without_repeats(d.lines, [s.i for s in d.signs if !has_words(d.lines[s.i].name) && !tells_apart(d, s)])
 }
 
 /// Whether there's another control that's called the same and has other signs on it. If not,
@@ -294,7 +295,8 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
     let listed = d.lines.len()
     let outer = d.row.clone()
     let stray = s.node.role == "AXCell" && around.loose == .Line
-    match if stray { Role.Holder("cell") } else { role_of(s.node, look.seen[s.parent].node) } {
+    let role = if stray { Role.Holder("cell") } else { role_of(s.node, look.seen[s.parent].node) }
+    match if s.hollow { Role.Plain } else { role } {
         .Plain => {}
         .Text => say(mut d, look, s, text_of(s), around)
         .Image => say(mut d, look, s, name_of(s), around)
@@ -646,16 +648,21 @@ pub fn render(look: Look, lines: Vec<Line>) -> str {
     for l in lines {
         for _ in 0..l.depth { out.push("  ") }
         if l.handle.is_some() { out.push("#${l.number} ") }
-        out.push(l.kind)
-        if !l.name.is_empty() {
-            let most = match l.kind { "text" => LONG, "row" => MOST_ROW, _ => MOST_NAME }
-            out.push(" ${quoted(l.name, most)}")
-        }
-        else if l.handle.is_some() && !(l.kind is "row" | "table" | "outline") && !l.states.contains("empty") { out.push(" with no name") }
-        if l.value is .Some(v) { out.push(" = $v") }
-        for s in l.states { out.push(" · $s") }
-        out.push("\n")
+        out.push("${phrase(l)}\n")
     }
+    out
+}
+
+/// What a line says, without its number.
+pub fn phrase(l: Line) -> str {
+    let out = l.kind.clone()
+    if !l.name.is_empty() {
+        let most = match l.kind { "text" => LONG, "row" => MOST_ROW, _ => MOST_NAME }
+        out.push(" ${quoted(l.name, most)}")
+    }
+    else if l.handle.is_some() && !(l.kind is "row" | "table" | "outline") && !l.states.contains("empty") { out.push(" with no name") }
+    if l.value is .Some(v) { out.push(" = $v") }
+    for s in l.states { out.push(" · $s") }
     out
 }
 

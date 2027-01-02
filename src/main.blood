@@ -4,29 +4,42 @@ priv const USAGE: str = """
 bloodrive: a native Mac agent (early work)
 
   bloodrive see [--delay SECONDS] [--pid PID] [--times N]
+  bloodrive act [--delay SECONDS] [--pid PID] [--timing]
 
-Prints what's visible in the front window as a numbered list. It only reads.
-  --delay   seconds to switch to the app you want to read (default 3, at most 60)
-  --pid     read this app instead, without bringing it to the front
+"see" prints what's visible in the front window as a numbered list. It only reads.
+
+"act" shows the same list, and then you say what to do:
+  press #3 expect "Saved"     press something. It worked if "Saved" turns up
+  press #3 expect no "Ada"    it worked if "Ada" goes away
+  set #4 on                   tick a box, or "off"
+  set #5 "Hello"              fill in a field
+  ... for "Ada"               stop if it isn't about Ada any more
+An empty line looks again, and ctrl-D ends it. While it's doing something, any key, click or
+movement stops it. Keep the app's window in sight.
+
+  --delay   seconds to switch to the app you want to use (default 3, at most 60)
+  --pid     use this app instead, without bringing it to the front
   --times   look this many times, and report how long that took
+  --timing  report how long it took until something was sent
 """
 
 @derive(Copy, Eq, Show)
-pub struct Options { delay: u64 = 3, pid: i32 = 0, times: u64 = 1 }
+pub struct Options { acts: bool = false, delay: u64 = 3, pid: i32 = 0, times: u64 = 1, timing: bool = false }
 
 /// Parses what follows the program name. `.None` means show the usage text.
 pub fn parse_args(args: [str]) -> Option<Options> {
-    if args.len() == 0 || args[0] != "see" { return .None }
-    let o = Options {}
+    if args.len() == 0 || !(args[0] is "see" | "act") { return .None }
+    let o = Options { acts: args[0] == "act" }
     let delay_set = false
     let i: u64 = 1
     while i < args.len() {
+        if o.acts && args[i] == "--timing" { o.timing = true; i += 1; continue }
         if i + 1 >= args.len() { return .None }
         let n = std.num.parse_u64(args[i + 1]) ?? return .None
         match args[i] {
             "--delay" => { if n > 60 { return .None }; o.delay = n; delay_set = true }
             "--pid" => { if n == 0 || n > 0x7fff_ffff { return .None }; o.pid = n.to_i32() }
-            "--times" => { if n == 0 || n > 1000 { return .None }; o.times = n }
+            "--times" => { if o.acts || n == 0 || n > 1000 { return .None }; o.times = n }
             _ => return .None
         }
         i += 2
@@ -51,11 +64,18 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { 
         return 2
     }
     if o.delay > 0 {
-        std.sys.Stdio.eprintln("Switch to the window to read. Reading in ${o.delay} s.")
+        std.sys.Stdio.eprintln("Switch to the window to ${if o.acts { "use" } else { "read" }}. Reading in ${o.delay} s.")
         std.time.sleep(std.time.seconds(o.delay.to_i64()))
     }
-    provide { Shim, Ax.Mac } {
+    provide { Shim, Ax.Mac, Gate, Hands.Mac, Terminal.Mac } {
         defer put_back()
+        if o.acts {
+            if !Hands.listen() {
+                std.sys.Stdio.eprintln("You couldn't stop me, because I can't hear the keyboard and the mouse. Turn that on for\nthe app you started this from, in System Settings > Privacy & Security > Input\nMonitoring, then run this again.")
+                return 1
+            }
+            return play(o.pid, o.timing)?
+        }
         let took: Vec<f64> = []
         let first = ""
         let numbers = Numbers {}

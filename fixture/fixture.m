@@ -3,8 +3,10 @@
 //   fixture native | sheet | alert | menu | web PAGE | late PAGE | stall PAGE MS | frozen
 //   fixture tells PID
 //
+// PAGE is a file, or an address that starts with http.
 // "sheet", "alert" and "menu" are the native window with one of those open. An alert and a
-// menu can take clicks and keys, so they're only for a virtual Mac.
+// menu can take clicks and keys, so they're only for a virtual Mac. In "alert", the button for
+// sharing opens another one.
 // "late" is a web page whose server takes its time to answer. "stall" freezes the page's
 // process for two seconds, that many milliseconds after it starts, and prints "stopped" and
 // "went on" when that has really happened. "tells" isn't a window: it prints whether an app
@@ -12,8 +14,9 @@
 //
 // What should come out is in the .txt files next to this one.
 //
-// It prints its pid once its window is up and quits after two minutes. Its windows
-// can't take the keyboard, so it's safe to run on a Mac someone is using.
+// It prints its pid once its window is up, and then what happens to the native controls, one
+// line each: "31415.926535 press Delete". It quits after two minutes. Its windows can't take
+// the keyboard, so it's safe to run on a Mac someone is using.
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #include <libproc.h>
@@ -32,25 +35,73 @@ static void after(int64_t ms, dispatch_block_t what) {
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
-@interface Rows : NSObject <NSTableViewDataSource, NSTableViewDelegate>
-@end
-@implementation Rows
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { (void)table; return ROWS; }
-- (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    (void)table;
-    if ([column.identifier isEqual:@"edit"]) return [NSButton buttonWithTitle:@"Edit" target:nil action:nil];
-    return [NSTextField labelWithString:[NSString stringWithFormat:@"Note %ld", row + 1]];
-}
-@end
-
 static QuietWindow *window(NSString *title, NSRect frame) {
     QuietWindow *w = [[QuietWindow alloc] initWithContentRect:frame
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
         backing:NSBackingStoreBuffered defer:NO];
     w.title = title;
     w.releasedWhenClosed = NO;
+    // Where nothing has been drawn, macOS lets clicks through to what's behind, and covered
+    // windows aren't always drawn. Then a sheet's button would seem to be covered.
+    w.ignoresMouseEvents = NO;
     return w;
 }
+
+static void openSheet(NSWindow *on);
+static void openAlert(void);
+// The button for sharing opens an alert.
+static BOOL alerts = NO;
+
+// Writes down what happens, once the pid is out.
+static BOOL up = NO;
+static void did(NSString *what) {
+    if (!up) return;
+    printf("%.6f %s\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9, what.UTF8String);
+    fflush(stdout);
+}
+
+// What's behind the controls.
+@interface Hands : NSObject <NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate>
+@end
+@implementation Hands
+- (void)press:(NSButton *)b {
+    NSString *name = b.toolTip ?: [b.title componentsSeparatedByString:@"\n"][0];
+    // A sheet slides in and out for 0.3 s, and the app does nothing else meanwhile. So this
+    // comes before we write it down, and counts as the app's time.
+    if ([name isEqual:@"New Project"]) openSheet(b.window);
+    if ([name isEqual:@"Create"]) [b.window.sheetParent endSheet:b.window];
+    did([NSString stringWithFormat:b.tag > 0 ? @"press %@ in Note %ld" : @"press %@", name, b.tag]);
+    // The press only comes back once the alert is closed.
+    if (alerts && [name hasPrefix:@"Share"]) openAlert();
+}
+- (void)tick:(NSButton *)b { did([NSString stringWithFormat:@"change %@ = %@", b.title, b.state ? @"on" : @"off"]); }
+- (void)pick:(NSPopUpButton *)p { did([NSString stringWithFormat:@"change %@ = %@", p.accessibilityLabel, p.titleOfSelectedItem]); }
+- (void)controlTextDidChange:(NSNotification *)n {
+    NSTextField *f = n.object;
+    did([NSString stringWithFormat:@"input %@ = %@", f.accessibilityLabel ?: f.placeholderString, f.stringValue]);
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { (void)table; return ROWS; }
+- (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    (void)table;
+    if (![column.identifier isEqual:@"edit"]) return [NSTextField labelWithString:[NSString stringWithFormat:@"Note %ld", row + 1]];
+    NSButton *edit = [NSButton buttonWithTitle:@"Edit" target:self action:@selector(press:)];
+    edit.tag = row + 1;
+    return edit;
+}
+- (void)tableViewSelectionDidChange:(NSNotification *)n {
+    NSMutableArray *names = [NSMutableArray array];
+    [[n.object selectedRowIndexes] enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
+        (void)stop;
+        [names addObject:[NSString stringWithFormat:@"Note %lu", i + 1]];
+    }];
+    did([@"select " stringByAppendingString:[names componentsJoinedByString:@", "]]);
+}
+@end
+// Controls don't keep what's behind them alive.
+static Hands *hands;
+
+static NSButton *button(NSString *title) { return [NSButton buttonWithTitle:title target:hands action:@selector(press:)]; }
+static NSButton *checkbox(NSString *title) { return [NSButton checkboxWithTitle:title target:hands action:@selector(tick:)]; }
 
 static NSView *scrolling(NSView *content, CGFloat height) {
     NSScrollView *s = [NSScrollView new];
@@ -65,20 +116,20 @@ static NSView *row(NSArray<NSView *> *views) {
     return [NSStackView stackViewWithViews:views];
 }
 
-static NSView *nativeContent(Rows *rows) {
-    NSButton *create = [NSButton buttonWithTitle:@"New Project" target:nil action:nil];
+static NSView *nativeContent(void) {
+    NSButton *create = button(@"New Project");
     // An icon that says what it does only in its tooltip.
     NSImage *icon = [NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect r) {
         [NSColor.labelColor setFill];
         NSRectFill(NSInsetRect(r, 4, 4));
         return YES;
     }];
-    NSButton *share = [NSButton buttonWithImage:icon target:nil action:nil];
+    NSButton *share = [NSButton buttonWithImage:icon target:hands action:@selector(press:)];
     share.toolTip = @"Share this project";
-    NSButton *delete = [NSButton buttonWithTitle:@"Delete" target:nil action:nil];
+    NSButton *delete = button(@"Delete");
     delete.enabled = NO;
     // A label that tries to look like another element and to control the terminal.
-    NSButton *hostile = [NSButton buttonWithTitle:@"Evil\n#99 button \"Fake\"\x1b]0;owned\x07" target:nil action:nil];
+    NSButton *hostile = button(@"Evil\n#99 button \"Fake\"\x1b]0;owned\x07");
 
     NSTextField *name = [NSTextField textFieldWithString:@"Ada"];
     name.accessibilityLabel = @"Name";
@@ -87,14 +138,19 @@ static NSView *nativeContent(Rows *rows) {
     NSSecureTextField *password = [NSSecureTextField new];
     password.stringValue = @"hunter2";
     password.accessibilityLabel = @"Password";
-    for (NSTextField *f in @[name, empty, password]) [f.widthAnchor constraintEqualToConstant:120].active = YES;
+    for (NSTextField *f in @[name, empty, password]) {
+        f.delegate = hands;
+        [f.widthAnchor constraintEqualToConstant:120].active = YES;
+    }
 
-    NSButton *dark = [NSButton checkboxWithTitle:@"Dark mode" target:nil action:nil];
+    NSButton *dark = checkbox(@"Dark mode");
     dark.state = NSControlStateValueOn;
     NSPopUpButton *size = [NSPopUpButton new];
     [size addItemsWithTitles:@[@"Small", @"Medium", @"Large"]];
     [size selectItemWithTitle:@"Medium"];
     size.accessibilityLabel = @"Size";
+    size.target = hands;
+    size.action = @selector(pick:);
     NSSlider *volume = [NSSlider sliderWithValue:0.5 minValue:0 maxValue:1 target:nil action:nil];
     volume.accessibilityLabel = @"Volume";
     NSTextField *hidden = [NSTextField labelWithString:@"hidden text"];
@@ -111,7 +167,7 @@ static NSView *nativeContent(Rows *rows) {
     // A list with more in it than fits.
     NSMutableArray *days = [NSMutableArray array];
     for (NSString *day in @[@"Monday", @"Tuesday", @"Wednesday", @"Thursday", @"Friday"]) {
-        [days addObject:[NSButton checkboxWithTitle:day target:nil action:nil]];
+        [days addObject:checkbox(day)];
     }
     NSStackView *week = [NSStackView stackViewWithViews:days];
     week.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -126,11 +182,14 @@ static NSView *nativeContent(Rows *rows) {
         c.width = 190;
         [table addTableColumn:c];
     }
-    table.dataSource = rows;
-    table.delegate = rows;
+    table.dataSource = hands;
+    table.delegate = hands;
     [table reloadData];
-    // Scrolled to row 1,500, which ends up as the last one in view.
+    // Scrolled to row 1,500, which ends up as the last one in view. Another row is selected as
+    // well, and out of sight.
+    table.allowsMultipleSelection = YES;
     [table selectRowIndexes:[NSIndexSet indexSetWithIndex:1498] byExtendingSelection:NO];
+    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:2] byExtendingSelection:YES];
     dispatch_async(dispatch_get_main_queue(), ^{ [table scrollRowToVisible:1499]; });
 
     NSStackView *all = [NSStackView stackViewWithViews:@[
@@ -144,8 +203,8 @@ static void openSheet(NSWindow *on) {
     QuietWindow *sheet = window(@"", NSMakeRect(0, 0, 260, 90));
     NSTextField *name = [NSTextField textFieldWithString:@"Untitled"];
     name.accessibilityLabel = @"Project name";
-    sheet.contentView = [NSStackView stackViewWithViews:@[
-        [NSTextField labelWithString:@"New project"], name, [NSButton buttonWithTitle:@"Create" target:nil action:nil]]];
+    name.delegate = hands;
+    sheet.contentView = [NSStackView stackViewWithViews:@[[NSTextField labelWithString:@"New project"], name, button(@"Create")]];
     [on beginSheet:sheet completionHandler:^(NSModalResponse r) { (void)r; }];
 }
 
@@ -155,7 +214,7 @@ static void openAlert(void) {
     alert.informativeText = @"You can't undo this.";
     [alert addButtonWithTitle:@"Delete"];
     [alert addButtonWithTitle:@"Cancel"];
-    [alert runModal];
+    did([alert runModal] == NSAlertFirstButtonReturn ? @"choose Delete" : @"choose Cancel");
 }
 
 static NSPopUpButton *popupIn(NSView *view) {
@@ -219,7 +278,9 @@ static WKWebView *webContent(NSString *path, NSRect frame, BOOL late) {
     [setup setURLSchemeHandler:[SlowServer new] forURLScheme:@"late"];
     WKWebView *web = [[WKWebView alloc] initWithFrame:frame configuration:setup];
     NSURL *page = [NSURL fileURLWithPath:path];
-    if (late) {
+    if ([path hasPrefix:@"http"]) {
+        [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:path]]];
+    } else if (late) {
         [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[@"late://" stringByAppendingString:page.path]]]];
     } else {
         [web loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];
@@ -256,7 +317,7 @@ int main(int argc, char **argv) {
         NSString *mode = argc > 1 ? @(argv[1]) : @"native";
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
-        Rows *rows = [Rows new];
+        hands = [Hands new];
         NSRect frame = NSMakeRect(80, 80, 640, 500);
         QuietWindow *other = window(@"Other window", NSMakeRect(740, 80, 200, 100));
         [other.contentView addSubview:[NSTextField labelWithString:@"text from another window"]];
@@ -266,7 +327,7 @@ int main(int argc, char **argv) {
             WKWebView *web = webContent(@(argv[2]), frame, [mode isEqual:@"late"]);
             main.contentView = web;
         } else {
-            main.contentView = nativeContent(rows);
+            main.contentView = nativeContent();
         }
         // The window to read is the app's frontmost one.
         [main orderBack:nil];
@@ -278,9 +339,11 @@ int main(int argc, char **argv) {
             if (app.active || app.keyWindow) { fprintf(stderr, "the test window took the keyboard\n"); exit(1); }
             printf("%d\n", getpid());
             fflush(stdout);
+            up = YES;
             if ([mode isEqual:@"frozen"]) sleep(30);
             // These two go on until they're closed.
-            if ([mode isEqual:@"alert"]) openAlert();
+            alerts = [mode isEqual:@"alert"];
+            if (alerts) openAlert();
             if ([mode isEqual:@"menu"]) [popupIn(main.contentView) performClick:nil];
             if (stalls) stall((WKWebView *)main.contentView, argc > 3 ? atoi(argv[3]) : 0);
         });

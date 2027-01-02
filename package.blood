@@ -5,9 +5,9 @@ Package {
     ffi: Ffi {
         symbols: ["bd_*"]
         macos: Link {
-            c_sources: ["mac/ax.m"]
+            c_sources: ["mac/ax.m", "mac/hands.m"]
             c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror"]
-            frameworks: ["Cocoa", "ApplicationServices"]
+            frameworks: ["Cocoa", "ApplicationServices", "Carbon"]
         }
     }
 }
