@@ -41,3 +41,7 @@ It reads one window and sends nothing anywhere. It prints everything it can read
 - Browsers stop describing a page once another window has covered all of it for a few seconds. You'll see `page not ready`.
 - In Safari, a list that scrolls inside a page doesn't say that it goes on.
 - Firefox hasn't been tested.
+
+## Licence
+
+[MIT](LICENSE)
