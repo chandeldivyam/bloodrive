@@ -1,0 +1,464 @@
+namespace bloodrive
+
+/// How we know that a text has come or gone.
+@derive(Eq, Show)
+pub enum Proof {
+    /// With something that has opened or closed, such as a sheet.
+    With(str)
+    /// By itself, in a place where everything was in sight.
+    Itself
+}
+
+/// Whether a text has turned up between two looks.
+///
+/// That it's there now isn't enough. An app can scroll to an old line by itself, and then a
+/// message that was never sent would seem to have arrived. So either it's in something that
+/// has just opened. Or more lines have it, and its place tells that it wasn't there before:
+/// between the nearest two things that were, everything was in sight, without the text.
+pub fn appeared(before: Look, after: Look, text: str) -> Option<Proof> {
+    if before.is_complete() { only_in(after, before, text) } else { .None }
+}
+
+/// Whether something with this text has gone. It's the same the other way round.
+pub fn vanished(before: Look, after: Look, text: str) -> Option<Proof> {
+    if after.is_complete() { only_in(before, after, text) } else { .None }
+}
+
+/// Whether something in `here` says this and certainly isn't in `there`, not even out of
+/// sight.
+priv fn only_in(here: Look, there: Look, text: str) -> Option<Proof> {
+    let wanted = tidy(text)
+    if wanted.is_empty() { return .None }
+    // A message moves from its field into the conversation, so fields are counted apart.
+    for in_fields in [false, true] {
+        let a = side(here, wanted, in_fields)
+        let b = side(there, wanted, in_fields)
+        for i in a.marks { if opened_around(a, b, i) is .Some(kind) { return .Some(.With(kind)) } }
+        if a.lines <= b.lines { continue }
+        for i in a.marks {
+            if is_on_another_page(a, b, i) { return .Some(.With("page")) }
+            if is_new(a, b, i) { return .Some(.Itself) }
+        }
+    }
+    .None
+}
+
+/// One of the two looks that are compared. `place` is where each element is in it, and `words`
+/// is what it says itself. `marks` are the elements that say the text, and `lines` is how many
+/// lines of the list do.
+priv struct Side { look: view Look, place: Map<u32, u64>, words: Vec<str>, marks: Vec<u64>, lines: u64 }
+
+priv fn side(look: Look, wanted: str, in_fields: bool) -> Side {
+    let place: Map<u32, u64> = Map.new()
+    let marks: Vec<u64> = []
+    for i in 0..look.seen.len() {
+        place.insert(look.seen[i].handle, i)
+        if says(look.seen[i], wanted, in_fields) { marks.push(i) }
+    }
+    // The title of the window has no line of its own.
+    let lines: u64 = if says(look.seen[0], wanted, in_fields) { 1 } else { 0 }
+    for l in describe(look) {
+        let .Some(h) = l.handle else { continue }
+        let i = place.get(h) ?? continue
+        if !says(look.seen[i], wanted, in_fields) && (in_fields || !has_part(l.name, wanted)) { continue }
+        lines += 1
+        // A sentence can be spread over several elements, so that none of them has all of it.
+        if count_in(look, marks, i) == 0 { marks.push(i) }
+    }
+    Side { look, place, words: [own_words(s) for s in look.seen], marks, lines }
+}
+
+/// Whether an element says this by itself, either in a field or anywhere else.
+priv fn says(s: Seen, wanted: str, in_fields: bool) -> bool {
+    let value = tidy(text_of(s))
+    if is_field(s.node) { return if in_fields { has_part(value, wanted) } else { has_part(name_of(s), wanted) } }
+    !in_fields && (has_part(name_of(s), wanted) || has_part(value, wanted))
+}
+
+priv fn is_field(n: Node) -> bool { n.role is "AXTextField" | "AXTextArea" | "AXComboBox" }
+
+/// How many of these places are element `i` or inside it.
+priv fn count_in(l: Look, places: Vec<u64>, i: u64) -> u64 {
+    let end = l.end(i)
+    let n: u64 = 0
+    for p in places { if p >= i && p < end { n += 1 } }
+    n
+}
+
+/// Where element `i` is in the other look.
+priv fn Side.twin(a: Side, b: Side, i: u64) -> Option<u64> {
+    let s = a.look.seen[i]
+    if b.place.get_cloned(s.handle) is .Some(j) { return .Some(j) }
+    // A page that's loaded again is made of new elements.
+    if s.address.is_empty() { return .None }
+    for j in 0..b.look.seen.len() {
+        let t = b.look.seen[j]
+        if t.address == s.address && !a.place.contains(t.handle) { return .Some(j) }
+    }
+    .None
+}
+
+/// What something is that opens and closes as a whole, and is there only for a while.
+priv fn layer(n: Node) -> Option<str> {
+    if n.subrole is "AXApplicationDialog" | "AXApplicationAlertDialog" | "AXDialog" | "AXSystemDialog" { return .Some("dialog") }
+    match n.role {
+        "AXWindow" => .Some("window")
+        "AXSheet" => .Some("sheet")
+        "AXPopover" => .Some("popover")
+        "AXMenu" => .Some("menu")
+        "AXWebArea" => .Some("page")
+        _ => .None
+    }
+}
+
+/// What element `i` is in that's open in the first look only. `.None` if there's no such
+/// thing, or if we can't be certain.
+priv fn opened_around(a: Side, b: Side, i: u64) -> Option<str> {
+    let at = i
+    while true {
+        if layer(a.look.seen[at].node) is .Some(kind) { if is_open_only_in(a, b, at, kind) { return .Some(kind) } }
+        if at == 0 { break }
+        at = a.look.seen[at].parent
+    }
+    .None
+}
+
+priv fn is_open_only_in(a: Side, b: Side, i: u64, kind: str) -> bool {
+    // We know of every window, sheet and menu, also of those that weren't listed.
+    if i == 0 { return !b.look.open.contains(a.look.seen[0].handle) }
+    if a.twin(b, i) is .Some(j) {
+        // In Safari, a dialog that has closed stays on the page as an empty group.
+        let left = b.look.seen[j]
+        let .Some(inside) = left.order else { return false }
+        if layer(left.node).is_some() || inside.total > 0 { return false }
+    } else if may_be_there(a, b, i) { return false }
+    // Some pages make everything anew while it stays open. Then it said the same before.
+    for j in 0..b.look.seen.len() {
+        let same = (layer(b.look.seen[j].node) ?? "") == kind && !a.place.contains(b.look.seen[j].handle)
+        if same && count_in(b.look, b.marks, j) > 0 { return false }
+    }
+    true
+}
+
+/// Whether element `i` could be in the other look as well, out of sight or covered.
+priv fn may_be_there(a: Side, b: Side, i: u64) -> bool {
+    let at = i
+    while at > 0 {
+        let around = a.look.seen[at].parent
+        if a.twin(b, around) is .Some(j) {
+            let .Some(there) = b.look.seen[j].order else { return true }
+            return there.handles.len() < there.total || there.handles.contains(a.look.seen[at].handle) || is_covered(a, b, j)
+        }
+        at = around
+    }
+    true
+}
+
+/// Whether the page around element `i` has gone on to another address, and that's where the
+/// element is from.
+priv fn is_on_another_page(a: Side, b: Side, i: u64) -> bool {
+    let .Some(page) = a.look.page(i) else { return false }
+    let .Some(j) = b.place.get_cloned(a.look.seen[page].handle) else { return false }
+    a.look.seen[page].address != b.look.seen[j].address && !may_be_there(a, b, i)
+}
+
+/// Whether something inside element `j` of the second look lies over the rest of its page, and
+/// isn't open in the first. Browsers don't say then that there's anything behind it.
+priv fn is_covered(a: Side, b: Side, j: u64) -> bool {
+    let .Some(page) = b.look.page(j) else { return false }
+    for k in j + 1..b.look.end(j) {
+        let s = b.look.seen[k]
+        // A list to choose from can lie over everything as well.
+        if a.place.contains(s.handle) || (layer(s.node).is_none() && s.node.role != "AXList") { continue }
+        if !says_more(b, page, k) { return true }
+    }
+    false
+}
+
+/// Whether anything is written on a page outside of element `k`.
+priv fn says_more(s: Side, page: u64, k: u64) -> bool {
+    for m in page + 1..s.look.end(page) {
+        let apart = s.look.end(m) <= k || m >= s.look.end(k)
+        if apart && !s.words[m].is_empty() { return true }
+    }
+    false
+}
+
+/// Whether what element `i` says certainly wasn't at that place in the other look.
+priv fn is_new(a: Side, b: Side, i: u64) -> bool {
+    let twin = a.twin(b, i)
+    // It said that before.
+    if twin is .Some(j) { if b.marks.contains(j) { return false } }
+    let certain = i == 0 && twin.is_some()
+    let at = i
+    while at > 0 {
+        // Then it doesn't matter what has happened around it.
+        if (certain || at == i) && is_still(a, b, at) { return true }
+        let around = a.look.seen[at].parent
+        if a.twin(b, around) is .Some(j) {
+            if !is_certain(a, b, around, j, at) { return false }
+            certain = true
+        }
+        at = around
+    }
+    certain
+}
+
+/// Whether an element still says most of what it said before, so that it has to be the same
+/// thing. What's also written next to it doesn't count, like a button that every row has.
+priv fn is_still(a: Side, b: Side, at: u64) -> bool {
+    let .Some(j) = a.twin(b, at) else { return false }
+    let here = counted(a.words[at..a.look.end(at)])
+    let around = a.look.seen[at].parent
+    let all = counted(a.words[around..a.look.end(around)])
+    let before = counted(b.words[j..b.look.end(j)])
+    let own: u64 = 0
+    let kept: u64 = 0
+    here.for_each { w, n =>
+        if (all.get(w) ?? 0) == n {
+            own += 1
+            if before.contains(w) { kept += 1 }
+        }
+    }
+    kept * 2 > own
+}
+
+/// How often each of these is there.
+priv fn counted(words: [str]) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for w in words { if !w.is_empty() { out.insert(w.clone(), (out.get(w) ?? 0) + 1) } }
+    out
+}
+
+/// The same for a single step: element `at` is directly inside element `i`, and that one is
+/// `j` in the other look.
+priv fn is_certain(a: Side, b: Side, i: u64, j: u64, at: u64) -> bool {
+    let one = a.look.seen[at].node
+    let now = peers_of(a, i, one)
+    let then = peers_of(b, j, one)
+    let fresh = a.twin(b, at).is_none()
+    // What lies over the others, like a short message, isn't one of several rows.
+    if !now.at.any({ k => k != at && lies_over(a.look, at, k) }) {
+        // If a list uses its rows again, or has them in another order than on screen, only what's
+        // between two of them is certain. Nothing can be out of sight there.
+        if (fresh && are_mixed_up(a.look, now, at)) || are_reused(a, b, now, then, at) { return is_between(a, b, now, then, at) }
+    }
+    if !fresh { return true }
+    let .Some(here) = a.look.seen[i].order else { return false }
+    let .Some(there) = b.look.seen[j].order else { return false }
+    let handle = a.look.seen[at].handle
+    // It was there, but out of sight.
+    if there.handles.contains(handle) || is_covered(a, b, j) { return false }
+    let me = here.handles.index_of(handle) ?? return false
+
+    // From the nearest thing before it that was in sight to the nearest one after it.
+    let known = neighbours(a, b, here, there)
+    let first = me
+    while first > 0 && known[first - 1].is_none() { first -= 1 }
+    let last = me + 1
+    while last < known.len() && known[last].is_none() { last += 1 }
+    let from: u64 = 0
+    let to = there.handles.len()
+    if first > 0 { from = (known[first - 1] ?? 0) + 1 }
+    // There's more at that end, and we don't know what.
+    else if there.from > 0 { return false }
+    if last < known.len() { to = known[last] ?? 0 }
+    else if there.from + there.handles.len() < there.total { return false }
+    if from > to || may_have_scrolled(a, b, here, there, known, first == 0, last == known.len()) { return false }
+
+    let old: Vec<u64> = []
+    for h in there.handles[from..to] {
+        if b.place.get_cloned(h) is .Some(k) { old.push(k); continue }
+        // What was out of sight has to be there still, and still out of sight.
+        if a.place.contains(h) || !here.handles.contains(h) { return false }
+    }
+    let new: Vec<u64> = []
+    for h in here.handles[first..last] { if a.place.get_cloned(h) is .Some(k) { new.push(k) } }
+    is_swap(a, b, new, old, one) && sum_in(a, new) > sum_in(b, old)
+}
+
+/// Whether what's new at one end of a list may only have come into sight. If the list has lost
+/// something at its other end, scrolling would look the same. Most lists also have things that
+/// are out of sight, or a count. They would have shown before that there's more at that end.
+priv fn may_have_scrolled(a: Side, b: Side, here: Order, there: Order, known: Vec<Option<u64>>, at_start: bool, at_end: bool) -> bool {
+    if at_start == at_end || has_more(a, here) || has_more(b, there) { return false }
+    let least = there.handles.len()
+    let most: u64 = 0
+    for k in known { if k is .Some(n) { least = std.num.min(least, n); most = std.num.max(most, n) } }
+    if at_start { most + 1 < there.handles.len() } else { least > 0 }
+}
+
+/// Whether a list tells about anything that's out of sight.
+priv fn has_more(s: Side, o: Order) -> bool { o.total > o.handles.len() || o.handles.any({ h => !s.place.contains(h) }) }
+
+priv fn sum_in(s: Side, places: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for i in places { n += count_in(s.look, s.marks, i) }
+    n
+}
+
+/// Whether something has simply been added, or taken the place of something else, like
+/// "Saved" that of "Saving…". If several rows have given way to others, it can just as well
+/// be another part of the same list. And if something big has, it can have covered the rest.
+priv fn is_swap(a: Side, b: Side, new: Vec<u64>, old: Vec<u64>, one: Node) -> bool {
+    if new.len() == 1 && is_small(a, new[0]) { return true }
+    if new.len() == 1 && old.len() == 1 && same_kind(a.look.seen[new[0]].node, b.look.seen[old[0]].node) { return true }
+    old.all({ k => is_small(b, k) }) && [k for k in old if same_kind(b.look.seen[k].node, one)].len() <= 1
+}
+
+/// Whether there's at most one thing written in element `i`.
+priv fn is_small(s: Side, i: u64) -> bool { [k for k in i..s.look.end(i) if !s.words[k].is_empty()].len() <= 1 }
+
+/// Things of one kind that are directly inside the same element, such as the rows of a list.
+/// `says` is all that's written in each. `only` has the row that says something, or `.None` if
+/// several do.
+priv struct Peers { at: Vec<u64> = [], says: Vec<str> = [], only: Map<str, Option<u64>> = Map.new() }
+
+priv fn peers_of(s: Side, i: u64, one: Node) -> Peers {
+    let out = Peers {}
+    let k = i + 1
+    let end = s.look.end(i)
+    while k < end {
+        if same_kind(s.look.seen[k].node, one) {
+            let says = s.all(k)
+            out.only.insert(says.clone(), if out.only.contains(says) { .None } else { .Some(k) })
+            out.at.push(k)
+            out.says.push(says)
+        }
+        k = s.look.end(k)
+    }
+    out
+}
+
+/// The row that says this, if it says anything and no other row does.
+priv fn Peers.find(r: Peers, says: str) -> Option<u64> { if says.is_empty() { .None } else { r.only.get_cloned(says) ?? .None } }
+
+/// Whether rows are there for something else now. Some lists do that when they scroll: what
+/// each row said goes on to the next one. Or a row that isn't needed any more turns up at the
+/// other end. And if all the others say something else, it can be another part of the list.
+priv fn are_reused(a: Side, b: Side, now: Peers, then: Peers, at: u64) -> bool {
+    let still: Vec<(u64, u64)> = []
+    let changed: Vec<(u64, u64)> = []
+    for n in 0..now.at.len() {
+        let k = now.at[n]
+        let .Some(m) = a.twin(b, k) else { continue }
+        let says = now.says[n]
+        // If several say the same, there's no telling which is which.
+        if now.find(says) is .Some(_) { if then.find(says) is .Some(old) {
+            if old != m { return true }
+            still.push((k, m))
+            continue
+        } }
+        if says != b.all(m) { changed.push((k, m)) }
+    }
+    for c in changed { for s in still { if have_swapped(a.look, c.0, s.0, b.look, c.1, s.1) { return true } } }
+    still.is_empty() && [c for c in changed if c.0 != at].len() > 1
+}
+
+/// Whether two things are the other way round in the other look, in the list or on screen.
+priv fn have_swapped(a: Look, x: u64, y: u64, b: Look, p: u64, q: u64) -> bool {
+    (x < y) != (p < q) || (is_first(a, x, y) && is_first(b, q, p)) || (is_first(a, y, x) && is_first(b, p, q))
+}
+
+/// Whether one thing is above another on screen, or to the left of it in the same line. It may
+/// reach into the other one a little.
+priv fn is_first(l: Look, i: u64, j: u64) -> bool {
+    let f = l.seen[i].node.frame ?? return false
+    let g = l.seen[j].node.frame ?? return false
+    if is_in_column(f, g) { return f.y + f.height <= g.y + std.num.min(f.height, g.height) / 4.0 }
+    f.y < g.y + g.height && g.y < f.y + f.height && f.x < g.x
+}
+
+priv fn is_in_column(f: Rect, g: Rect) -> bool { f.x < g.x + g.width && g.x < f.x + f.width }
+
+priv fn lies_over(l: Look, i: u64, j: u64) -> bool {
+    let f = l.seen[i].node.frame ?? return false
+    let g = l.seen[j].node.frame ?? return false
+    is_in_column(f, g) && f.y < g.y + g.height && g.y < f.y + f.height && !is_first(l, i, j) && !is_first(l, j, i)
+}
+
+/// Whether a list names its rows in another order than the one on screen, as some do once
+/// they've scrolled. Only the column counts that row `at` is in.
+priv fn are_mixed_up(l: Look, rows: Peers, at: u64) -> bool {
+    let f = l.seen[at].node.frame ?? return false
+    let down = false
+    let up = false
+    let last: Option<u64> = .None
+    for k in rows.at {
+        let .Some(g) = l.seen[k].node.frame else { continue }
+        if !is_in_column(f, g) { continue }
+        if last is .Some(m) {
+            down = down || is_first(l, m, k)
+            up = up || is_first(l, k, m)
+        }
+        last = .Some(k)
+    }
+    down && up
+}
+
+/// Whether row `at` is between two rows on screen that are there in the other look as well,
+/// and nothing between them has the text there.
+priv fn is_between(a: Side, b: Side, now: Peers, then: Peers, at: u64) -> bool {
+    let above: Option<u64> = .None
+    let below: Option<u64> = .None
+    for n in 0..now.at.len() {
+        let k = now.at[n]
+        if now.find(now.says[n]).is_none() { continue }
+        let .Some(m) = then.find(now.says[n]) else { continue }
+        // The nearest one on either side.
+        if is_first(a.look, k, at) && (above is .None || is_first(b.look, above ?? 0, m)) { above = .Some(m) }
+        if is_first(a.look, at, k) && (below is .None || is_first(b.look, m, below ?? 0)) { below = .Some(m) }
+    }
+    let .Some(p) = above else { return false }
+    let .Some(q) = below else { return false }
+    is_first(b.look, p, q) && !then.at.any({ k => is_first(b.look, p, k) && is_first(b.look, k, q) && count_in(b.look, b.marks, k) > 0 })
+}
+
+priv fn same_kind(a: Node, b: Node) -> bool { a.role == b.role && a.subrole == b.subrole }
+
+/// For each thing in one list, its place in the other, if it was in sight there.
+priv fn neighbours(a: Side, b: Side, here: Order, there: Order) -> Vec<Option<u64>> {
+    if here.handles.any({ h => there.handles.contains(h) }) {
+        return [if b.place.contains(h) { there.handles.find_index({ x => x == h }) } else { .None } for h in here.handles]
+    }
+    // Some apps make everything anew. Then we go by what it says. At least half has to be
+    // there again, or it's another part of a long list.
+    let now = [words_at(a, h) for h in here.handles]
+    let before = [words_at(b, h) for h in there.handles]
+    let found: u64 = 0
+    let out: Vec<Option<u64>> = []
+    for w in now {
+        if w.is_empty() || count_of(now, w) > 1 || count_of(before, w) != 1 { out.push(.None); continue }
+        out.push(before.find_index({ x => x == w }))
+        found += 1
+    }
+    let most = std.num.min(now.len() - count_of(now, ""), before.len() - count_of(before, ""))
+    if found * 2 >= most { return out }
+    for i in 0..out.len() { out[i] = .None }
+    out
+}
+
+priv fn count_of(all: Vec<str>, wanted: str) -> u64 {
+    let n: u64 = 0
+    for s in all { if s == wanted { n += 1 } }
+    n
+}
+
+priv fn words_at(s: Side, h: u32) -> str {
+    let i = s.place.get_cloned(h) ?? return ""
+    s.all(i)
+}
+
+/// All that's written in element `i`.
+priv fn Side.all(s: Side, i: u64) -> str { joined(s.words[i..s.look.end(i)]) }
+
+priv fn all_words(l: Look, i: u64) -> str { joined([own_words(s) for s in l.seen[i..l.end(i)]]) }
+
+priv fn joined(words: [str]) -> str { std.text.join([w.clone() for w in words if !w.is_empty()], "\n") }
+
+/// What's typed in a field doesn't count, because it's still the same field.
+priv fn own_words(s: Seen) -> str {
+    let name = name_of(s)
+    let value = if s.node.role == "AXStaticText" || is_field(s.node) { "" } else { tidy(text_of(s)) }
+    if name.is_empty() || value.is_empty() { "$name$value" } else { "$name: $value" }
+}
