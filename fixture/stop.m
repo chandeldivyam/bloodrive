@@ -373,8 +373,8 @@ static void try_again(uint32_t run, const char *when) {
 }
 
 // One try. Returns how long it took until the gate was closed, and how many calls there were.
-// Less than 0 means that macOS was too busy to hear anyone, so the gate had closed before the
-// person did anything. That's right, but it proves nothing.
+// Less than 0 means that macOS was too busy to hear anyone, so the gate had closed before we
+// got to do anything. That's right, but it proves nothing.
 static double try_once(const struct Situation *s, const char *input, int i, int *calls) {
     static NSUInteger read = 0;  // how much of the target's log has been compared
     static thread_t listener;
@@ -415,7 +415,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     if (!over) over = (closed = closed_at(run, &why)) != 0;
     // While macOS is busy, silence closes the gate, and the input arrives later.
     wait_until(1000, ^BOOL { closed_at(run, &why); return why == reason_for(input); });
-    BOOL early = s->how == BY_PERSON && over && closed < start;
+    BOOL early = over && closed < start;
     try_again(run, "with the listener back");
 
     // Let everything arrive, and then mark the end of it in the target's log.

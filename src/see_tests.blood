@@ -40,6 +40,8 @@ priv struct Fake {
     started: u64 = 1
     /// It says what's at a place before it has asked its page.
     hasty: bool = false
+    /// When the time for questions is up, in nanoseconds. `.None` if `Ax.budget` decides that.
+    till: Option<u64> = .None
 }
 
 priv fn Fake.is_frozen(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.frozen * 1_000_000 }
@@ -123,20 +125,33 @@ priv fn Fake.list(f: Fake, h: u32, name: str) -> Vec<u32> {
     }
 }
 
+priv fn no_time() -> std.sync.Shared<std.sync.Mutex<u64>> { std.sync.Shared.new_mutex<u64>(0) }
+
+/// As on a real Mac, nothing gets an answer before there's some time for it, or after that.
+priv fn in_time(f: Fake, till: std.sync.Shared<std.sync.Mutex<u64>>) needs { std.sys.Clock } fails { AxError } {
+    let end = f.till ?? std.sync.Shared.with_mutex<u64, u64>(till, { mut t => t })
+    if std.sys.Clock.now() >= end { fail .Late }
+}
+
 pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
+    let till: std.sync.Shared<std.sync.Mutex<u64>> = no_time()
     fn trusted() -> bool { f.trusted }
     fn front() -> i32 { 7 }
     fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: f.started, name: "Notes" }) } else { .None } }
     fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
     fn browses(_pid: i32) -> bool { f.browser }
-    fn budget(_ms: u64) {}
-    fn late() -> bool { f.is_frozen() || f.is_stuck() }
+    fn budget(ms: u64) {
+        let end = std.sys.Clock.now() + ms * 1_000_000
+        std.sync.Shared.with_mutex<u64, ()>(till, { mut t => { t = end } })
+    }
+    fn late() -> bool { f.is_frozen() || f.is_stuck() || (try in_time(f, till)).is_err() }
     fn turn_on(_name: std.ffi.CStr) -> Option<u64> fails { AxError } {
         if f.shy { fail .Busy }
         if f.chromium { .Some(std.sys.Clock.now() / 1_000_000) } else { .None }
     }
     fn restore() -> Vec<i32> { [] }
     fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        in_time(f, till)?
         let what = name.to_str() ?? ""
         f.tell(h, what)?
         if what == "AXHeader" { return f.header }
@@ -147,6 +162,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         .None
     }
     fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } {
+        in_time(f, till)?
         let what = name.to_str() ?? ""
         f.tell(h, what)?
         match what {
@@ -164,18 +180,27 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
             _ => .None
         }
     }
-    fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can_open }
+    fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } {
+        in_time(f, till)?
+        f.els[h.to_u64()].can_open
+    }
     fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } {
+        in_time(f, till)?
         f.els[h.to_u64()].can.contains(action.to_str() ?? "") && std.sys.Clock.now() >= f.states_after * 1_000_000
     }
-    fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can.contains(name.to_str() ?? "") }
+    fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } {
+        in_time(f, till)?
+        f.els[h.to_u64()].can.contains(name.to_str() ?? "")
+    }
     fn windows() -> Vec<OnScreen> { f.shown.clone() }
     fn last(h: u32, role: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        in_time(f, till)?
         let found: Option<u32> = .None
         for i in f.list(h, "AXChildren") { if f.els[i.to_u64()].node.role == (role.to_str() ?? "") { found = .Some(i) } }
         found
     }
     fn at(x: f64, y: f64) -> Option<u32> fails { AxError } {
+        in_time(f, till)?
         let found: Option<u32> = .None
         for i in 1..f.els.len() {
             let r = f.els[i].node.frame ?? continue
@@ -185,16 +210,19 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         found
     }
     fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
+        in_time(f, till)?
         f.tell(h, name.to_str() ?? "")?
         f.list(h, name.to_str() ?? "").len()
     }
     fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
+        in_time(f, till)?
         if f.is_frozen() || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
         f.tell(h, name.to_str() ?? "")?
         let all = f.list(h, name.to_str() ?? "")
         [all[i] for i in from..std.num.max(from, std.num.min(all.len(), from + most))]
     }
     fn search(h: u32, most: u64) -> Vec<u32> fails { AxError } {
+        in_time(f, till)?
         if !f.searches { fail .Unsupported }
         let hits = [h]
         for i in h.to_u64() + 1..f.els.len() {
@@ -204,6 +232,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         hits
     }
     fn read(h: u32) -> Node fails { AxError } {
+        in_time(f, till)?
         if f.is_frozen() { fail .Late }
         let e = f.els[h.to_u64()]
         if std.sys.Clock.now() < e.after * 1_000_000 || !f.has(h) { fail .Gone }
@@ -214,14 +243,22 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         n
     }
     fn value(h: u32) -> Value fails { AxError } {
+        in_time(f, till)?
         let e = f.els[h.to_u64()]
         f.tell(h, "AXValue")?
         if !f.has(h) { fail .Gone }
         if e.node.role == "AXCheckBox" && std.sys.Clock.now() < f.states_after * 1_000_000 { .None } else { e.value.clone() }
     }
-    fn address(h: u32) -> str fails { AxError } { f.els[h.to_u64()].address.clone() }
-    fn visible(_h: u32) -> Option<Span> fails { AxError } { .Some(Span { from: 5, count: 6 }) }
+    fn address(h: u32) -> str fails { AxError } {
+        in_time(f, till)?
+        f.els[h.to_u64()].address.clone()
+    }
+    fn visible(_h: u32) -> Option<Span> fails { AxError } {
+        in_time(f, till)?
+        .Some(Span { from: 5, count: 6 })
+    }
     fn text(h: u32, s: Span) -> str fails { AxError } {
+        in_time(f, till)?
         f.tell(h, "AXStringForRange")?
         let .Text { text, .. } = f.els[h.to_u64()].value else { fail .Unsupported }
         // Like AppKit, which refuses a range that goes past the end.
@@ -535,6 +572,27 @@ test "a web page is read as it's nested, and says when a list goes on" {
             more below
 
             """
+    }
+}
+
+test "a table on a web page goes on with its rows, whatever else is in it" {
+    let f = app_with("Main")
+    let page = f.titled(1, "AXWebArea", "Main")
+    let table = f.titled(page, "AXTable", "People")
+    let rows: Vec<u32> = []
+    for name in ["Ada", "Bob", "Cy"] {
+        let row = f.titled(table, "AXRow", "")
+        f.text(row, name)
+        rows.push(row)
+    }
+    // Chromium has the columns in there as well, and makes new ones when the rows change.
+    for h in [rows[2], f.titled(table, "AXColumn", "")] { f.els[h.to_u64()].away = true }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 table \"People\"\n  #2 row \"Ada\"\n  #3 row \"Bob\"\n  more below\n"
+        let look = see(0, Limits {})?
+        let t = look.seen.find_index({ s => s.handle == table }) ?? 0
+        let order = look.seen[t].order.clone() ?? Order {}
+        assert order.handles == rows && order.total == 3
     }
 }
 

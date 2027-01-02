@@ -42,6 +42,8 @@ priv struct Running {
     due: Vec<Due> = [], sent: Vec<Made> = [], runs: u32 = 0, over: bool = true
     /// The place on the screen that someone has asked about, and when.
     asked: Option<(f64, f64, u64)> = .None
+    /// When the time for questions is up, in nanoseconds.
+    till: u64 = 0
 }
 
 priv struct Due { at: u64, change: Change }
@@ -135,7 +137,7 @@ priv fn started(f: Fake, script: Script) -> std.sync.Shared<std.sync.Mutex<Runni
 /// How the app is right now.
 priv fn now_in(state: std.sync.Shared<std.sync.Mutex<Running>>) -> Fake needs { std.sys.Clock } {
     let now = ms()
-    std.sync.Shared.with_mutex<Running, Fake>(state, { mut r => { r.settle(now); r.f.clone() } })
+    std.sync.Shared.with_mutex<Running, Fake>(state, { mut r => { r.settle(now); Fake { till: .Some(r.till), ..r.f.clone() } } })
 }
 
 priv fn send_in(state: std.sync.Shared<std.sync.Mutex<Running>>, run: u32, h: u32, what: str, said: str) -> u32 needs { std.sys.Clock } {
@@ -189,7 +191,10 @@ pub layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.
     fn app(pid: i32) -> Option<App> { let f = now_in(state); provide { Ax.Fake(f) } { Ax.app(pid) } }
     fn has(pid: i32, pattern: std.ffi.CStr) -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.has(pid, pattern) } }
     fn browses(pid: i32) -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.browses(pid) } }
-    fn budget(_ms: u64) {}
+    fn budget(ms: u64) {
+        let till = std.sys.Clock.now() + ms * 1_000_000
+        std.sync.Shared.with_mutex<Running, ()>(state, { mut r => { r.till = till } })
+    }
     fn late() -> bool { let f = now_in(state); provide { Ax.Fake(f) } { Ax.late() } }
     fn turn_on(name: std.ffi.CStr) -> Option<u64> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.turn_on(name)? } }
     fn restore() -> Vec<i32> { [] }
@@ -332,6 +337,22 @@ test "what says how it is needs no expectation" {
         assert p.say("set {Bob} on")? == "Not sent: #7 can't be on or off. It's a row."
         assert p.say("set {Slow} on")? == "Unclear: `set #4 on` was sent, but #4 is off."
         assert Stage.log() == ["AXPress Dark mode", "AXPress Sound", "AXSelected ", "AXPress Slow"]
+    }
+}
+
+test "someone can take their time before they give a command" {
+    let f = using("Note")
+    let save = f.pressable(1, "AXButton", "Save")
+    let status = f.text(1, "Draft")
+    f.field(1, "Name", "Ada")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 10, [.Say(status, "Saved")])] }) } {
+        let p = Person {}
+        p.look()?
+        std.time.sleep(std.time.seconds(60))
+        assert p.tell("press {Save} expect \"Saved\"", false)? == "Worked: \"Saved\" appeared."
+        p.look()?
+        std.time.sleep(std.time.seconds(60))
+        assert p.tell("set {Name} \"Bob\"", false)? == "Worked: #3 says \"Bob\"."
     }
 }
 
@@ -899,9 +920,11 @@ test "a page gives the focus after the call was answered, and only then shows so
             assert Stage.log() == ["AXFocused Note", "AXValue Note = Hi Bob"]
         }
     }
-    provide { std.sys.Clock.Test, Live(page_in(true), Script { page: .Some(60_000) }) } {
-        let p = Person {}
-        assert p.say("set {Note} \"Hi Ada\"")? == "Unclear: #3 didn't get the focus, so the text wasn't sent."
+    for c in [(1400u64, "Worked: #3 says \"Hi Ada\"."), (60_000, "Unclear: #3 didn't get the focus, so the text wasn't sent.")] {
+        provide { std.sys.Clock.Test, Live(page_in(true), Script { page: .Some(c.0) }) } {
+            let p = Person {}
+            assert p.say("set {Note} \"Hi Ada\"")? == c.1
+        }
     }
 }
 

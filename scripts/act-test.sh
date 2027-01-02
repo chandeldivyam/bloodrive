@@ -44,7 +44,8 @@ first() {
     echo 1
 }
 
-# start APP NAME: opens a window, and sets `pid`. What happens in it gets written to NAME.log.
+# start APP NAME [PAGE]: opens a window, and sets `pid`. What happens in it gets written to
+# NAME.log.
 start() {
     local log=$out/$2.log address
     if [ "$1" = native ] || [ "$1" = alert ]; then
@@ -54,7 +55,7 @@ start() {
     fi
     : > "$log"
     /usr/bin/python3 scripts/act.py serve "$log" > "$out/$2.port" &
-    address="http://127.0.0.1:$(first "$out/$2.port")/act.html"
+    address="http://127.0.0.1:$(first "$out/$2.port")/${3:-act.html}"
     case $1 in
         webkit) .build/fixture web "$address" > "$out/$2.pid" & ;;
         electron) "$electron" fixture/electron.js "$address" > "$out/$2.pid" 2> /dev/null & ;;
@@ -72,15 +73,9 @@ start() {
     pid=$(first "$out/$2.pid")
 }
 
-# steps APP PID: gives every command that there is for this app.
+# steps NAME PID FILE KIND: gives every command in a file.
 steps() {
-    local file=act.txt kind=Chrome
-    case $1 in
-        native) file=act.native.txt ;;
-        alert) file=act.alert.txt ;;
-        webkit | safari) kind=Safari ;;
-    esac
-    if /usr/bin/python3 scripts/act.py steps .build/bloodrive "$2" "$out/$1.log" fixture/$file $kind $all > "$out/$1.diff" 2>&1; then
+    if /usr/bin/python3 scripts/act.py steps .build/bloodrive "$2" "$out/$1.log" "fixture/$3" "$4" $all > "$out/$1.diff" 2>&1; then
         echo "$1: every command did what it should, and only once"
         cat "$out/$1.diff"
     else
@@ -101,12 +96,32 @@ times() {
 # Safari goes to sleep once another window covers it.
 running=()
 for app in $apps; do
+    file=act.txt kind=Chrome
+    case $app in
+        native | alert) file=act.$app.txt ;;
+        webkit | safari) kind=Safari ;;
+    esac
     start $app $app
-    { steps $app "$pid"; kill "$pid"; } &
+    { steps $app "$pid" $file $kind; kill "$pid"; } &
     running+=($!)
     [ -z "$all" ] || wait $!
 done
 wait "${running[@]}"
+
+# Which messages are new, in every way that a page can build a chat?
+for app in webkit ${electron:+electron}; do
+    running=()
+    for way in keep long anew table upside feed near sight reuse; do
+        case $way in
+            sight | reuse) kind=Sparse ;;
+            *) kind=Whole ;;
+        esac
+        start $app "$app-$way" "chat.html?$way"
+        { steps "$app-$way" "$pid" chat.txt $kind; kill "$pid"; } &
+        running+=($!)
+    done
+    wait "${running[@]}"
+done
 
 # For the times nothing else may go on. In Chromium, pressing something that has the focus
 # already takes longer to be certain about, so two boxes take turns.

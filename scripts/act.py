@@ -14,7 +14,8 @@ FILE has commands ("> set {Gift wrap} off"), what bloodrive says afterwards, and
 app itself noticed ("~ change Gift wrap = off"). {Gift wrap} stands for the number that the
 list gives it, and {Remove 2} for the second thing with that name. "→ yes" after a command is
 the answer if it's asked for one, which is otherwise no. A line that starts with "(Safari)"
-is only for that KIND of app. So one file fits every browser.
+is only for that KIND of app. So one file fits every browser. If a line has " | " in it, either
+side is fine, and a "…" at its end stands for anything.
 
 LOG has one line for everything that happened in the app. The first one can be its pid.
 
@@ -167,6 +168,10 @@ class Act:
         return asked + said, known, float(took[1]) if took else None, float(to_call[1]) if to_call else None
 
 
+def fits(said, wanted):
+    return any(said == w or (w.endswith("…") and said.startswith(w[:-1])) for w in wanted.split(" | "))
+
+
 def steps(program, pid, log, file, kind, *more):
     with open(file) as f:
         lines = [re.fullmatch(r"(?:\((\w+)\) )?(.*)", line) for line in f.read().split("\n")]
@@ -178,7 +183,8 @@ def steps(program, pid, log, file, kind, *more):
     for i, line in enumerate(wanted):
         if line.startswith("> "):
             command, _, answer = line[2:].partition(" → ")
-            got += [line, act.say(command, answer or "no")[0]]
+            said = act.say(command, answer or "no")[0]
+            got += [line, wanted[i + 1] if fits(said, wanted[i + 1]) else said]
             # A page that nobody sees can take its time. And whatever would happen twice has
             # to get the time to do that.
             effects = list(itertools.takewhile(lambda l: l.startswith("~ "), wanted[i + 2:]))

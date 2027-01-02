@@ -5,6 +5,8 @@ pub struct Choice { window: OnScreen, menu: u32, item: u32, name: str }
 
 /// How long a popup may take to open its menu.
 priv const MENU_MS: u64 = 1500
+/// How long reading all its choices may take.
+priv const READ_MS: u64 = 1500
 /// The most choices to read.
 priv const MOST_CHOICES: u64 = 1000
 
@@ -29,6 +31,7 @@ pub enum NoChoice { Stopped(Stop), NotOpened, Missing(str) }
 
 /// Also finds choices that are out of sight, because a long menu doesn't have to be scrolled.
 priv fn choice_in(window: OnScreen, menu: u32, wanted: str) -> Choice needs { Ax } fails { NoChoice } {
+    Ax.budget(READ_MS)
     let items = Ax.list(menu, c"AXChildren", 0, MOST_CHOICES) catch { e => fail .Missing(unread(e)) }
     let exact: Vec<Choice> = []
     let close: Vec<Choice> = []

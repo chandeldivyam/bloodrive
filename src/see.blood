@@ -263,11 +263,14 @@ pub fn see_to_use(pid: i32, limits: Limits) -> Look needs { Ax, std.sys.Clock } 
     let found = see(pid, limits)?
     let i = found.seen.find_index({ s => s.node.role is "AXButton" | "AXLink" | "AXCheckBox" | "AXRadioButton" | "AXPopUpButton" && !s.node.disabled && is_in_page(found, s) }) ?? return found
     let h = found.seen[i].handle
-    while !(Ax.can(h, c"AXPress") ?? false) && will_tell(found.app, limits) {
+    let waited = false
+    loop {
+        Ax.budget(limits.ms)
+        if (Ax.can(h, c"AXPress") ?? false) || !will_tell(found.app, limits) { break }
+        waited = true
         std.time.sleep(std.time.millis(50))
-        if Ax.can(h, c"AXPress") ?? false { return see(found.app.pid, limits)? }
     }
-    found
+    if waited { see(found.app.pid, limits)? } else { found }
 }
 
 priv fn is_in_page(l: Look, s: Seen) -> bool { l.seen[0].handle != s.handle && page_around(l, s.parent).is_some() }
@@ -822,13 +825,15 @@ priv fn more_inside(mut w: Walk, page: u64, from: u64, visible: Map<u32, u64>) n
     for i in page..w.seen.len() {
         if !holds_others(w.seen[i].node) { continue }
         let h = w.seen[i].handle
-        let order = all_inside(mut w, h, w.seen[firsts[i]].handle)?
+        // Behind its rows, a table has its columns. Chromium makes new ones when the rows change.
+        let list = if w.seen[i].node.role == "AXTable" { c"AXRows" } else { c"AXChildren" }
+        let order = all_inside(mut w, h, list, w.seen[firsts[i]].handle)?
         let total = if order is .Some(o) { o.total } else { 0 }
         w.seen[i].order = move order
         // One thing doesn't make a list, but a page can be one long article.
         if total < 2 || lasts[i] == 0 || (firsts[i] == lasts[i] && i != page) { continue }
-        let above = hidden(mut w, h, c"AXChildren", 0, visible)?
-        let below = hidden(mut w, h, c"AXChildren", total - 1, visible)?
+        let above = hidden(mut w, h, list, 0, visible)?
+        let below = hidden(mut w, h, list, total - 1, visible)?
         let start = (w.seen[firsts[i]].node.frame ?? Rect {}).y
         let end = (w.seen[lasts[i]].node.frame ?? Rect {}).bottom()
         w.seen[i].more = More {
@@ -840,14 +845,14 @@ priv fn more_inside(mut w: Walk, page: u64, from: u64, visible: Map<u32, u64>) n
 
 /// Everything that's directly inside an element of a page. Of a long list, that's the
 /// beginning, or else the end, where most of them go on. `shown` is one that's visible.
-priv fn all_inside(mut w: Walk, h: u32, shown: u32) -> Option<Order> needs { Ax } fails { Full } {
-    let .Some(all) = noted(mut w, try Ax.list(h, c"AXChildren", 0, PAGE + 1))? else { return .None }
+priv fn all_inside(mut w: Walk, h: u32, list: std.ffi.CStr, shown: u32) -> Option<Order> needs { Ax } fails { Full } {
+    let .Some(all) = noted(mut w, try Ax.list(h, list, 0, PAGE + 1))? else { return .None }
     let total = all.len()
     if total > PAGE {
-        total = noted(mut w, try Ax.count(h, c"AXChildren"))? ?? return .None
+        total = noted(mut w, try Ax.count(h, list))? ?? return .None
         if !all.contains(shown) && total > PAGE {
             let from = total - PAGE
-            let .Some(end) = noted(mut w, try Ax.list(h, c"AXChildren", from, PAGE))? else { return .None }
+            let .Some(end) = noted(mut w, try Ax.list(h, list, from, PAGE))? else { return .None }
             return .Some(Order { handles: end, from, total })
         }
     }

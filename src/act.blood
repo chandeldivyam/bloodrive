@@ -68,6 +68,7 @@ pub fn act(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut times: T
 priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut times: Times) -> Outcome
     needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let timer = std.time.Timer.start()
+    Ax.budget(CHECK_MS)
     let p = plan(shown, c)?
     let presses = p.presses(shown.look)
     if !yes { for x in presses { if doubts.question(x) is .Some(q) { return .Ask(q) } } }
@@ -234,6 +235,7 @@ priv fn fill(shown: Look, p: Plan, c: Command, run: u32, before: Vec<Look>, focu
     if p.pins.in_page {
         // The page does it only now, and then shows what it has changed because of that.
         let timer = std.time.Timer.start()
+        Ax.budget(FOCUS_MS)
         while !has_focus(h) {
             if timer.elapsed_ms() >= FOCUS_MS { return .Unclear("${p.label} didn't get the focus, so the text wasn't sent.") }
             std.time.sleep(std.time.millis(1))

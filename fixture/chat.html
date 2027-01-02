@@ -1,0 +1,121 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chat</title>
+<!-- A long chat with six messages in sight. An old message that comes into sight looks just like
+     one that has been sent, and bloodrive has to tell them apart. There are many ways to build
+     such a page, and chat.html?table takes one of them:
+       keep    every message is on the page, and keeps its element
+       long    the same, with 400 messages
+       anew    all elements are made anew each time
+       table   the messages are rows of a table
+       upside  the newest message comes first on the page, and the view is upside down
+       feed    the newest message is on top
+       near    only what's in sight is on the page, and one more message at either end
+       sight   only what's in sight is on the page
+       reuse   the same few elements are used for whatever comes into sight -->
+<style>
+  body { font: 13px sans-serif }
+  #view { height: 120px; width: 300px; overflow: auto; position: relative; margin: 10px 0 }
+  #view.upside { display: flex; flex-direction: column-reverse }
+  #view > *, .tall > * { height: 20px; line-height: 20px; flex: none }
+  .tall > * { position: absolute }
+  #view > table { height: auto; border-spacing: 0 }
+  td { padding: 0; height: 20px }
+</style>
+<p><button>Latest</button> <button>Older</button> <span id="round">Round 1</span></p>
+<div id="view" role="group" aria-label="Messages"></div>
+<p><button>Send</button> <button>Up</button> <button>News</button> <button>Down</button> <button>Delete</button></p>
+<script>
+  const SEEN = 6, HEIGHT = 20
+  const way = location.search.slice(1), view = document.getElementById('view')
+  const old = way === 'long' ? 360 : 0  // how many more messages there are before these 40
+  let all, first, round = 1, made = 0   // `first` is the first message in sight
+  const message = text => ({ id: made++, text })
+  const element = (kind, text) => Object.assign(document.createElement(kind), { textContent: text })
+
+  function start() {
+    all = Array.from({ length: old + 40 }, (_, i) => message(`Message ${i + 1}`))
+    all[old + 27].text = 'So long'
+    all[old + 32].text = 'OK'
+    all[old + 37].text = 'Bye'
+  }
+
+  // Shows these messages. Whatever was there before keeps its element.
+  const elements = new Map()
+  function keep(box, messages, kind) {
+    const ids = new Set(messages.map(m => m.id))
+    for (const [id, e] of elements) if (!ids.has(id)) { e.remove(); elements.delete(id) }
+    messages.forEach((m, i) => {
+      if (!elements.has(m.id)) {
+        const e = element(kind, kind === 'tr' ? '' : m.text)
+        if (kind === 'tr') e.append(element('td', m.text))
+        elements.set(m.id, e)
+      }
+      const e = elements.get(m.id)
+      if (box.children[i] !== e) box.insertBefore(e, box.children[i] || null)
+    })
+  }
+
+  // Uses the same elements for any messages.
+  function reuse(box, messages) {
+    while (box.children.length < SEEN + 2) box.append(element('div', 'Loading'))
+    ;[...box.children].forEach((e, i) => {
+      e.hidden = !messages[i]
+      if (messages[i]) e.firstChild.data = messages[i].text
+    })
+  }
+
+  let box = view
+  if (way === 'upside') view.className = way
+  if (way === 'table') box = view.appendChild(element('table', '')).appendChild(element('tbody', ''))
+  const few = ['near', 'sight', 'reuse'].includes(way)
+  if (few) { box = view.appendChild(element('div', '')); box.className = 'tall' }
+
+  function show() {
+    const beyond = few && way !== 'sight' ? 1 : 0
+    const from = few ? Math.max(0, first - beyond) : 0
+    const messages = few ? all.slice(from, first + SEEN + beyond) : all
+    const turned = way === 'upside' || way === 'feed'
+    if (way === 'reuse') reuse(box, messages)
+    else if (way === 'anew') box.replaceChildren(...messages.map(m => element('div', m.text)))
+    else keep(box, turned ? [...messages].reverse() : messages, way === 'table' ? 'tr' : 'div')
+    if (few) {
+      box.style.height = `${all.length * HEIGHT}px`
+      messages.forEach((m, i) => { box.children[i].style.top = `${(from + i) * HEIGHT}px` })
+    }
+    const after = all.length - SEEN - first
+    view.scrollTop = HEIGHT * (way === 'feed' ? after : way === 'upside' ? -after : first)
+  }
+
+  // Waits for the answer, so that everything arrives in order.
+  function log(what) {
+    const x = new XMLHttpRequest()
+    x.open('POST', '/log', false)
+    x.send(what)
+  }
+
+  const end = () => { first = all.length - SEEN }
+  const does = {
+    Latest: () => { start(); end(); round++ },
+    Older: () => { start(); first = old + 24; round++ },
+    Send: () => { all.push(message('OK')); end() },
+    // The old "OK" comes into sight.
+    Up: () => { first = old + 31 },
+    News: () => { all.push(message('See you')); first = old + 31 },
+    // "So long" goes out of sight.
+    Down: end,
+    Delete: () => { all.splice(all.findIndex(m => m.text === 'Bye'), 1); end() },
+  }
+  addEventListener('click', e => {
+    const what = e.target.textContent
+    if (!does[what]) return
+    log(`click ${what}`)
+    does[what]()
+    show()
+    document.getElementById('round').textContent = `Round ${round}`
+  })
+  start()
+  end()
+  show()
+  log('ready')
+</script>
