@@ -56,8 +56,8 @@ broken one-too-many 0 "was let through .* after the gate had closed" \
 
 # Once the listener is back, so is the old run.
 broken back-to-life 6 "could go on with the listener back" \
-    '    if (hears) g_gate.sign = now_ns();' \
-    '    if (hears) g_gate.sign = now_ns();
+    '    if (hears) g_gate.sign = began;' \
+    '    if (hears) g_gate.sign = began;
     if (hears && g_gate.why == STOP_SILENCE) g_gate.why = OPEN;'
 
 # While the keyboard is hidden, it waits for macOS to count the keys, and doesn't look at them.

@@ -163,8 +163,10 @@ static BOOL is_listening(void) {
     return on;
 }
 
-// Hears what the person does, then looks at every key, and only then gives a sign of life.
+// Hears what the person does, then looks at every key, and only then gives a sign of life. That counts
+// from when it began: macOS can take its time to answer, and a tap fits in after its key was looked at.
 static void listen_once(void) {
+    uint64_t began = now_ns();
     for (int n = 0; n < 100 && CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true) == kCFRunLoopRunHandledSource; n++) {}
     BOOL hears = CGEventTapIsEnabled(g_tap), hidden = IsSecureEventInputEnabled();
     BOOL key = holds_key(), caps_lock = is_down(CAPS_LOCK), button = holds_button();
@@ -178,12 +180,12 @@ static void listen_once(void) {
     if (key || caps_lock != g_gate.caps_lock || keys != g_gate.keys) close_gate(STOP_KEY);
     // This click may have come just now, and on_input hears of it only in the next round.
     if (button || clicks != g_gate.clicks) close_gate(STOP_CLICK);
-    if (hears) g_gate.sign = now_ns();
+    if (hears) g_gate.sign = began;
     g_gate.hidden = hidden;
     BOOL waits = g_next.run, begins = waits && hears && !key && !button;
     if (begins) {
         g_gate = g_next;
-        g_gate.sign = now_ns();
+        g_gate.sign = began;
         g_gate.hidden = hidden;
         g_gate.start = pointer;
         g_gate.caps_lock = caps_lock;

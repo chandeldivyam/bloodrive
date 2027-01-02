@@ -12,6 +12,7 @@ static BOOL g_button;
 static uint32_t g_keys, g_clicks;  // how often a key or a button has been pressed
 static BOOL g_hears = YES;  // whether macOS has left our tap on
 static BOOL g_hidden;       // whether a password field hides the keyboard
+static uint64_t g_slow;     // how long macOS takes to say where the pointer is
 
 #define clock_gettime_nsec_np(clock) ((g_ms + ((clock) == CLOCK_MONOTONIC_RAW ? g_slept : 0)) * NSEC_PER_MSEC)
 #define CGEventTapIsEnabled(tap) g_hears
@@ -21,6 +22,7 @@ static BOOL g_hidden;       // whether a password field hides the keyboard
 #define CGEventSourceCounterForEventType(source, type) ((type) == kCGEventKeyDown ? g_keys : g_clicks)
 #define CFRunLoopRunInMode(mode, seconds, once) kCFRunLoopRunTimedOut
 #define IsSecureEventInputEnabled() g_hidden
+#define CGEventCreate(source) (g_ms += g_slow, CGEventCreate(source))
 // A call stops here on its way, right before the gate.
 static dispatch_semaphore_t g_arrives, g_goes_on;
 #define AXUIElementSetMessagingTimeout(e, seconds) (dispatch_semaphore_signal(g_arrives), dispatch_semaphore_wait(g_goes_on, DISPATCH_TIME_FOREVER))
@@ -110,10 +112,25 @@ int main(void) {
             closers[i % 3].first();
             expect(closers[i % 3].who, try_call(run), STOP_SILENCE);
         }
+        // A tap fits in after the keys were looked at, while macOS takes its time to say where the
+        // pointer is. So that time counts as well, also when a run begins.
+        g_hidden = YES;
+        uint32_t run = begin();
+        g_ms += 1;
+        g_slow = 13;
+        listen_once();
+        g_slow = 0;
+        g_ms += 4;
+        listen_once();
+        expect("a tap during a slow look", try_call(run), STOP_SILENCE);
+        g_slow = 16;
+        run = begin();
+        g_slow = 0;
+        expect("a tap while a run begins", try_call(run), STOP_SILENCE);
         g_hidden = NO;
 
         // If macOS switches off our tap, there are no signs of life, however often we look.
-        uint32_t run = begin();
+        run = begin();
         g_hears = NO;
         for (int i = 0; i < 11; i++) { g_ms += 5; listen_once(); }
         expect("macOS switches us off", try_call(run), STOP_SILENCE);
