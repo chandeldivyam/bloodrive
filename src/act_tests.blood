@@ -1079,7 +1079,7 @@ test "all of a long text has to be the same" {
     let long = "Hi Ada. ".repeat(300)
     // It says something else, and what's in sight of it is what it should say. Or it has one more line
     // end, and doesn't take the text without it.
-    for (was, told, takes) in [("0123456789 and so on", "56789 ", true), ("$long\n", long.clone(), false)] {
+    for (was, told, takes) in [("0123456789 and so on", "56789 ", true), ("Dear Bob, and so on", long.clone(), true), ("$long\n", long.clone(), false)] {
         let f = using("Note")
         let note = f.field(1, "Note", was)
         f.els[note.to_u64()].node.characters = .Some(std.num.max(was.len(), 5000))
@@ -1087,7 +1087,7 @@ test "all of a long text has to be the same" {
         provide { std.sys.Clock.Test, Live(f, script) } {
             let p = Person {}
             let said = p.say("set {Note} ${quote(told)}")?
-            assert said.starts_with(if takes { "Worked: #1 " } else { "Unclear: " })
+            if takes { assert said == "Worked: #1 says ${quoted(told, MOST_NAME)}." } else { assert said.starts_with("Unclear: ") }
             // Once it's the same, nothing has to be sent.
             if takes { assert p.say("set {Note} ${quote(told)}")? == "Not sent: #1 already says that." }
         }
@@ -1101,14 +1101,33 @@ test "what comes into sight in a long text can have been there" {
         let rest = " and so on".repeat(if long { 300 } else { 1 })
         let essay = f.valued(1, "AXTextArea", "Essay", words("0123 Ada$rest"))
         f.els[essay.to_u64()].node.characters = .Some(8 + rest.len())
-        // The view scrolls to what was found, and the part in sight is always the sixth to the eleventh.
+        // The view scrolls to what was found.
         let scrolls = on(find, "AXPress", 20, [.Say(essay, "0123 Bob$rest")])
         provide { std.sys.Clock.Test, Live(f, Script { does: [scrolls] }) } {
             let p = Person {}
             let said = p.say("press {Find next} expect \"Bob\"")?
-            assert if long { said.starts_with("Unclear: `press #1` was sent. \"Bob\" is there, but I can't tell whether it's new.") } else { said == "Worked: \"Bob\" appeared." }
+            assert said == if long { "Unclear: `press #1` was sent. \"Bob\" is there, but I can't tell whether it's new. Only a long text has changed since, or shows another part of itself." } else { "Worked: \"Bob\" appeared." }
             p.look()?
-            assert p.tell("press {Find next} expect \"Cleo\"", true)?.contains(if long { "isn't in sight, but I can't tell whether it has turned up" } else { "hasn't turned up" })
+            let missing = if long { "isn't in sight, but I can't tell whether it has turned up. Nothing in sight has changed since." } else { "hasn't turned up. Nothing has changed in the window since." }
+            assert p.tell("press {Find next} expect \"Cleo\"", true)? == "Unclear: `press #1` was sent. \"Cleo\" $missing"
+        }
+    }
+}
+
+test "a long text that's made anew when it scrolls isn't new" {
+    for (expect, says) in [("expect \"Bob\"", "\"Bob\" is there, but I can't tell whether it's new."), ("expect no \"Ada\"", "\"Ada\" isn't in sight, but I can't tell whether it's gone.")] {
+        let f = using("Essay")
+        let find = f.pressable(1, "AXButton", "Find next")
+        let rest = " and so on".repeat(300)
+        let first = f.valued(1, "AXTextArea", "Essay", words("0123 Ada$rest"))
+        let second = f.hide(f.valued(1, "AXTextArea", "Essay", words("0123 Bob$rest")))
+        for h in [first, second] {
+            f.els[h.to_u64()].node.characters = .Some(3008)
+            f.els[h.to_u64()].node.frame = .Some(Rect { y: 100.0, width: 600.0, height: 400.0 })
+        }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(find, "AXPress", 20, [.Hide(first), .Show(second)])] }) } {
+            let p = Person {}
+            assert p.say("press {Find next} $expect")? == "Unclear: `press #1` was sent. $says Only a long text has changed since, or shows another part of itself."
         }
     }
 }
@@ -1150,24 +1169,27 @@ test "some combo boxes take no text, and others show suggestions for it" {
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(ticket, "AXValue", 0, [.Say(ticket, "Round trip")])] }) } {
             let p = Person {}
             let said = p.say("set {Ticket} \"One way\"")?
-            assert said.starts_with(if chromium { "Not sent: #1 takes no text" } else { "Unclear: " })
+            let how = if can_press { "Press it, and then the one you want." } else { "It needs a real click, and I can't click yet." }
+            if chromium { assert said == "Not sent: #1 takes no text, only one of its choices. $how" } else { assert said.starts_with("Unclear: ") }
         }
     }
     // Suggestions for something else don't count, nor what comes up once the person has touched anything.
     for (touched, says, more) in [(0u64, "Paris", true), (250, "Rome", false), (0, "Rome", false), (250, "Paris", false), (450, "Paris", true)] {
-        // Some pages put another field in its place.
-        for other in [false, true] {
+        // Some pages put another field in it or in its place. But one elsewhere says nothing about this one.
+        for other in ["", "in it", "in its place", "elsewhere"] {
             let f = Fake { chromium: true, ..using("Flights") }
             let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
             let from = f.valued(page, "AXComboBox", "From", words(""))
             f.els[from.to_u64()].can = ["AXFocused", "AXValue", "AXEditableAncestor"]
-            let inner = f.hide(f.valued(page, "AXComboBox", "", words("")))
-            let field = if other { inner } else { from }
+            f.els[from.to_u64()].node.frame = .Some(Rect { x: 20.0, y: 20.0, width: 200.0, height: 20.0 })
+            let second = f.hide(f.valued(if other == "in it" { from } else { page }, "AXComboBox", "", words("")))
+            f.els[second.to_u64()].node.frame = .Some(Rect { x: 22.0, y: if other == "in its place" { 21.0 } else { 50.0 }, width: 180.0, height: 20.0 })
+            let field = if other.is_empty() { from } else { second }
             let shows = [Change.Show(field), Change.Focus(field), Change.Say(field, says.clone()), Change.Open(field, true)].to_vec()
             let script = Script { does: [on(from, "AXValue", 300, move shows)], touch: if touched > 0 { .Some((touched, .Key)) } else { .None } }
             provide { std.sys.Clock.Test, Live(f, script) } {
                 let p = Person {}
-                assert p.say("set {From} \"Paris\"")? == "Worked: #1 says \"Paris\".${if more { " It shows suggestions, and may only count once one is picked." } else { "" }}"
+                assert p.say("set {From} \"Paris\"")? == "Worked: #1 says \"Paris\".${if more && other != "elsewhere" { " It shows suggestions, and may only count once one is picked." } else { "" }}"
             }
         }
     }

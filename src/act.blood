@@ -173,7 +173,8 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
             // Chrome says of any combo box on a page that it can be filled in. But only a field is part of
             // something that can be edited. Safari doesn't tell.
             if in_page && l.kind == "combo box" && Ax.has(look.app.pid, CHROMIUM) && !answer(has(s.handle, c"AXEditableAncestor"), label)? {
-                fail Refused { why: "$label takes no text, only one of its choices. Press it, and then the one you want." }
+                let how = if answer(try Ax.can(s.handle, c"AXPress"), label)? { "Press it, and then the one you want." } else { "It needs a real click, and I can't click yet." }
+                fail Refused { why: "$label takes no text, only one of its choices. $how" }
             }
             if l.kind != "popup" {
                 // In Safari, a password field takes only what's typed. And an address bar shows
@@ -489,13 +490,21 @@ priv fn offers_more(p: Plan, h: u32, run: u32) -> bool needs { Ax, Hands, std.sy
         // Some pages put another field in front of it, with the same text. That one has the focus then.
         for x in [h, (Ax.get(0, c"AXFocusedUIElement") ?? .None) ?? h] {
             let now = ask_again(x) ?? continue
-            if now.node.open == .Some(true) && reached(p, x).is_some() { offers = true }
+            if now.node.open == .Some(true) && (x == h || stands_for(now, h)) && reached(p, x).is_some() { offers = true }
         }
         if Hands.gate(run).is_some() { return false }
         if offers { return true }
         std.time.sleep(std.time.millis(20))
     }
     false
+}
+
+/// Whether something belongs to an element, or covers most of it.
+priv fn stands_for(s: Seen, h: u32) -> bool needs { Ax } {
+    if is_inside(s.handle, h) { return true }
+    let f = s.node.frame ?? return false
+    let g = (ask_again(h) ?? return false).node.frame ?? return false
+    f.within(g).area() * 2.0 > g.area()
 }
 
 /// Whether the last look shows that it worked, and how. `state` is what the target says if
@@ -571,7 +580,8 @@ priv fn plain_text(s: str) -> str {
 /// What the target says about itself, as in "#3 is on".
 priv fn Plan.says(p: Plan, now: Seen) -> str needs { Ax } {
     if p.goal is .Text(_) | .Choice(_) {
-        let text = text_of(now)
+        // Of a long text, a look only has what's in sight.
+        let text = if p.goal is .Text(t) { full_text(now, t.text) ?? text_of(now) } else { text_of(now) }
         return if text.is_empty() { "${p.label} is empty" } else { "${p.label} says ${quoted(text, MOST_NAME)}" }
     }
     if p.goal is .Alone(e) { if now.node.selected && !is_alone_in(e, now.handle) { return "${p.label} may not be the only one that's selected" } }
@@ -670,14 +680,22 @@ priv const MOST_CHANGES: u64 = 6
 /// What we couldn't read before isn't new, and what we can't read now isn't gone.
 priv fn changes(before: Look, after: Look) -> Vec<str> {
     if before.seen[0].handle != after.seen[0].handle { return ["Something else is in front now."].to_vec() }
-    let was = phrases(before)
-    let now = phrases(after)
-    let new = without(now, was)
-    let gone = without(was, now)
+    let new = without(phrases(short_texts(after)), phrases(short_texts(before)))
+    let gone = without(phrases(short_texts(before)), phrases(short_texts(after)))
     let out: Vec<str> = []
     if before.is_complete() && !new.is_empty() { out.push("New since then: ${some_of(new)}.") }
     if after.is_complete() && !gone.is_empty() { out.push("Gone: ${some_of(gone)}.") }
-    if before.is_complete() && after.is_complete() && out.is_empty() { out.push("Nothing has changed in the window since.") }
+    if !before.is_complete() || !after.is_complete() { return out }
+    // What's in sight of a long text can have been there before, and what isn't can still be there.
+    if phrases(before) != phrases(after) && out.is_empty() { out.push("Only a long text has changed since, or shows another part of itself.") }
+    if out.is_empty() { out.push(if shows_all(before) && shows_all(after) { "Nothing has changed in the window since." } else { "Nothing in sight has changed since." }) }
+    out
+}
+
+/// A look without what its long texts say.
+priv fn short_texts(l: Look) -> Look {
+    let out = l.clone()
+    for i in 0..out.seen.len() { if is_excerpt(out.seen[i]) { out.seen[i].value = .None } }
     out
 }
 

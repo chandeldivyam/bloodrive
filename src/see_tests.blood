@@ -543,12 +543,15 @@ test "a text box that nobody can change is a text" {
     let essay = f.valued(1, "AXTextArea", "Essay", words("0123456789 and so on"))
     f.els[essay.to_u64()].can = []
     f.els[essay.to_u64()].node.characters = .Some(1_234_567)
+    let subject = f.valued(1, "AXTextArea", "Subject", words("Subject"))
+    f.els[subject.to_u64()].can = []
     provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
         assert listed()? == """
             #1 text "From Ada to Bob"
             #2 text box "Note" = "Hi"
             #3 text box "Old note" = "Bye" · disabled
             #4 text "Essay" = "56789 " · 1,234,567 characters
+            #5 text "Subject"
 
             """
         assert ask_again(top)?.fixed && !ask_again(note)?.fixed

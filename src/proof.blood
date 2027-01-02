@@ -62,7 +62,7 @@ priv fn only_in(here: Look, there: Look, text: str, gone: bool) -> Option<Proof>
         for i in a.marks {
             if gone && is_title(here, i) && !has_only_lost(a, b, i, wanted) { continue }
             // Of a long text, a look only has what's in sight. The rest of it may say that, too.
-            if a.twin(b, i) is .Some(m) { if is_excerpt(there.seen[m]) { continue } }
+            if was_excerpt(a, b, i) { continue }
             if is_on_another_page(a, b, i) { return .Some(.With("page")) }
             if is_new(a, b, i, mut known) { return .Some(.Itself) }
         }
@@ -129,6 +129,15 @@ priv fn count_in(l: Look, places: Vec<u64>, i: u64) -> u64 {
     let n: u64 = 0
     for p in places { if p >= i && p < end { n += 1 } }
     n
+}
+
+/// Whether the other look has only a part of what element `i` says there. If it isn't there, that goes for
+/// what was at its place and has gone, because some apps make a text anew each time it scrolls.
+priv fn was_excerpt(a: Side, b: Side, i: u64) -> bool {
+    if a.twin(b, i) is .Some(m) { return is_excerpt(b.look.seen[m]) }
+    let s = a.look.seen[i].node
+    let f = s.frame ?? return false
+    b.look.seen.any({ t => is_excerpt(t) && t.node.role == s.role && !a.place.contains(t.handle) && is_same_place(f, t.node.frame ?? Rect {}) })
 }
 
 /// Where element `i` is in the other look.

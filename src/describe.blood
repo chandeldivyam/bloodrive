@@ -316,7 +316,8 @@ priv fn tell(mut d: Draft, look: Look, i: u64, around: Around) -> u64 {
                 // What nobody can change is a text. But if it has the focus, it may be a terminal.
                 if s.fixed && !s.node.focused {
                     word = "text"
-                    if name.is_empty() { name = tidy(text_of(s)); value = .None }
+                    if name.is_empty() { name = tidy(text_of(s)) }
+                    if name == tidy(text_of(s)) { value = .None }
                 }
                 let _ = add(mut d, Line { handle: .Some(s.handle), depth: around.depth, kind: word, name, value, states })
             }
