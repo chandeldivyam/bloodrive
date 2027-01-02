@@ -36,8 +36,8 @@ test "nothing that was only out of sight counts as new or gone" {
 priv const CASES: u64 = 400
 
 /// We've also tried 240,000 of them, and these are the only ones with a wrong claim. In each, rows are
-/// used again, and one says the same as before but for a word or a line. It's for another message
-/// now, but it looks just like one that has changed. README.md says so.
+/// used again, and one is for another message now that says almost the same. Everything else in the list
+/// is as it was, so it looks just like a row that has changed. README.md says so.
 priv const WRONG: [u64; 9] = [14769, 34119, 73120, 85540, 100171, 130697, 139614, 168164, 196999]
 
 priv fn some_chat(mut d: Dice) -> Chat {
