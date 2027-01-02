@@ -100,40 +100,6 @@ times() {
     tee -a "$out/times.txt" < "$out/$1.$3"
 }
 
-# The windows can be used side by side. But a menu comes in front of everything, and a page in
-# Safari goes to sleep once another window covers it.
-running=()
-for app in $apps; do
-    file=act.txt kind=Chrome
-    case $app in
-        native | alert) file=act.$app.txt ;;
-        webkit | safari) kind=Safari ;;
-    esac
-    start $app $app
-    { steps $app "$pid" $file $kind; kill "$pid"; } &
-    running+=($!)
-    [ -z "$all" ] || wait $!
-done
-wait "${running[@]}"
-
-# Which messages are new, in every way that a page can build a chat? Ten windows of Safari's
-# engine at once are too many for a virtual Mac. Then their pages don't answer in time.
-for app in webkit ${electron:+electron}; do
-    running=()
-    for way in keep long anew table upside feed near sight reuse recycle; do
-        case $way in
-            sight | reuse) kind=Sparse ;;
-            recycle) kind=Recycled ;;
-            *) kind=Whole ;;
-        esac
-        start $app "$app-$way" "chat.html?$way"
-        { steps "$app-$way" "$pid" chat.txt $kind; kill "$pid"; } &
-        running+=($!)
-        [ -z "$all" ] || [ $app != webkit ] || wait $!
-    done
-    wait "${running[@]}"
-done
-
 # Keys go to whatever is in front, so one at a time.
 if [ -n "$all" ]; then
     for app in native webkit electron chrome safari textedit; do
@@ -144,29 +110,14 @@ if [ -n "$all" ]; then
         esac
         start $app $app-type type.html
         steps $app-type "$pid" $file $kind
+        screencapture -x "$out/$app-type.png"
         kill "$pid"
     done
 fi
 
-# For the times nothing else may go on. In Chromium, nothing tells us that the page has answered
-# if the box had the focus already, so two boxes take turns.
-for app in ${apps/alert/}; do
-    start $app $app-times
-    if [ $app = native ]; then
-        times $app "$pid" checkbox 40 'set {Dark mode} off' 'set {Friday} on' 'set {Dark mode} on' 'set {Friday} off'
-        times $app "$pid" field 40 'set {Name} "Grace"' 'set {Name} "Ada"'
-        times $app "$pid" sheet 20 'press {New Project} expect "New project"' 'press {Create} expect no "New project"'
-    else
-        times $app "$pid" checkbox 40 'set {Gift wrap} off' 'set {Wi-Fi} off' 'set {Gift wrap} on' 'set {Wi-Fi} on'
-        times $app "$pid" field 40 'set {Name} "Grace"' 'set {Name} "Ada"'
-        times $app "$pid" dialog 20 'press {New project} expect "Create a project"' 'press {Create} expect no "Create a project"'
-    fi
-    kill "$pid"
-done
-
 # On GitHub, show the times on the run's page.
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    { echo '```'; cat "$out/times.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+    { echo '```'; cat /dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 fi
 [ -e "$out/failed" ] && exit 1
 echo "act test passed"

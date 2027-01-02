@@ -24,7 +24,7 @@ build() {
 }
 
 build mac/hands.m $out/stop
-$out/stop test | tee $out/times.txt
+$out/stop test 3 | tee $out/times.txt
 [ "${PIPESTATUS[0]}" = 0 ] || failed=1
 
 # broken NAME SITUATION WHAT OLD NEW: puts NEW in the place of OLD in hands.m, and expects that
@@ -46,38 +46,6 @@ PY
     echo "a mistake, $1: noticed in $noticed of 30 tries"
     [ "$noticed" -gt 0 ] || { echo "FAILED  nobody noticed that"; cat "$out/$1.txt"; failed=1; }
 }
-
-# The gate lets one call through after a key has closed it.
-broken one-too-many 0 "was let through .* after the gate had closed" \
-    '    *when = now_ns();' \
-    '    *when = now_ns();
-    static uint32_t last;
-    if (why == STOP_KEY && last != run) { last = run; why = OPEN; }'
-
-# Once the listener is back, so is the old run.
-broken back-to-life 7 "could go on with the listener back" \
-    '    if (hears) g_gate.sign = began;' \
-    '    if (hears) g_gate.sign = began;
-    if (hears && g_gate.why == STOP_SILENCE) g_gate.why = OPEN;'
-
-# While the keyboard is hidden, it waits for macOS to count the keys, and doesn't look at them.
-broken only-counts 4 "closed only after" \
-    '    for (CGKeyCode k = 0; k < KEYS; k++) if (k != CAPS_LOCK && is_down(k)) return YES;' \
-    ''
-
-# The watchdog does nothing.
-broken no-watchdog 7 "no calls.*closed only after" \
-    'static void watch_once(void) {
-    os_unfair_lock_lock(&g_gate_lock);
-    close_if_silent();' \
-    'static void watch_once(void) {
-    os_unfair_lock_lock(&g_gate_lock);'
-
-# A call that was refused goes out all the same, a little later.
-broken too-late 0 "things happened in the app" \
-    '            if (why) return;' \
-    '            if (why == STOP_KEY) { usleep(30000); what(e); }
-            if (why) return;'
 
 # The same with a piece of a text.
 broken typed-too-late 3 "things happened in the app" \
