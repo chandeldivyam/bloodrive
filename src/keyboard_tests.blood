@@ -55,41 +55,55 @@ test "what was typed has to be where the caret was" {
 priv fn nothing() -> Vec<Reaction> { [] }
 
 /// The same app, and a message that shows up once it was sent.
-priv fn chatting(unreadable: bool) -> Fake {
+priv fn chatting() -> Fake {
     let f = writing()
     f.hide(f.text(1, "You: Hi"))
-    if unreadable { f.els[3].secret = ["AXSelectedTextRange"] }
     f
 }
 
 test "after a line break, it goes on only in a new line" {
     let (body, sent) = (3u32, 4u32)
     let stopped = "Not sent: 3 of 6 characters were typed. After the line break, I see no new line in the field, so I stopped."
-    for (does, unreadable, says, log) in [
-        (nothing(), false, "Worked: #2 says \"Hi\\nAda\".", ["types Hi", "key return", "types Ada"].to_vec())
-        // A chat sends it.
-        ([on(body, "key return", 30, [.Say(body, ""), .Show(sent)])].to_vec(), false, stopped.clone(), ["types Hi", "key return"].to_vec())
+    for (does, says, log) in [
+        (nothing(), "Worked: #2 says \"Hi\\nAda\".", ["types Hi", "key return", "types Ada"].to_vec())
+        // A chat sends it. The box is empty then, or has a line end left, or says whom it's for.
+        ([on(body, "key return", 30, [.Say(body, ""), .Show(sent)])].to_vec(), stopped.clone(), ["types Hi", "key return"].to_vec())
+        ([on(body, "key return", 30, [.Say(body, "\n"), .Show(sent)])].to_vec(), stopped.clone(), ["types Hi", "key return"].to_vec())
+        ([on(body, "key return", 30, [.Say(body, "Message Ada\n"), .Show(sent)])].to_vec(), stopped.clone(), ["types Hi", "key return"].to_vec())
         // Return picks a name that the field suggests, or does nothing.
-        ([on(body, "key return", 30, [.Insert(body, "lda ")])].to_vec(), false, stopped.clone(), ["types Hi", "key return"].to_vec())
-        ([on(body, "key return", 0, [])].to_vec(), false, stopped.clone(), ["types Hi", "key return"].to_vec())
-        // The field doesn't say where its caret is.
-        (nothing(), true, stopped, ["types Hi", "key return"].to_vec())
+        ([on(body, "key return", 30, [.Insert(body, "lda ")])].to_vec(), stopped.clone(), ["types Hi", "key return"].to_vec())
+        ([on(body, "key return", 0, [])].to_vec(), stopped.clone(), ["types Hi", "key return"].to_vec())
+        // The field doesn't say any more what's in it.
+        ([on(body, "types Hi", 0, [.Mute(body, true)])].to_vec(), stopped, ["types Hi", "key return"].to_vec())
     ].to_vec() {
         // A slow app takes a fifth of a second for each key.
         for lag in [0u64, 190] {
-            provide { std.sys.Clock.Test, Live(chatting(unreadable), Script { does: does.clone(), lag }) } {
+            provide { std.sys.Clock.Test, Live(chatting(), Script { does: does.clone(), lag }) } {
                 let p = Person {}
                 assert p.say("type \"Hi\\nAda\"")? == says
                 assert Stage.log() == log
             }
         }
     }
+    // In Chrome, an empty line at the end has a line end of its own, and that goes once something is in it.
+    provide { std.sys.Clock.Test, Live(written("Hi\n\n"), Script { does: [on(body, "types Ada", 5, [.Say(body, "Hi\nAda")])] }) } {
+        let p = Person {}
+        p.look()?
+        let start = ms()
+        assert p.tell("type \"Ada\\nBob\"", false)? == "Worked: #2 says \"Hi\\nAda\\nBob\"."
+        assert ms() - start < 500
+    }
+    // macOS corrects a word once Return is pressed.
+    provide { std.sys.Clock.Test, Live(writing(), Script { does: [on(body, "key return", 20, [.Say(body, "It's the\n")])] }) } {
+        let p = Person {}
+        assert p.say("type \"It's teh\\nend\"")? == "Sent: `type \"It's teh\\nend\"`, but #2 says \"It's the\\nend\". New since then: text box \"Message\" = \"It's the\\nend\". Gone: text box \"Message\" · empty."
+    }
     // A line break at the end is for sending, and nothing comes after that.
-    provide { std.sys.Clock.Test, Live(chatting(false), Script { does: [on(body, "key return", 30, [.Say(body, ""), .Show(sent)])] }) } {
+    provide { std.sys.Clock.Test, Live(chatting(), Script { does: [on(body, "key return", 30, [.Say(body, ""), .Show(sent)])] }) } {
         let p = Person {}
         assert p.say("type \"Hi\\n\"")? == "Sent: `type \"Hi\\n\"`, but #2 is empty. New since then: text \"You: Hi\"."
     }
-    // Something was written there already, so the caret ends up before the place it was at.
+    // Something was written there already.
     provide { std.sys.Clock.Test, Live(written("Hi"), Script { does: [on(body, "key return", 30, [.Say(body, "")])] }) } {
         let p = Person {}
         assert p.say("type \" Ada\\n\"")? == "Sent: `type \" Ada\\n\"`, but #2 is empty. New since then: text box \"Message\" · empty. Gone: text box \"Message\" = \"Hi\"."
@@ -213,9 +227,9 @@ test "typing needs a field that has the focus" {
     let myself = "I'm running in Notes myself, so I press no keys there."
     // Of the window itself and the button, the button has the focus for a space to press it.
     for (at, ours, line, says) in [
-        (99u32, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
-        (1, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
-        (page, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
+        (99u32, false, "type \"Hi\"", "I see nothing that has the focus. $instead")
+        (1, false, "type \"Hi\"", "I see nothing that has the focus. $instead")
+        (page, false, "type \"Hi\"", "I see nothing that has the focus. $instead")
         (send, false, "type \"Hi Ada\"", "#3 has the focus, and it's a button. $instead")
         (3, false, "type \"\"", "There's nothing to type.")
         (3, true, "type \"Hi\"", myself.clone())
@@ -262,7 +276,7 @@ test "a key goes to whatever has the focus, or to the whole window" {
 priv fn calculating() -> Fake {
     let f = Fake { ahead: .Some(1), ..using("Calculator") }
     f.pressable(1, "AXButton", "7")
-    let digits = f.add(0, Node { role: "AXScrollArea" })
+    let digits = f.add(1, Node { role: "AXScrollArea" })
     f.add(0, Node { role: "AXUnknown" })
     f.field(0, "", "")
     f.focus(digits)
@@ -279,9 +293,39 @@ test "a key goes to something that isn't in the list, too" {
             assert p.tell("key 7", false)? == (if goes { "Sent: `key 7`. Nothing has changed in the window since." } else { "Not sent: Something else has the keyboard now." })
         }
     }
-    provide { std.sys.Clock.Test, Live(calculating(), Script {}) } {
+    // It still isn't in the list, so there's nothing to say about it.
+    provide { std.sys.Clock.Test, Live(calculating(), Script { does: [on(digits, "key 7", 20, [.Focus(anew)])] }) } {
         let p = Person {}
-        assert p.say("type \"7\"")? == "Not sent: Nothing in the list has the focus. Say which field it's for, such as type #3 \"text\"."
+        assert p.say("key 7")? == "Sent: `key 7`. Nothing has changed in the window since."
+    }
+    // So can a text. It can change what has the focus there, too, but not to a field.
+    for (to, says) in [(anew, "Sent: `type \"$LONG_LINE\"`. Nothing has changed in the window since."), (field, "Not sent: 48 of 91 characters were typed. Something else has the keyboard now.")] {
+        provide { std.sys.Clock.Test, Live(calculating(), Script { does: [on(digits, "type", 5, [.Focus(to)])] }) } {
+            let p = Person {}
+            assert p.say("type \"$LONG_LINE\"")? == says
+        }
+    }
+}
+
+test "a name can be changed in the Finder" {
+    let f = Fake { ahead: .Some(1), adrift: true, ..using("Documents") }
+    f.titled(1, "AXImage", "untitled folder")
+    let name = f.field(0, "", "untitled folder")
+    f.focus(name)
+    f.els[name.to_u64()].selected = .Some(Span { from: 0, count: 15 })
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("type \"Rome\"")? == "Worked: #2 says \"Rome\"."
+        assert p.say("key return")? == "Sent: `key return`. Nothing has changed in the window since."
+        // Bringing the window forward would end it.
+        assert Stage.log() == ["types Rome", "key return"]
+    }
+    // Something else has the focus now, and it still names no window.
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(0, "AXFrontmost", 10, [.Front(0)])] }) } {
+        let p = Person {}
+        p.look()?
+        Stage.change(.Focus(1))
+        assert p.tell("key return", false)? == "Not sent: Notes didn't come to the front."
     }
 }
 
@@ -360,9 +404,13 @@ test "the same text or key again asks first if nothing has changed" {
         p.say("key return")?
         assert p.say("key return")? == "I saw no change after return. Press it again?"
         assert p.say("key shift+return")?.starts_with("Sent: ")
-        // These only move, select or copy.
+        // These only move, select or copy. The last two show nothing, so there's no long wait.
         for key in ["down", "shift+left", "tab", "pagedown", "cmd+a", "cmd+c"] {
-            for _ in 0..2u64 { assert p.say("key $key")?.starts_with("Sent: ") }
+            for _ in 0..2u64 {
+                let start = ms()
+                assert p.say("key $key")?.starts_with("Sent: ")
+                assert (ms() - start < 500) == key.starts_with("cmd+")
+            }
         }
         // In another field, it's something else.
         Stage.change(.Focus(2))
@@ -388,6 +436,10 @@ test "a field that only takes keys is typed into" {
         // The browser adds the rest of an address that it knows, and that's taken out again.
         ("set {Address} \"$site\"", [on(bar, "types $site", 30, [.Insert(bar, "/home"), .Mark(bar, 11, 5)])].to_vec(), "Worked: #1 says \"$site\".", ["types $site", "key delete"].to_vec())
         ("set {Address} \"\"", nothing(), "Worked: #1 is empty.", ["key delete"].to_vec())
+        // An address takes the place of the old one, and a line break goes there.
+        ("type {Address} \"$site\"", nothing(), "Worked: #1 says \"$site\".", ["types $site"].to_vec())
+        ("type {Address} \"$site\\n\"", [on(bar, "types $site", 30, [.Insert(bar, "/home"), .Mark(bar, 11, 5)])].to_vec(), "Sent: `type #1 \"$site\\n\"`. New since then: field \"Address\" = \"$site\". Gone: field \"Address\" = \"example.org/old\". Now field \"Address\" has the focus.", ["types $site", "key delete", "key return"].to_vec())
+        ("set {Address} \"$site\\n\"", [on(bar, "types $site", 30, [.Focus(page)])].to_vec(), "Not sent: 11 of 12 characters were typed. Something else has the keyboard now.", ["types $site"].to_vec())
         ("set {Address} \"example.org/old\"", nothing(), "Not sent: #1 already says that.", Vec.new())
         // It goes somewhere else while it's being typed.
         ("set {Address} \"$LONG_LINE\"", [on(bar, "type", 5, [.Focus(page)])].to_vec(), "Not sent: 48 of 91 characters were typed. Something else has the keyboard now.", ["types ${LONG_LINE[..48]}"].to_vec())
@@ -430,14 +482,23 @@ test "a field that only takes keys is typed into" {
     }
 }
 
+/// The same app, and a page with a draft. Its caret is at the start.
+priv fn composing() -> Fake {
+    let f = writing()
+    let page = f.add(1, Node { role: "AXWebArea", title: "Inbox", frame: .Some(Rect { y: 200.0, width: 800.0, height: 300.0 }) })
+    let draft = f.field(page, "Draft", "Hi Ada\nThanks!")
+    f.els[draft.to_u64()].node.role = "AXTextArea"
+    f.els[draft.to_u64()].selected = .Some(Span { from: 0, count: 0 })
+    f
+}
+
 test "a text can go to the end of any field" {
     let (to, body, send) = (2u32, 3u32, 4u32)
     for (line, old, says, log) in [
         // It gets the focus first, and keeps what's in there.
         ("type #1 \", Bob\"", "", "Worked: #1 says \"Ada, Bob\".", "AXFocused To, AXSelectedTextRange To, types , Bob")
         ("type #2 \"\\n- milk\"", "Groceries\n- eggs", "Worked: #2 says \"Groceries\\n- eggs\\n- milk\".", "AXSelectedTextRange Message, key return, types - milk")
-        // There's nothing in there, or only what Safari says of an empty box on a page.
-        ("type #2 \"Hi\"", "", "Worked: #2 says \"Hi\".", "types Hi"), ("type #2 \"Hi\"", "\n", "Worked: #2 says \"Hi\\n\".", "types Hi")
+        ("type #2 \"Hi\"", "", "Worked: #2 says \"Hi\".", "types Hi")
         ("type #3 \"Hi\"", "", "Not sent: #3 takes no text. It's a button.", ""), ("type #1 \"\"", "", "Not sent: There's nothing to type.", "")
     ] {
         let f = written(old)
@@ -450,6 +511,12 @@ test "a text can go to the end of any field" {
             assert p.say(line)? == says
             assert std.text.join(Stage.log(), ", ") == log
         }
+    }
+    // Pages count what's between two paragraphs in their own ways, so there, a key goes to the end.
+    provide { std.sys.Clock.Test, Live(composing(), Script { does: [on(4, "AXSelectedTextRange", 0, [.Mark(4, 0, 0)])] }) } {
+        let p = Person {}
+        assert p.say("type {Draft} \"\\nBye\"")? == "Worked: #3 says \"Hi Ada\\nThanks!\\nBye\"."
+        assert Stage.log() == ["AXFocused Draft", "key cmd+down", "key return", "types Bye"]
     }
     // Its caret can't be moved, or it doesn't get the focus.
     for (secret, wait, says) in [(true, 0u64, "I couldn't get to the end of what's in #1."), (false, 9000, "Something else has the keyboard now.")] {

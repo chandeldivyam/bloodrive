@@ -42,6 +42,8 @@ priv struct Fake {
     hasty: bool = false
     /// The window that gets the keys. `.None` if the app isn't in front.
     ahead: Option<u32> = .None
+    /// It says that none of its windows has the focus, like the Finder while a name is changed.
+    adrift: bool = false
     /// It names what has the focus only while it's in front, like Safari.
     hushed: bool = false
     /// The keyboard that's chosen.
@@ -166,7 +168,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         f.tell(h, what)?
         if what == "AXHeader" { return f.header }
         if what == "AXMainWindow" { return f.main }
-        if what == "AXFocusedWindow" { return f.ahead }
+        if what == "AXFocusedWindow" { return if f.adrift { .None } else { f.ahead } }
         if what == "AXParent" { return if h == 0 { .None } else { .Some(f.els[h.to_u64()].within) } }
         if what == "AXEditableAncestor" { return if f.els[h.to_u64()].can.contains(what) { .Some(h) } else { .None } }
         if what != "AXFocusedUIElement" || (f.hushed && f.ahead.is_none()) { return .None }
@@ -1590,7 +1592,7 @@ test "a field that's in none of the windows is listed while it has the focus" {
     f.els[name.to_u64()].node.role = "AXUnknown"
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         let l = see(0, Limits {})?
-        assert l.focus == .Some(name) && !l.has(name)
+        assert l.focus == .Some(name) && !l.seen.any({ s => s.handle == name })
     }
     let g = app_with("Documents")
     let to = g.field(1, "To", "")
@@ -1599,6 +1601,6 @@ test "a field that's in none of the windows is listed while it has the focus" {
     g.shown = [OnScreen { number: 1, frame: Rect { width: 800.0, height: 600.0 } }, OnScreen { number: 2, frame: Rect { width: 300.0, height: 200.0 } }]
     provide { std.sys.Clock.Test, Ax.Fake(g) } {
         let l = see(0, Limits {})?
-        assert l.front == .Sheet && l.focus == .Some(to) && !l.has(to)
+        assert l.front == .Sheet && l.focus == .Some(to) && !l.seen.any({ s => s.handle == to })
     }
 }

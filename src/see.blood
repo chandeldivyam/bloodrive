@@ -191,8 +191,6 @@ pub struct Look {
     unsettled: bool
 }
 
-pub fn Look.has(l: Look, h: u32) -> bool { l.seen.any({ s => s.handle == h }) }
-
 /// Whether nothing visible is missing, as far as anyone can tell.
 pub fn Look.is_complete(l: Look) -> bool { l.extent == .Everything && l.unreadable == 0 }
 

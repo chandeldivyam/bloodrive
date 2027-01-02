@@ -131,7 +131,10 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let state = state_of(s, l.kind)
     let way: Way = .Press
     let goal: Goal = .Nothing
-    match c.what {
+    let what = c.what.clone()
+    // In a browser's address bar, nobody goes on at the end of the old address.
+    if look.browser && !in_page { if c.what is .Type(text) { what = .Put(text.clone()) } }
+    match what {
         .Press => {
             // Pages can have rows that do more than get selected.
             if !in_page && l.kind is "row" | "option" | "cell" {
@@ -177,6 +180,8 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
                 let typed_only = if in_page { l.kind == "password field" && !Ax.has(look.app.pid, CHROMIUM) } else { look.browser }
                 if typed_only || !answer(try Ax.settable(s.handle, c"AXValue"), label)? {
                     way = .TypeOver(text.clone())
+                    // That's for sending it, and then the field can say anything.
+                    if text.ends_with("\n") { goal = .Nothing }
                 }
                 else { way = .Fill(text.clone()) }
             }
@@ -424,7 +429,9 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     // should get, and the page's answer comes together with the focus, because a press gives
     // something the focus first. If it had the focus already, nothing tells us about that.
     let never = p.kind == "password field" || (p.guesses && focused)
-    let limit = if blind { WATCH_MS } else if never && c.expect.is_none() { GUESS_MS } else if p.goal is .Typed(_) { TYPED_MS } else { SEEN_MS }
+    // Selecting all and copying rarely show anything.
+    let quick = if c.what is .Key(k) { k.command && k.is_harmless() } else { false }
+    let limit = if blind { if quick { GUESS_MS } else { WATCH_MS } } else if never && c.expect.is_none() { GUESS_MS } else if p.goal is .Typed(_) { TYPED_MS } else { SEEN_MS }
     let list = noticed(before.front[0], c)
     let changed: Option<u64> = .None
     let found = false
@@ -630,10 +637,10 @@ priv fn is_almost(says: str, told: str) -> bool {
     lines[at..].all({ l => l.is_empty() })
 }
 
-priv fn plain_text(s: str) -> str {
-    let out = std.text.replace(std.text.replace(s, "\r\n", "\n"), "\r", "\n")
-    std.text.replace(out, "\u{a0}", " ")
-}
+priv fn plain_text(s: str) -> str { std.text.replace(with_line_ends(s), "\u{a0}", " ") }
+
+/// A text in which each line ends the same way.
+priv fn with_line_ends(s: str) -> str { std.text.replace(std.text.replace(s, "\r\n", "\n"), "\r", "\n") }
 
 /// What the target says about itself, as in "#3 is on".
 priv fn Plan.says(p: Plan, now: Seen) -> str needs { Ax } {
