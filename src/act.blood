@@ -131,10 +131,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let state = state_of(s, l.kind)
     let way: Way = .Press
     let goal: Goal = .Nothing
-    let what = c.what.clone()
-    // In a browser's address bar, nobody goes on at the end of the old address.
-    if look.browser && !in_page { if c.what is .Type(text) { what = .Put(text.clone()) } }
-    match what {
+    match c.what {
         .Press => {
             // Pages can have rows that do more than get selected.
             if !in_page && l.kind is "row" | "option" | "cell" {

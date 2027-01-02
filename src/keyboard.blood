@@ -17,9 +17,10 @@ priv const DELETE_KEY: u32 = 117
 priv const DOWN_KEY: u32 = 125
 priv const COMMAND: u64 = 1 << 20
 
-/// The text that was typed. Before that, the field had it so many times, and so many characters.
+/// A text that's being typed. Before that, the field had it so many times, and so many characters. Once
+/// all of it has arrived, it has `goal` of them.
 @derive(Eq)
-pub struct Typing { text: str, times: u64, was: u64 }
+pub struct Typing { text: str, times: u64, was: u64, goal: u64 }
 
 /// Decides how to type something or to press a key, or why that can't be done. Both go to what has the
 /// focus in the list.
@@ -64,7 +65,7 @@ priv fn use_keyboard(shown: Look, p: Plan, c: Command, run: u32, before: Before)
         .Type(text) => {
             take_keyboard(shown, p.to, FRONT_MS)?
             let goal = typed_goal(p.kind, h, text)
-            let call = type_out(shown, run, h, text)?
+            let call = type_out(shown, p, run, h, text)?
             watch(shown, Plan { goal, ..p.clone() }, c, run, call, before, false)
         }
         .TypeOver(text) | .TypeOn(text) => {
@@ -74,9 +75,9 @@ priv fn use_keyboard(shown: Look, p: Plan, c: Command, run: u32, before: Before)
                 let call = type_over(shown, p, run, h, text)?
                 return watch(shown, p, c, run, call, before, false)
             }
-            to_end(shown, p, run, h)?
+            to_end(p, run, h)?
             let goal = typed_goal(p.kind, h, text)
-            let call = type_out(shown, run, h, text)?
+            let call = type_out(shown, p, run, h, text)?
             watch(shown, Plan { goal, ..p.clone() }, c, run, call, before, false)
         }
         _ => fail Refused { why: "That doesn't need the keyboard." }
@@ -88,10 +89,12 @@ priv fn typed_goal(kind: str, h: u32, text: str) -> Goal needs { Ax } {
     if kind is "field" | "search field" | "text box" | "combo box" && content(h).is_some() { .Typed(typing(h, text)) } else { .Nothing }
 }
 
-/// What's going to be typed into field `h`.
+/// What's going to be typed into field `h`. It takes the place of what's selected there.
 priv fn typing(h: u32, text: str) -> Typing needs { Ax } {
     let typed = as_typed(text)
-    Typing { times: times_in(as_typed(content(h) ?? ""), typed), was: length_of(h) ?? 0, text: typed }
+    let was = length_of(h) ?? 0
+    let stays = was - std.num.min(was, (selected(h) ?? Span { from: 0, count: 0 }).count)
+    Typing { times: times_in(as_typed(content(h) ?? ""), typed), was, goal: stays + text.utf16_count(), text: typed }
 }
 
 /// Brings the window to the front, unless it's there already.
@@ -170,16 +173,18 @@ priv fn misplaced(look: Look, to: Option<u32>) -> Option<str> needs { Ax } {
 
 /// Types a text to element `h`, and returns the last call. A line break is the Return key, and in a chat,
 /// that sends the message. So after each one, it goes on only if the field has one more line now.
-priv fn type_out(look: Look, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+priv fn type_out(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let all = with_line_ends(text)
     let total = all.char_count()
     let typed: u64 = 0
     let last: u32 = 0
     let lines = all.split("\n")
+    // A browser's own field, such as its address bar.
+    let completes = look.browser && !p.pins.in_page && p.kind is "field" | "search field" | "combo box"
     for n in 0..lines.len() {
         let line = typing(h, lines[n])
         for part in split_up(lines[n]) {
-            if typed > 0 { still_there(look, h, typed, total)? }
+            still_there(look, h, typed, total)?
             for piece in part {
                 last = Hands.type_text(run, piece)
                 if stopped(last) is .Some(why) { fail cut_off(typed, total, stop_words(why)) }
@@ -187,10 +192,15 @@ priv fn type_out(look: Look, run: u32, h: u32, text: str) -> u32 needs { Ax, Han
             }
             std.time.sleep(std.time.millis(rest_after(part).to_i64()))
         }
-        if n + 1 == lines.len() { break }
+        let ends = n + 1 == lines.len()
+        if ends && !completes { break }
         // All of the line has to be there before the next key, or we couldn't tell what that one did.
-        if !lines[n].is_empty() { line.arrive(h, line.was + lines[n].utf16_count()) }
-        if typed > 0 { still_there(look, h, typed, total)? }
+        if !lines[n].is_empty() {
+            line.arrive(h)
+            if completes { last = without_completion(look, run, h, last) }
+        }
+        if ends { break }
+        still_there(look, h, typed, total)?
         let before = content(h)
         last = Hands.key(run, RETURN_KEY, 0)
         if stopped(last) is .Some(why) { fail cut_off(typed, total, stop_words(why)) }
@@ -199,6 +209,15 @@ priv fn type_out(look: Look, run: u32, h: u32, text: str) -> u32 needs { Ax, Han
         if !has_new_line(h, before ?? "") { fail cut_off(typed, total, "After the line break, I see no new line in the field, so I stopped.") }
     }
     last
+}
+
+/// Takes out what a browser has added to an address. That's selected, and Return would go there. Returns
+/// the last call.
+priv fn without_completion(look: Look, run: u32, h: u32, last: u32) -> u32 needs { Ax, Hands, std.sys.Clock } {
+    std.time.sleep(std.time.millis(COMPLETE_MS.to_i64()))
+    Ax.budget(CHECK_MS)
+    let added = selected(h) ?? Span { from: 0, count: 0 }
+    if added.count > 0 && misplaced(look, .Some(h)).is_none() { Hands.key(run, DELETE_KEY, 0) } else { last }
 }
 
 priv fn still_there(look: Look, h: u32, typed: u64, total: u64) needs { Ax } fails { Refused } {
@@ -210,45 +229,30 @@ priv fn cut_off(typed: u64, total: u64, why: str) -> Refused {
     Refused { why: if typed == 0 { why.clone() } else { "$typed of $total characters were typed. $why" } }
 }
 
-/// Replaces all that's in field `h`. A line break at the end is the Return key.
-priv fn type_over(look: Look, p: Plan, run: u32, h: u32, whole: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
-    let text = with_line_ends(whole)
-    let sends = text.ends_with("\n")
-    if sends { text = text[..text.len() - 1].clone() }
+/// Replaces all that's in field `h`.
+priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let all = Span { from: 0, count: length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." } }
-    if all.count > 0 && !select(look, run, h, all)? { fail Refused { why: "I couldn't select what's in ${p.label}." } }
-    let t = typing(h, text)
-    let last = if text.is_empty() { Hands.key(run, DELETE_KEY, 0) } else { type_out(look, run, h, text)? }
+    if all.count > 0 && !select(run, h, all)? { fail Refused { why: "I couldn't select what's in ${p.label}." } }
+    if !text.is_empty() { return type_out(look, p, run, h, text)? }
+    still_there(look, h, 0, 0)?
+    let last = Hands.key(run, DELETE_KEY, 0)
     if stopped(last) is .Some(why) { fail Refused { why: stop_words(why) } }
-    if !text.is_empty() {
-        // A browser completes an address, and what it has added is selected then.
-        t.arrive(h, text.utf16_count())
-        std.time.sleep(std.time.millis(COMPLETE_MS.to_i64()))
-        Ax.budget(CHECK_MS)
-        let added = selected(h) ?? Span { from: 0, count: 0 }
-        if added.count > 0 && misplaced(look, .Some(h)).is_none() { last = Hands.key(run, DELETE_KEY, 0) }
-    }
-    if !sends { return last }
-    let (typed, total) = (text.char_count(), text.char_count() + 1)
-    still_there(look, h, typed, total)?
-    last = Hands.key(run, RETURN_KEY, 0)
-    if stopped(last) is .Some(why) { fail cut_off(typed, total, stop_words(why)) }
     last
 }
 
 /// Puts the caret at the end of what's in field `h`.
-priv fn to_end(look: Look, p: Plan, run: u32, h: u32) needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+priv fn to_end(p: Plan, run: u32, h: u32) needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     // Pages count the characters between two paragraphs in several ways. There, cmd+down always gets there.
     if p.pins.in_page && p.kind == "text box" {
         if stopped(Hands.key(run, DOWN_KEY, COMMAND)) is .Some(why) { fail Refused { why: stop_words(why) } }
         return
     }
     let end = length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." }
-    if !select(look, run, h, Span { from: end, count: 0 })? { fail Refused { why: "I couldn't get to the end of what's in ${p.label}." } }
+    if !select(run, h, Span { from: end, count: 0 })? { fail Refused { why: "I couldn't get to the end of what's in ${p.label}." } }
 }
 
 /// Selects a part of the text in field `h`, and returns whether it is now.
-priv fn select(look: Look, run: u32, h: u32, part: Span) -> bool needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+priv fn select(run: u32, h: u32, part: Span) -> bool needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     Ax.budget(FRONT_MS)
     if selected(h) == .Some(part) { return true }
     if stopped(Hands.select_text(run, h, part)) is .Some(why) { fail Refused { why: stop_words(why) } }
@@ -258,7 +262,6 @@ priv fn select(look: Look, run: u32, h: u32, part: Span) -> bool needs { Ax, Han
         if timer.elapsed_ms() >= FRONT_MS { return false }
         std.time.sleep(std.time.millis(5))
     }
-    still_there(look, h, 0, 0)?
     true
 }
 
@@ -276,14 +279,14 @@ priv fn content(h: u32) -> Option<str> needs { Ax } {
 }
 
 /// Waits until all that was typed has arrived in field `h`. A password field only tells by its number of
-/// characters, which is `goal` then. If macOS has corrected a word, it's enough that nothing changes any more.
-priv fn Typing.arrive(t: Typing, h: u32, goal: u64) needs { Ax, std.sys.Clock } {
+/// characters. If macOS has corrected a word, it's enough that nothing changes any more.
+priv fn Typing.arrive(t: Typing, h: u32) needs { Ax, std.sys.Clock } {
     let timer = std.time.Timer.start()
     Ax.budget(TYPED_MS)
     let (last, since) = (t.was, 0u64)
     while timer.elapsed_ms() < TYPED_MS {
         let now = length_of(h) ?? return
-        if now == goal || t.has_arrived(h) { return }
+        if now == t.goal || t.has_arrived(h) { return }
         if now != last { last = now; since = timer.elapsed_ms() }
         if now != t.was && timer.elapsed_ms() - since >= STILL_MS { return }
         std.time.sleep(std.time.millis(LOOK_MS.to_i64()))
