@@ -1,36 +1,32 @@
-name: CI
+name: spike
 on:
-  push: { branches: [main] }
-  pull_request:
+  push:
+    branches: ["spike/**"]
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  test:
+  finder:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: ./scripts/test.sh
-      - run: ./scripts/live-test.sh apps
-      # These also run if something before them has failed.
-      - run: ./scripts/act-test.sh apps
-        if: ${{ !cancelled() }}
-      - run: ./scripts/stop-test.sh
-        if: ${{ !cancelled() }}
-      # What was read from each app, what came of each command, and how long it took.
+      - run: |
+          mkdir -p .build/finder
+          BLOOD_TOOLCHAIN=local "$(./scripts/bootstrap.sh)" build bloodrive.main -o .build/bloodrive
+          xcrun clang -fobjc-arc -framework ApplicationServices -framework Foundation tree.m -o .build/tree
+          mkdir -p .build/few && cp fixture/*.txt .build/few/
+          for dir in fixture .build/few; do
+            name=$(basename "$dir")
+            open "$dir"; sleep 3
+            pid=$(pgrep -x Finder)
+            .build/tree "$pid" > ".build/finder/$name.tree"
+            .build/bloodrive see --pid "$pid" > ".build/finder/$name.see" 2>&1 || true
+            screencapture -x ".build/finder/$name.png"
+            echo "== $name"; cat ".build/finder/$name.tree" ".build/finder/$name.see"
+            osascript -e 'tell application "Finder" to close every window' || true
+            sleep 1
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with:
-          name: lists
-          path: |
-            .build/live/*.txt
-            .build/live/*.png
-            .build/act/*.diff
-            .build/act/*.log
-            .build/act/*.txt
-            .build/stop/*.txt
-          if-no-files-found: ignore
+        with: { name: finder, path: .build/finder, if-no-files-found: ignore }
