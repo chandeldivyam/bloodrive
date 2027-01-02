@@ -1,27 +1,28 @@
-name: CI
+name: spike
 on:
-  push: { branches: [main] }
-  pull_request:
+  push:
+    branches: ["spike/stop"]
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  test:
+  stop:
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2]
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: ./scripts/test.sh
-      - run: ./scripts/live-test.sh apps
-      # What was read from each app, and how long it took.
+      - run: ./scripts/stop-test.sh
+      - if: always()
+        run: screencapture -x .build/stop/screen.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: lists
+          name: stop-${{ matrix.try }}
           path: |
-            .build/live/*.txt
-            .build/live/*.png
+            .build/stop/*.txt
+            .build/stop/*.png
           if-no-files-found: ignore
