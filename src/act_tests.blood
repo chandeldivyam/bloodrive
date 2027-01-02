@@ -707,6 +707,50 @@ test "a page can take it back" {
     }
 }
 
+test "if it's gone by the end, the window has to have changed" {
+    // A page shows at once that it's on, and then draws it again the way the server has it.
+    for (now, says) in [(0.0f64, "Sent: `press #1`, but #1 is gone. Nothing has changed in the window since."), (1.0, "Worked: #1 is on.")] {
+        let f = using("Settings")
+        let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+        let other = f.hide(f.valued(1, "AXCheckBox", "Sync", .Number(now)))
+        for h in [sync, other] { f.els[h.to_u64()].can.push("AXPress") }
+        f.els[other.to_u64()].node.frame = f.els[sync.to_u64()].node.frame
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(sync, "AXPress", 10, [.Turn(sync, 1.0)]), on(sync, "AXPress", 75, [.Hide(sync), .Show(other)])] }) } {
+            let p = Person {}
+            assert p.say("press {Sync}")? == says
+            if now == 0.0 { assert p.say("press {Sync}")? == "I saw no change after \"Sync\". Press it again?" }
+        }
+    }
+}
+
+test "a box that goes on and then ends up mixed is mixed" {
+    let f = using("Mail")
+    let all = f.valued(1, "AXCheckBox", "Select all", .Number(0.0))
+    f.els[all.to_u64()].can.push("AXPress")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(all, "AXPress", 10, [.Turn(all, 1.0)]), on(all, "AXPress", 60, [.Turn(all, 2.0)])] }) } {
+        let p = Person {}
+        assert p.say("press {Select all}")? == "Worked: #1 is mixed."
+    }
+}
+
+test "what can't be read for a moment isn't empty, and no change" {
+    let f = using("Chat")
+    let message = f.field(1, "Message", "Hi")
+    let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+    let send = f.pressable(1, "AXButton", "Send")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [
+        on(send, "AXPress", 30, [.Mute(message, true), .Mute(sync, true)])
+        on(message, "AXValue", 0, [.Mute(message, true)])
+    ] }) } {
+        let p = Person {}
+        assert p.say("press {Send}")? == "Sent: `press #3`. I can't read all of the window."
+        Stage.change(.Mute(message, false))
+        Stage.change(.Mute(sync, false))
+        assert p.say("press {Send}")? == "I saw no change after \"Send\". Press it again?"
+        assert p.say("set {Message} \"Hello\"")? == "Sent: `set #1 \"Hello\"`, but #1 doesn't say what's in it. I can't read all of the window."
+    }
+}
+
 test "only what has changed since the press counts" {
     let f = using("Mail")
     let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))

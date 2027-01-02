@@ -444,16 +444,24 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         if why is .Some(w) { if w != .Silence || (silent && now >= limit + DEAF_MS) { return Done { outcome: .Sent("`${c.short()}`. ${stop_words(w)}"), changed: got.shows_change(before.last()) } } }
         if got.has_quit() { break }
         if !silent {
-            if seen is .Some(how) {
+            if seen is .Some(first) {
+                let how = first.clone()
                 let ago = since(call)
                 let more = if p.pins.in_page && p.kind == "combo box" && offers_more(p, h, run) { " It shows suggestions, and may only count once one is picked." } else { "" }
                 let rest = std.time.Timer.start()
                 got.look = .Some(try at_rest(shown, got))
-                // A page can take it back, such as when its server says no. What's gone by now was still
-                // right when we last saw it.
+                // A page can take it back, such as when its server says no, or put another one in its place.
                 Ax.budget(CHECK_MS)
-                let stays = p.goal is .Nothing || (match try got.target(h) { .Ok(now) => p.holds(now).is_some(), .Err(e) => e == .Gone })
-                if !stays { return sent(shown, p, c, before, got) }
+                if !(p.goal is .Nothing) {
+                    match try got.target(h) {
+                        .Ok(now) => {
+                            let says = p.holds(now) ?? return sent(shown, p, c, before, got)
+                            if c.expect.is_none() { how = "$says." }
+                        }
+                        // What's gone by now was still right when we last saw it.
+                        .Err(e) => if e != .Gone || !got.shows_change(before.last()) { return sent(shown, p, c, before, got) }
+                    }
+                }
                 return Done { outcome: .Worked("$how$more ($ago ms)"), found: got.look.clone(), changed: true, rest_ms: rest.elapsed_ms() }
             }
             if never && got.sure.is_some() && right { break }
@@ -603,6 +611,7 @@ priv fn plain_text(s: str) -> str {
 /// What the target says about itself, as in "#3 is on".
 priv fn Plan.says(p: Plan, now: Seen) -> str needs { Ax } {
     if p.goal is .Text(_) | .Choice(_) {
+        if now.value is .Unknown { return "${p.label} doesn't say what's in it" }
         // Of a long text, a look only has what's in sight.
         let text = if p.goal is .Text(t) { full_text(now, t.text) ?? text_of(now) } else { text_of(now) }
         return if text.is_empty() { "${p.label} is empty" } else { "${p.label} says ${quoted(text, MOST_NAME)}" }
@@ -740,11 +749,13 @@ priv fn short_texts(l: Look) -> Look {
 }
 
 /// The title of the window and the lines of the list, without numbers, and without saying what has the
-/// focus.
+/// focus. What doesn't tell its value for a moment is left out, or it would seem to have changed.
 priv fn phrases(l: Look) -> Vec<str> {
     let out: Vec<str> = ["window title ${quoted(l.window, MOST_NAME)}"]
+    let unread = [s.handle for s in l.seen if s.value is .Unknown]
     for x in describe(l) {
-        if x.handle.is_none() { continue }
+        let h = x.handle ?? continue
+        if unread.contains(h) { continue }
         out.push(phrase(Line { depth: 0, kind: x.kind.clone(), name: x.name.clone(), value: x.value.clone(), states: [s.clone() for s in x.states if s != "focused"] }))
     }
     out
