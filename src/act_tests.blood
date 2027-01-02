@@ -1114,6 +1114,21 @@ test "what comes into sight in a long text can have been there" {
     }
 }
 
+test "a list that's sorted says the same in another order" {
+    let f = using("Contacts")
+    let sort = f.pressable(1, "AXButton", "Sort")
+    let list = f.add(1, Node { role: "AXTable", title: "People", frame: .Some(Rect { y: 100.0, width: 300.0, height: 200.0 }) })
+    let names: Vec<u32> = []
+    for name in ["Bob", "Ada"] {
+        let row = f.add(list, Node { role: "AXRow", frame: .Some(Rect { y: 100.0 + 20.0 * names.len().to_f64(), width: 300.0, height: 20.0 }) })
+        names.push(f.text(row, name))
+    }
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(sort, "AXPress", 20, [.Say(names[0], "Ada"), .Say(names[1], "Bob")])] }) } {
+        let p = Person {}
+        assert p.say("press {Sort}")?.ends_with(" The same things are in another order now.")
+    }
+}
+
 test "a long text that's made anew when it scrolls isn't new" {
     for (expect, says) in [("expect \"Bob\"", "\"Bob\" is there, but I can't tell whether it's new."), ("expect no \"Ada\"", "\"Ada\" isn't in sight, but I can't tell whether it's gone.")] {
         let f = using("Essay")

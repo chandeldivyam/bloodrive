@@ -680,14 +680,17 @@ priv const MOST_CHANGES: u64 = 6
 /// What we couldn't read before isn't new, and what we can't read now isn't gone.
 priv fn changes(before: Look, after: Look) -> Vec<str> {
     if before.seen[0].handle != after.seen[0].handle { return ["Something else is in front now."].to_vec() }
-    let new = without(phrases(short_texts(after)), phrases(short_texts(before)))
-    let gone = without(phrases(short_texts(before)), phrases(short_texts(after)))
+    let was = phrases(short_texts(before))
+    let now = phrases(short_texts(after))
+    let new = without(now, was)
+    let gone = without(was, now)
     let out: Vec<str> = []
     if before.is_complete() && !new.is_empty() { out.push("New since then: ${some_of(new)}.") }
     if after.is_complete() && !gone.is_empty() { out.push("Gone: ${some_of(gone)}.") }
     if !before.is_complete() || !after.is_complete() { return out }
+    if out.is_empty() && now != was { out.push("The same things are in another order now.") }
     // What's in sight of a long text can have been there before, and what isn't can still be there.
-    if phrases(before) != phrases(after) && out.is_empty() { out.push("Only a long text has changed since, or shows another part of itself.") }
+    if out.is_empty() && phrases(before) != phrases(after) { out.push("Only a long text has changed since, or shows another part of itself.") }
     if out.is_empty() { out.push(if shows_all(before) && shows_all(after) { "Nothing has changed in the window since." } else { "Nothing in sight has changed since." }) }
     out
 }
