@@ -8,6 +8,7 @@ static uint64_t g_slept;    // how long the Mac has been asleep
 static int g_key = -1;      // the key that's held down
 static BOOL g_caps_lock;
 static BOOL g_button;
+static uint32_t g_keys, g_clicks;  // how often a key or a button has been pressed
 static BOOL g_hears = YES;  // whether macOS has left our tap on
 
 #define clock_gettime_nsec_np(clock) ((g_ms + ((clock) == CLOCK_MONOTONIC_RAW ? g_slept : 0)) * NSEC_PER_MSEC)
@@ -15,6 +16,7 @@ static BOOL g_hears = YES;  // whether macOS has left our tap on
 #define CGEventTapEnable(tap, on) ((void)(g_hears = (on)))
 #define CGEventSourceKeyState(source, key) ((key) == g_key || ((key) == 57 && g_caps_lock))
 #define CGEventSourceButtonState(source, button) g_button
+#define CGEventSourceCounterForEventType(source, type) ((type) == kCGEventKeyDown ? g_keys : g_clicks)
 #define CFRunLoopRunInMode(mode, seconds, once) ((void)0)
 // A call stops here on its way, right before the gate.
 static dispatch_semaphore_t g_arrives, g_goes_on;
@@ -107,6 +109,18 @@ int main(void) {
         expect("a button that's down", try_call(run), STOP_CLICK);
         expect("no run begins with a button down", begin(), 0);
         g_button = NO;
+
+        // Each of these is over before we look.
+        run = begin();
+        g_keys++;
+        listen_once();
+        expect("a short tap on a key", try_call(run), STOP_KEY);
+        run = begin();
+        listen_once();
+        expect("a tap before the run began", try_call(run), OPEN);
+        g_clicks++;
+        listen_once();
+        expect("a short click", try_call(run), STOP_CLICK);
 
         g_caps_lock = YES;
         run = begin();

@@ -399,7 +399,8 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
 
     // Now it gets stopped.
     uint64_t start = now_ns();
-    if (s->how == BY_PERSON) start = person_does(input, 15 + i * 7 % 46);
+    // Where the keyboard is hidden, a tap can be over before the listener looks again.
+    if (s->how == BY_PERSON) start = person_does(input, s->password ? i * 7 % 46 / 2 : 15 + i * 7 % 46);
     if (s->how == FREEZE_LISTENER) start = freeze(listener);
     if (s->how == SWITCH_OFF) CGEventTapEnable(g_tap, false);
     __block uint64_t closed = 0;

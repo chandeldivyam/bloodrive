@@ -30,6 +30,7 @@ typedef struct {
     double reach;     // how far the pointer may move from `start`
     CGPoint start;
     BOOL caps_lock;   // whether it was on when the run began
+    uint32_t keys, clicks;  // how often the person had pressed a key or a button by then
 } Gate;
 
 static os_unfair_lock g_gate_lock = OS_UNFAIR_LOCK_INIT;  // never held during a call
@@ -78,6 +79,14 @@ static BOOL holds_key(void) {
 static BOOL holds_button(void) {
     for (uint32_t b = 0; b < BUTTONS; b++) if (CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, b)) return YES;
     return NO;
+}
+
+// How often a key or a button has been pressed since macOS started. Only the difference means
+// something. It also shows a tap that's over before we look, while a password field hides the keyboard.
+static uint32_t count_presses(CGEventType type) { return CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, type); }
+
+static uint32_t count_clicks(void) {
+    return count_presses(kCGEventLeftMouseDown) + count_presses(kCGEventRightMouseDown) + count_presses(kCGEventOtherMouseDown);
 }
 
 static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *context) {
@@ -140,15 +149,16 @@ static void listen_once(void) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, ROUND_MS / 1e3, false);
     BOOL hears = CGEventTapIsEnabled(g_tap);
     BOOL key = holds_key(), caps_lock = is_down(CAPS_LOCK), button = holds_button();
+    uint32_t keys = count_presses(kCGEventKeyDown), clicks = count_clicks();
     CGEventRef here = CGEventCreate(NULL);
     CGPoint pointer = here ? CGEventGetLocation(here) : CGPointZero;
     if (here) CFRelease(here);
     os_unfair_lock_lock(&g_gate_lock);
     // First of all: a listener that was gone for too long doesn't reopen anything.
     close_if_silent();
-    if (key || caps_lock != g_gate.caps_lock) close_gate(STOP_KEY);
+    if (key || caps_lock != g_gate.caps_lock || keys != g_gate.keys) close_gate(STOP_KEY);
     // This click may have come just now, and on_input hears of it only in the next round.
-    if (button) close_gate(STOP_CLICK);
+    if (button || clicks != g_gate.clicks) close_gate(STOP_CLICK);
     if (hears) g_gate.sign = now_ns();
     BOOL waits = g_next.run, begins = waits && hears && !key && !button;
     if (begins) {
@@ -156,6 +166,8 @@ static void listen_once(void) {
         g_gate.sign = now_ns();
         g_gate.start = pointer;
         g_gate.caps_lock = caps_lock;
+        g_gate.keys = keys;
+        g_gate.clicks = clicks;
         g_next.run = 0;
     }
     os_unfair_lock_unlock(&g_gate_lock);
