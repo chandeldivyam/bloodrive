@@ -703,6 +703,8 @@ priv fn sent(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> Do
     if after.extent == .Loading { out.push(" The page is still loading.") }
     else if !whole { out.push(" I can't read all of the window.") }
     let all = changes(last, after)
+    // A press gives the focus to what it presses. But a key like Tab may do nothing else.
+    if c.what is .Key(_) | .Type(_) { if focus_told(last, after) is .Some(s) { all.push(s) } }
     for s in all { out.push(" $s") }
     if all.is_empty() && whole { out.push(if shows_all(last) && shows_all(after) { " Nothing has changed in the window since." } else { " Nothing in sight has changed since." }) }
     Done { outcome: .Sent(out), found: got.look.clone(), changed: !all.is_empty() }
@@ -762,6 +764,16 @@ priv fn changes(before: Look, last: Look) -> Vec<str> {
 priv fn has_it_all(l: Look) -> bool { l.unreadable == 0 && l.extent is .Everything | .Loading | .Empty }
 
 priv fn is_cut(l: Look) -> bool { l.extent == .CutShort && l.unreadable == 0 }
+
+/// What has the focus now, if that's something else than before.
+priv fn focus_told(before: Look, after: Look) -> Option<str> {
+    let now = focus_of(after)
+    if now == focus_of(before) { return .None }
+    let h = now ?? return .Some("Now nothing in the list has the focus.")
+    let lines = describe(after)
+    let x = lines[lines.find_index({ l => l.handle == .Some(h) }) ?? return .None]
+    .Some("Now ${phrase(Line { depth: 0, kind: x.kind.clone(), name: x.name.clone() })} has the focus.")
+}
 
 /// A look in which a browser's tabs are called what they were before. Chrome adds to them by itself, such as
 /// how much memory a page takes. If a tab shows another page, the rest of the window tells.

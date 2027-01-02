@@ -7,8 +7,8 @@
 #                          mouse, and the windows can't take them, so this is safe on a Mac
 #                          someone is using. But touching it stops a command, as it should.
 #   act-test.sh electron   also our page in Electron, which is just as safe
-#   act-test.sh apps       also Safari, Chrome, popups and an alert. Those open in front of
-#                          everything, so this only runs on a virtual Mac.
+#   act-test.sh apps       also Safari, Chrome, popups and an alert, and typing. All of that
+#                          comes in front of everything, so this only runs on a virtual Mac.
 #
 # Needs what live-test.sh needs. What came of it and the times end up in .build/act/.
 set -uo pipefail
@@ -45,20 +45,28 @@ first() {
 }
 
 # start APP NAME [PAGE]: opens a window, and sets `pid`. What happens in it gets written to
-# NAME.log.
+# NAME.log. Only type.html can take the keyboard, and the native window in its place.
 start() {
-    local log=$out/$2.log address
+    local log=$out/$2.log address typing=
+    [ "${3:-}" != type.html ] || typing=typing
     if [ "$1" = native ] || [ "$1" = alert ]; then
-        .build/fixture "$1" > "$log" &
+        .build/fixture "${typing:-$1}" > "$log" &
         pid=$(first "$log")
+        return
+    fi
+    if [ "$1" = textedit ]; then
+        : > "$out/letter.txt"
+        open -a TextEdit "$out/letter.txt"
+        for _ in $(seq 100); do pid=$(pgrep -x TextEdit) && break; sleep 0.1; done
+        sleep 2
         return
     fi
     : > "$log"
     /usr/bin/python3 scripts/act.py serve "$log" > "$out/$2.port" &
     address="http://127.0.0.1:$(first "$out/$2.port")/${3:-act.html}"
     case $1 in
-        webkit) .build/fixture web "$address" > "$out/$2.pid" & ;;
-        electron) "$electron" fixture/electron.js "$address" > "$out/$2.pid" 2> /dev/null & ;;
+        webkit) .build/fixture "${typing:-web}" "$address" > "$out/$2.pid" & ;;
+        electron) "$electron" fixture/electron.js $typing "$address" > "$out/$2.pid" 2> /dev/null & ;;
         chrome)
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run \
                 --no-default-browser-check --use-mock-keychain --password-store=basic \
@@ -125,6 +133,20 @@ for app in webkit ${electron:+electron}; do
     done
     wait "${running[@]}"
 done
+
+# Keys go to whatever is in front, so one at a time.
+if [ -n "$all" ]; then
+    for app in native webkit electron chrome safari textedit; do
+        file=type.txt kind=Chrome
+        case $app in
+            native | textedit) file=type.$app.txt ;;
+            webkit | safari) kind=Safari ;;
+        esac
+        start $app $app-type type.html
+        steps $app-type "$pid" $file $kind
+        kill "$pid"
+    done
+fi
 
 # For the times nothing else may go on. In Chromium, nothing tells us that the page has answered
 # if the box had the focus already, so two boxes take turns.

@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Letters</title>
+<!-- Things to type into. The page tells act.py what it got, once nothing more has come for a moment. -->
+<style>
+  body { font: 13px/18px system-ui; margin: 8px }
+  h1 { font-size: 15px; margin: 0 }
+  p, ul, div { margin: 4px 0 }
+  textarea { width: 400px }
+  [contenteditable] { border: 1px solid; min-height: 18px }
+</style>
+<h1>Letters</h1>
+<p><label>Title <input></label> <label>Password <input type="password"></label> <span id="saved">Draft</span></p>
+<p><label>Letter <textarea rows="5"></textarea></label></p>
+<p>Chat with Eve</p>
+<ul aria-label="Messages"><li>Hello!</ul>
+<div role="textbox" aria-label="Message" contenteditable="true"></div>
+<p><label>Code <input maxlength="3" size="3"></label> <label>Number <input></label></p>
+<script>
+  // Waits for the answer, so that everything arrives in order.
+  function log(what) {
+    const x = new XMLHttpRequest()
+    x.open('POST', '/log', false)
+    x.send(what.replaceAll('\n', '\\n'))
+  }
+  const name = e => e.getAttribute('aria-label') || e.labels[0].firstChild.data.trim()
+  const named = what => [...document.querySelectorAll('input, textarea, [contenteditable]')].find(e => name(e) === what)
+  const text = e => 'value' in e ? e.value : e.innerText
+  const later = new Map()
+  addEventListener('input', ({ target }) => {
+    clearTimeout(later.get(target))
+    later.set(target, setTimeout(() => log(`typed ${name(target)} = ${text(target)}`), 200))
+  }, true)
+
+  // In a chat, Return sends.
+  const message = named('Message')
+  message.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.shiftKey) return
+    e.preventDefault()
+    const said = text(message).trim()
+    if (!said) return
+    clearTimeout(later.get(message))
+    document.querySelector('ul').append(Object.assign(document.createElement('li'), { textContent: said }))
+    message.textContent = ''
+    log(`sent ${said}`)
+  })
+  // Once it's full, the next field gets the keyboard.
+  named('Code').addEventListener('input', e => { if (e.target.value.length === 3) named('Number').focus() })
+  addEventListener('keydown', e => {
+    if (e.key !== 's' || !e.metaKey) return
+    e.preventDefault()
+    document.getElementById('saved').textContent = 'Saved'
+    log('saved')
+  })
+  log('ready')
+</script>

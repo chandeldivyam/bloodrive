@@ -1,0 +1,28 @@
+# What comes of typing and keys in the native window. scripts/act.py explains the format.
+
+# It goes on where the text ends, also if the app is behind another one.
+> set {Name} "Grace"
+Worked: {Name} says "Grace".
+~ typed Name = Grace
+> type " Hopper"
+Worked: {Name} says "Grace Hopper".
+~ typed Name = Grace Hopper
+
+# Tab goes to the next field.
+> key tab
+Sent: `key tab`. Now field "Search" has the focus.
+> type "notes"
+Worked: {Search} says "notes".
+~ typed Search = notes
+> key tab
+Sent: `key tab`. Now password field "Password" has the focus.
+> type "correct horse"
+Sent: `type "correct horse"`. A password field doesn't say what's in it. Nothing in sight has changed since.
+~ typed Password = correct horse
+
+# Back again, and all of it is selected then.
+> key shift+tab
+Sent: `key shift+tab`. Now field "Search" has the focus.
+> type "letters"
+Worked: {Search} says "letters".
+~ typed Search = letters

@@ -203,6 +203,17 @@ test "a key goes to whatever has the focus, or to the whole window" {
     }
 }
 
+test "it says what has the focus after a key" {
+    let (to, body) = (2u32, 3u32)
+    provide { std.sys.Clock.Test, Live(writing(), Script { does: [on(body, "key tab", 20, [.Focus(to)]), on(to, "key return", 20, [.Focus(body)]), on(body, "key return", 20, [.Focus(99)])] }) } {
+        let p = Person {}
+        assert p.say("key tab")? == "Sent: `key tab`. Now field \"To\" has the focus."
+        // That's a change as well, so the same key can go on from there.
+        assert p.say("key return")? == "Sent: `key return`. Now text box \"Message\" has the focus."
+        assert p.say("key return")? == "Sent: `key return`. Now nothing in the list has the focus."
+    }
+}
+
 test "a key that doesn't exist on this keyboard isn't pressed" {
     let f = Fake { layout: "Turkish", ..writing() }
     provide { std.sys.Clock.Test, Live(f, Script {}) } {

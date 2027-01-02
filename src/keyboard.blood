@@ -22,8 +22,8 @@ pub struct Typing { text: str, from: u64 }
 priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let look = shown.look
     if Ax.holds_us(look.app.pid) { fail Refused { why: "I'm running in ${inert(look.app.name, MOST_NAME)} myself, so I press no keys there." } }
-    let focus = look.seen.find_index({ s => s.node.focused && !is_backdrop(s.node) })
-    let target = focus ?? 0
+    let focus = focus_of(look)
+    let target = if focus is .Some(f) { look.seen.find_index({ s => s.handle == f }) ?? 0 } else { 0 }
     let h = look.seen[target].handle
     let line = if shown.lines.find_index({ l => l.handle == .Some(h) }) is .Some(n) { shown.lines[n].clone() } else { Line { depth: 0, kind: "" } }
     let label = if line.number > 0 { "#${line.number}" } else { "What has the focus" }
@@ -44,7 +44,12 @@ priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused
         way = .Type(text.clone())
     }
     let pins = pin(look, shown.lines, target, label, c.whom, true)?
-    Plan { target, label, kind: line.kind.clone(), name: line.name.clone(), way, goal: .Nothing, pins, guesses: false, to: if focus.is_some() { .Some(h) } else { .None } }
+    Plan { target, label, kind: line.kind.clone(), name: line.name.clone(), way, goal: .Nothing, pins, guesses: false, to: focus }
+}
+
+/// What has the focus. `.None` if nothing in the window does.
+priv fn focus_of(look: Look) -> Option<u32> {
+    .Some(look.seen[look.seen.find_index({ s => s.node.focused && !is_backdrop(s.node) })?].handle)
 }
 
 /// A window or a page. If it has the focus, nothing in there does.
