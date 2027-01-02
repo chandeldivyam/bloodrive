@@ -106,16 +106,23 @@ test "after a line break, it goes on only in a new line" {
         let p = Person {}
         assert p.say("type \"It's teh\\nend\"")? == "Sent: `type \"It's teh\\nend\"`, but #2 says \"It's the\\nend\". New since then: text box \"Message\" = \"It's the\\nend\". Gone: text box \"Message\" · empty."
     }
-    // A line break at the end is for sending, and nothing comes after that.
-    provide { std.sys.Clock.Test, Live(chatting(), Script { does: [on(body, "key return", 30, [.Say(body, ""), .Show(sent)])] }) } {
-        let p = Person {}
-        p.look()?
-        let start = ms()
-        assert p.tell("type \"Hi\\n\"", false)? == "Sent: `type \"Hi\\n\"`, but #2 is empty. New since then: text \"You: Hi\"."
-        assert ms() - start < 500
+    // A line break at the end is for sending, and nothing comes after that. What was typed is there first, so
+    // that alone doesn't count. Other fields keep their text, such as one for searching.
+    for (after, does, says, most) in [
+        (30u64, Change.Say(body, ""), "is empty. New since then: text \"You: Hi\".", 500u64)
+        (400, Change.Say(body, ""), "is empty. New since then: text \"You: Hi\".", 900)
+        (60, Change.Say(body, "Hi"), "says \"Hi\". New since then: text box \"Message\" = \"Hi\", text \"You: Hi\". Gone: text box \"Message\" · empty.", 500)
+    ] {
+        provide { std.sys.Clock.Test, Live(chatting(), Script { does: [on(body, "key return", after, [does.clone(), .Show(sent)])] }) } {
+            let p = Person {}
+            p.look()?
+            let start = ms()
+            assert p.tell("type \"Hi\\n\"", false)? == "Sent: `type \"Hi\\n\"`, but #2 $says"
+            assert ms() - start < most
+        }
     }
     // Something was written there already.
-    provide { std.sys.Clock.Test, Live(written("Hi"), Script { does: [on(body, "key return", 30, [.Say(body, "")])] }) } {
+    provide { std.sys.Clock.Test, Live(written("Hi"), Script { does: [on(body, "key return", 300, [.Say(body, "")])] }) } {
         let p = Person {}
         assert p.say("type \" Ada\\n\"")? == "Sent: `type \" Ada\\n\"`, but #2 is empty. New since then: text box \"Message\" · empty. Gone: text box \"Message\" = \"Hi\"."
     }

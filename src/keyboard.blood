@@ -323,6 +323,13 @@ priv fn times_in(text: str, part: str) -> u64 { text.split(part).len() - 1 }
 /// Whether what was typed is in the field now.
 pub fn Typing.has_arrived(t: Typing, h: u32) -> bool needs { Ax } { times_in(as_typed(content(h) ?? return false), t.text) > t.times }
 
+/// Whether field `h` still ends with a text that was typed, without the line break after it.
+priv fn is_unsent(l: Look, h: u32, text: str) -> bool {
+    let n = l.seen.find_index({ s => s.handle == h }) ?? return false
+    let typed = as_typed(text[..text.len() - 1].clone())
+    !typed.is_empty() && as_typed(text_of(l.seen[n])).ends_with(typed)
+}
+
 /// A text the way a field may have it after it was typed. macOS makes nicer quotes, dashes and dots, and
 /// pages can have more than one line end between two paragraphs.
 priv fn as_typed(s: str) -> str {
