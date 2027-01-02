@@ -1,0 +1,262 @@
+namespace bloodrive
+
+/// How long an app may take to come to the front, and how long it then gets to notice that.
+priv const FRONT_MS: u64 = 500
+priv const REST_MS: u64 = 60
+/// How long what was typed may take to arrive, and how often to look for it.
+priv const TYPED_MS: u64 = 1500
+priv const LOOK_MS: u64 = 30
+/// How long a browser may take to complete an address.
+priv const COMPLETE_MS: u64 = 100
+
+/// Where these keys are on every keyboard.
+priv const RETURN_KEY: u32 = 36
+priv const DELETE_KEY: u32 = 117
+
+/// The text that was typed, and where the caret was before that.
+@derive(Eq)
+pub struct Typing { text: str, from: u64 }
+
+/// Decides how to type something or to press a key, or why that can't be done. Both go to what has the
+/// focus in the list.
+priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
+    let look = shown.look
+    if Ax.holds_us(look.app.pid) { fail Refused { why: "I'm running in ${inert(look.app.name, MOST_NAME)} myself, so I press no keys there." } }
+    let focus = look.seen.find_index({ s => s.node.focused && !is_backdrop(s.node) })
+    let target = focus ?? 0
+    let h = look.seen[target].handle
+    let line = if shown.lines.find_index({ l => l.handle == .Some(h) }) is .Some(n) { shown.lines[n].clone() } else { Line { depth: 0, kind: "" } }
+    let label = if line.number > 0 { "#${line.number}" } else { "What has the focus" }
+    let way: Way = .Press
+    if c.what is .Key(k) {
+        let (place, held) = Ax.layout().press(k) ?? fail Refused { why: "This keyboard has no key for ${k.told()}." }
+        way = .Key(place, held)
+    }
+    if c.what is .Type(text) {
+        let instead = "Say which field it's for, such as set #3 \"text\"."
+        if text.is_empty() { fail Refused { why: "There's nothing to type." } }
+        if look.front == .Menu { fail Refused { why: "A menu is open. Press the item you want." } }
+        if focus.is_none() { fail Refused { why: "Nothing in the list has the focus. $instead" } }
+        // A space would press it.
+        if line.kind is "button" | "link" | "checkbox" | "switch" | "toggle" | "radio button" | "popup" | "tab" | "slider" | "stepper" | "disclosure triangle" {
+            fail Refused { why: "$label has the focus, and it's a ${line.kind}. $instead" }
+        }
+        way = .Type(text.clone())
+    }
+    let pins = pin(look, shown.lines, target, label, c.whom, true)?
+    Plan { target, label, kind: line.kind.clone(), name: line.name.clone(), way, goal: .Nothing, pins, guesses: false, to: if focus.is_some() { .Some(h) } else { .None } }
+}
+
+/// A window or a page. If it has the focus, nothing in there does.
+priv fn is_backdrop(n: Node) -> bool { n.role is "AXApplication" | "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu" | "AXWebArea" }
+
+/// Sends what goes to whatever has the keyboard. So first, that has to be the right thing. Everything
+/// around it has just been checked, and from here on, only this and the gate decide.
+priv fn use_keyboard(shown: Look, p: Plan, c: Command, run: u32, before: Before) -> Done
+    needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    let h = shown.seen[p.target].handle
+    match p.way {
+        .Key(place, held) => {
+            take_keyboard(shown, p.to, FRONT_MS)?
+            let call = Hands.key(run, place, held)
+            if stopped(call) is .Some(why) { fail Refused { why: stop_words(why) } }
+            watch(shown, p, c, run, call, before, false)
+        }
+        .Type(text) => {
+            take_keyboard(shown, p.to, FRONT_MS)?
+            let from = caret(h)
+            let call = type_out(shown, run, h, text)?
+            let goal: Goal = .Nothing
+            if p.kind is "field" | "search field" | "text box" | "combo box" { if from is .Some(at) { goal = .Typed(Typing { text: as_typed(text), from: at }) } }
+            watch(shown, Plan { goal, ..p.clone() }, c, run, call, before, false)
+        }
+        .TypeOver(text) => {
+            if !has_focus(h) { if stopped(Hands.set_flag(run, h, c"AXFocused", true)) is .Some(why) { fail Refused { why: stop_words(why) } } }
+            take_keyboard(shown, .Some(h), FOCUS_MS)?
+            let call = type_over(shown, p, run, h, text)?
+            watch(shown, p, c, run, call, before, false)
+        }
+        _ => fail Refused { why: "That doesn't need the keyboard." }
+    }
+}
+
+/// Brings the window to the front, unless it's there already.
+priv fn come_forward(look: Look, run: u32) needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    Ax.budget(CHECK_MS)
+    if is_in_front(look) { return }
+    let app = inert(look.app.name, MOST_NAME)
+    if look.front == .Menu { fail Refused { why: "$app isn't in front, and the menu would close if it came there. Press the item you want." } }
+    let window = look.behind ?? look.seen[0].handle
+    for n in 0..3u64 {
+        // The window first, or another one of the app's would show up.
+        let call = match n {
+            0 => Hands.press(run, window, c"AXRaise")
+            1 => Hands.set_flag(run, window, c"AXMain", true)
+            _ => Hands.set_flag(run, 0, c"AXFrontmost", true)
+        }
+        if stopped(call) is .Some(why) { fail Refused { why: stop_words(why) } }
+    }
+    let timer = std.time.Timer.start()
+    Ax.budget(FRONT_MS)
+    while !is_in_front(look) {
+        if timer.elapsed_ms() >= FRONT_MS { fail Refused { why: "$app didn't come to the front." } }
+        std.time.sleep(std.time.millis(5))
+    }
+    // The app itself hears of it a little later.
+    std.time.sleep(std.time.millis(REST_MS.to_i64()))
+}
+
+/// Whether the app is in front, with the window that the list is about.
+priv fn is_in_front(look: Look) -> bool needs { Ax } {
+    if (Ax.number(0, c"AXFrontmost") ?? .None) != .Some(1.0) { return false }
+    let window = (Ax.get(0, c"AXFocusedWindow") ?? .None) ?? return false
+    window == look.seen[0].handle || look.behind == .Some(window)
+}
+
+/// Waits until keys go to element `to`. With `.None`, that's the window or its page as a whole.
+priv fn take_keyboard(look: Look, to: Option<u32>, most_ms: u64) needs { Ax, std.sys.Clock } fails { Refused } {
+    let timer = std.time.Timer.start()
+    Ax.budget(most_ms)
+    loop {
+        let why = misplaced(look, to) ?? return
+        if timer.elapsed_ms() >= most_ms { fail Refused { why } }
+        std.time.sleep(std.time.millis(5))
+    }
+}
+
+/// Why a key that's pressed now wouldn't go to `to`, or `.None` if it would.
+priv fn misplaced(look: Look, to: Option<u32>) -> Option<str> needs { Ax } {
+    // An open menu takes every key, while the app goes on naming what's behind it.
+    if look.front == .Menu { return if is_in_front(look) { .None } else { .Some("The menu isn't in front any more.") } }
+    let now: Option<u32> = .None
+    match try Ax.keyboard() {
+        .Ok(.Some(k)) => {
+            if k.pid != look.app.pid { return .Some("Another app has the keyboard.") }
+            now = .Some(k.element)
+        }
+        // macOS doesn't say. So it's what the app in front says.
+        _ => {
+            if !is_in_front(look) { return .Some("${inert(look.app.name, MOST_NAME)} isn't in front any more.") }
+            now = Ax.get(0, c"AXFocusedUIElement") ?? .None
+        }
+    }
+    if now == to { return .None }
+    if to.is_none() {
+        let h = now ?? return .None
+        if is_backdrop(Ax.read(h) ?? return .Some("I can't tell what has the keyboard.")) { return .None }
+    }
+    .Some("Something else has the keyboard now.")
+}
+
+/// Types a text to element `h`, and returns the last call. A line break is the Return key, and in a chat,
+/// that sends the message. So after each one, it goes on only if the field has a new line now.
+priv fn type_out(look: Look, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    let all = std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
+    let total = all.char_count()
+    let typed: u64 = 0
+    let last: u32 = 0
+    let lines = all.split("\n")
+    let at = caret(h)
+    for n in 0..lines.len() {
+        for part in split_up(lines[n]) {
+            if typed > 0 { still_there(look, h, typed, total)? }
+            for piece in part {
+                last = Hands.type_text(run, piece)
+                if stopped(last) is .Some(why) { fail cut_off(typed, total, stop_words(why)) }
+                typed += piece.char_count()
+            }
+            std.time.sleep(std.time.millis(rest_after(part).to_i64()))
+        }
+        if n + 1 == lines.len() { break }
+        // All of the line has to be there before the next key, or we couldn't tell what that one did.
+        if !lines[n].is_empty() { at = moved_from(h, at) }
+        if typed > 0 { still_there(look, h, typed, total)? }
+        last = Hands.key(run, RETURN_KEY, 0)
+        if stopped(last) is .Some(why) { fail cut_off(typed, total, stop_words(why)) }
+        typed += 1
+        if typed == total { break }
+        let now = moved_from(h, at)
+        if !is_new_line(h, at, now) { fail cut_off(typed, total, "After the line break, there's no new line in the field, so I stopped.") }
+        at = now
+    }
+    last
+}
+
+priv fn still_there(look: Look, h: u32, typed: u64, total: u64) needs { Ax } fails { Refused } {
+    Ax.budget(CHECK_MS)
+    if misplaced(look, .Some(h)) is .Some(why) { fail cut_off(typed, total, why) }
+}
+
+priv fn cut_off(typed: u64, total: u64, why: str) -> Refused {
+    Refused { why: if typed == 0 { why.clone() } else { "$typed of $total characters were typed. $why" } }
+}
+
+/// Replaces all that's in field `h`.
+priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    let .Text { text: old, .. } = Ax.value(h) ?? Value.Unknown else { fail Refused { why: "${p.label} doesn't say what's in it, so I can't replace that." } }
+    let all = Span { from: 0, count: old.utf16_count() }
+    if all.count > 0 {
+        if stopped(Hands.select_text(run, h, all)) is .Some(why) { fail Refused { why: stop_words(why) } }
+        let timer = std.time.Timer.start()
+        Ax.budget(FRONT_MS)
+        while selected(h) != .Some(all) {
+            if timer.elapsed_ms() >= FRONT_MS { fail Refused { why: "I couldn't select what's in ${p.label}." } }
+            std.time.sleep(std.time.millis(5))
+        }
+        still_there(look, h, 0, 0)?
+    }
+    let last = if text.is_empty() { Hands.key(run, DELETE_KEY, 0) } else { type_out(look, run, h, text)? }
+    if stopped(last) is .Some(why) { fail Refused { why: stop_words(why) } }
+    if text.is_empty() { return last }
+    // A browser completes an address, and what it has added is selected then.
+    let _ = moved_from(h, .Some(0))
+    std.time.sleep(std.time.millis(COMPLETE_MS.to_i64()))
+    Ax.budget(CHECK_MS)
+    if (selected(h) ?? return last).count > 0 && misplaced(look, .Some(h)).is_none() { last = Hands.key(run, DELETE_KEY, 0) }
+    last
+}
+
+priv fn selected(h: u32) -> Option<Span> needs { Ax } { Ax.range(h, c"AXSelectedTextRange") ?? .None }
+
+/// Where the next character goes. `.None` if the field doesn't say.
+priv fn caret(h: u32) -> Option<u64> needs { Ax } { .Some(selected(h)?.from) }
+
+/// Waits until the caret has left the place it was at and stands still, because all that was typed has
+/// arrived then. `.None` if it doesn't, or if the field doesn't say.
+priv fn moved_from(h: u32, was: Option<u64>) -> Option<u64> needs { Ax, std.sys.Clock } {
+    let before = was?
+    let timer = std.time.Timer.start()
+    Ax.budget(TYPED_MS)
+    let last = before
+    while timer.elapsed_ms() < TYPED_MS {
+        let now = caret(h)?
+        if now == last && now != before { return .Some(now) }
+        last = now
+        std.time.sleep(std.time.millis(LOOK_MS.to_i64()))
+    }
+    .None
+}
+
+/// Whether there's a line break between these two places.
+priv fn is_new_line(h: u32, from: Option<u64>, to: Option<u64>) -> bool needs { Ax } {
+    let a = from ?? return false
+    let b = to ?? return false
+    b > a && as_typed(Ax.text(h, Span { from: a, count: b - a }) ?? "").starts_with("\n")
+}
+
+/// Whether what was typed is in the field, between where the caret was and where it is now.
+pub fn Typing.has_arrived(t: Typing, h: u32) -> bool needs { Ax } {
+    let at = caret(h) ?? return false
+    at > t.from && as_typed(Ax.text(h, Span { from: t.from, count: at - t.from }) ?? "") == t.text
+}
+
+/// A text the way a field may have it after it was typed. macOS makes nicer quotes, dashes and dots, and
+/// pages can have more than one line end between two paragraphs.
+priv fn as_typed(s: str) -> str {
+    let out = plain_text(s)
+    for (nice, plain) in [("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'"), ("‚", "'"), ("—", "--"), ("–", "--"), ("…", "..."), ("\u{2028}", "\n"), ("\u{2029}", "\n")] {
+        out = std.text.replace(out, nice, plain)
+    }
+    while out.contains("\n\n") { out = std.text.replace(out, "\n\n", "\n") }
+    out
+}

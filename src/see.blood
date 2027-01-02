@@ -27,7 +27,7 @@ pub struct Node {
 pub enum Value { None, Unknown, Number(f64), Text { text: str, spoken: str } }
 
 /// Part of a longer text, in characters.
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct Span { from: u64, count: u64 }
 
 @derive(Copy, Eq, Show)
@@ -98,10 +98,20 @@ pub service Ax {
     fn value(h: u32) -> Value fails { AxError }
     /// Where a web page is from.
     fn address(h: u32) -> str fails { AxError }
-    /// The part of a text box that's on screen.
-    fn visible(h: u32) -> Option<Span> fails { AxError }
+    /// A part of a text box, such as what's on screen or what's selected.
+    fn range(h: u32, name: std.ffi.CStr) -> Option<Span> fails { AxError }
     fn text(h: u32, s: Span) -> str fails { AxError }
+    /// Where the keys go that are pressed now. `.None` if nothing gets them, or if macOS doesn't say.
+    fn keyboard() -> Option<Keyboard> fails { AxError }
+    /// What the keys type on the keyboard that's chosen now. That can change at any time.
+    fn layout() -> Layout
+    /// Whether we run inside this app, such as in its terminal.
+    fn holds_us(pid: i32) -> bool
 }
+
+/// The element that gets the keys, and the app that it's in.
+@derive(Copy)
+pub struct Keyboard { pid: i32, element: u32 }
 
 /// An element found on screen. `parent` is its place in the same list, and everything
 /// inside an element follows right after it.
@@ -330,6 +340,7 @@ pub fn look(move app: App, limits: Limits, only: Option<u32>) -> Look needs { Ax
         fail .NoWindow { app: app.name }
     }
     let window = if w.title is .Some(title) { title.clone() } else { title_of(w.seen[0].node) }
+    if w.focused.is_none() { find_focus(mut w) }
     let extent = judge(w, app)
     Look {
         app, window, front: w.front, seen: w.seen, extent, behind: w.behind, open: w.open, shown: w.shown
@@ -362,6 +373,18 @@ priv fn start(mut w: Walk, only: Option<u32>) needs { Ax } fails { Full } {
     // Table cells all claim to have the focus. What the app itself names is right.
     w.focused = noted(mut w, try Ax.get(0, c"AXFocusedUIElement"))? ?? .None
     visit(mut w, root, At { parent: 0, clip: EVERYWHERE, depth: 0 })?
+}
+
+/// While they're not in front, Safari and Electron don't say what has the focus. But a text box still
+/// does. The cells of a table can all say so at once, and then none of them counts.
+priv fn find_focus(mut w: Walk) needs { Ax } {
+    let found: Option<u64> = .None
+    for i in 0..w.seen.len() {
+        if !(w.seen[i].node.role is "AXTextField" | "AXTextArea" | "AXComboBox") || (Ax.number(w.seen[i].handle, c"AXFocused") ?? .None) != .Some(1.0) { continue }
+        if found.is_some() { return }
+        found = .Some(i)
+    }
+    if found is .Some(i) { w.seen[i].node.focused = true }
 }
 
 /// The menu in a window that may be one.
@@ -680,7 +703,7 @@ priv fn value_of(h: u32, n: Node) -> Value needs { Ax } fails { AxError } {
 
 /// The visible part of a text that's too long to take all of it.
 priv fn long_text(h: u32) -> Value needs { Ax } fails { AxError } {
-    let s = Ax.visible(h)? ?? Span { from: 0, count: LONG }
+    let s = Ax.range(h, c"AXVisibleCharacterRange")? ?? Span { from: 0, count: LONG }
     .Text { text: Ax.text(h, Span { from: s.from, count: std.num.min(s.count, LONG) })?, spoken: "" }
 }
 

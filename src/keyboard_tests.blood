@@ -1,0 +1,224 @@
+namespace bloodrive
+
+/// An app in front, with two fields. The second one is a text box, and has the focus.
+priv fn writing() -> Fake {
+    let f = Fake { ahead: .Some(1), ..using("Mail") }
+    f.field(1, "To", "Ada")
+    let body = f.field(1, "Message", "")
+    f.els[body.to_u64()].node.role = "AXTextArea"
+    f.els[body.to_u64()].node.focused = true
+    f
+}
+
+/// 90 characters, which go out in two parts.
+priv const LONG_LINE: str = "This line has ninety characters, so it's typed in two parts, and something can happen here."
+
+test "text goes to the field that has the focus" {
+    let f = writing()
+    // Our terminal is in front at first.
+    f.ahead = .None
+    provide { std.sys.Clock.Test, Live(f, Script { lag: 40 }) } {
+        let p = Person {}
+        p.look()?
+        assert p.tell("type \"Hi Ada\"", false)? == "Worked: #2 says \"Hi Ada\"."
+        assert p.tell("type \"!\"", false)? == "Not sent: #2 says \"Hi Ada\" now."
+        assert p.say("type \", how are you?\"")? == "Worked: #2 says \"Hi Ada, how are you?\"."
+        assert Stage.log() == ["AXRaise Mail", "AXMain Mail", "AXFrontmost ", "types Hi Ada", "types , how are you?"]
+    }
+}
+
+test "what was typed has to be where the caret was" {
+    let f = writing()
+    let body: u32 = 3
+    f.fill(body, "Hi Hi")
+    for (does, says) in [
+        // The field ignores it, though it has that text already.
+        (on(body, "type", 0, []), "Sent: `type \"Hi\"`, but #2 says \"Hi Hi\". Nothing has changed in the window since.")
+        // It corrects what was typed.
+        (on(body, "type", 20, [.Say(body, "Hi HiHello")]), "Sent: `type \"Hi\"`, but #2 says \"Hi HiHello\". New since then: text box \"Message\" = \"Hi HiHello\". Gone: text box \"Message\" = \"Hi Hi\".")
+    ] {
+        provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [does.clone()] }) } {
+            let p = Person {}
+            assert p.say("type \"Hi\"")? == says
+        }
+    }
+    // Something else can be selected, and then it's replaced.
+    f.els[body.to_u64()].selected = .Some(Span { from: 0, count: 2 })
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("type \"Oh\"")? == "Worked: #2 says \"Oh Hi\"."
+    }
+}
+
+priv fn nothing() -> Vec<Reaction> { [] }
+
+test "after a line break, it goes on only in a new line" {
+    let body: u32 = 3
+    let f = writing()
+    let sent = f.hide(f.text(1, "You: Hi"))
+    let stopped = "Not sent: 3 of 6 characters were typed. After the line break, there's no new line in the field, so I stopped."
+    for (does, unreadable, says, log) in [
+        (nothing(), false, "Worked: #2 says \"Hi\\nAda\".", ["types Hi", "key return", "types Ada"].to_vec())
+        // A chat sends it.
+        ([on(body, "key return", 30, [.Say(body, ""), .Show(sent)])].to_vec(), false, stopped, ["types Hi", "key return"].to_vec())
+        // Return picks a name that the field suggests, or does nothing.
+        ([on(body, "key return", 30, [.Insert(body, "lda ")])].to_vec(), false, stopped, ["types Hi", "key return"].to_vec())
+        ([on(body, "key return", 0, [])].to_vec(), false, stopped, ["types Hi", "key return"].to_vec())
+        // The field doesn't say where its caret is.
+        (nothing(), true, stopped, ["types Hi", "key return"].to_vec())
+    ].to_vec() {
+        let g = f.clone()
+        if unreadable { g.els[body.to_u64()].secret = ["AXSelectedTextRange"] }
+        for lag in [0u64, 200] {
+            provide { std.sys.Clock.Test, Live(g.clone(), Script { does: does.clone(), lag }) } {
+                let p = Person {}
+                assert p.say("type \"Hi\\nAda\"")? == says
+                assert Stage.log() == log
+            }
+        }
+    }
+    // A line break at the end is for sending, and nothing comes after that.
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(body, "key return", 30, [.Say(body, ""), .Show(sent)])] }) } {
+        let p = Person {}
+        assert p.say("type \"Hi\\n\"")? == "Sent: `type \"Hi\\n\"`, but #2 is empty. New since then: text \"You: Hi\"."
+    }
+}
+
+test "the rest isn't typed once the field has lost the keyboard" {
+    for (then, says) in [
+        (Change.Focus(2), "Something else has the keyboard now."), (Change.Front(0), "Another app has the keyboard.")
+    ].to_vec() {
+        let f = writing()
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(3, "type", 5, [then.clone()])] }) } {
+            let p = Person {}
+            let said = p.say("type \"$LONG_LINE\"")?
+            assert said == "Not sent: 60 of 91 characters were typed. $says"
+            assert Stage.log().len() == 1
+        }
+    }
+}
+
+test "nothing is typed if something else gets the keyboard" {
+    // Coming to the front, the app shows something else, or doesn't come at all.
+    for (then, says) in [
+        (Change.Focus(2), "Something else has the keyboard now."), (Change.Front(0), "Notes didn't come to the front."), (Change.Say(4, "For Bob"), "text \"For Bob\" says \"For Bob\" now.")
+    ].to_vec() {
+        let f = writing()
+        f.text(1, "For Ada")
+        f.ahead = .None
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(0, "AXFrontmost", 21, [then.clone()])] }) } {
+            let p = Person {}
+            let said = p.say("type \"Hi\"")?
+            assert said.starts_with("Not sent: ")
+            if !(then is .Say(_, _)) { assert said == "Not sent: $says" }
+            assert Stage.log() == ["AXRaise Mail", "AXMain Mail", "AXFrontmost "]
+        }
+    }
+}
+
+test "the person can stop it at any point" {
+    for (at, says) in [(1u64, "60 of 91 characters were typed. Stopped, because you pressed a key.")] {
+        provide { std.sys.Clock.Test, Live(writing(), Script { touch: .Some((at, .Key)) }) } {
+            let p = Person {}
+            p.look()?
+            let said = p.tell("type \"$LONG_LINE\"", false)?
+            assert said == "Not sent: $says"
+        }
+    }
+}
+
+test "typing needs a field that has the focus" {
+    let f = writing()
+    let send = f.pressable(1, "AXButton", "Send")
+    let instead = "Say which field it's for, such as set #3 \"text\"."
+    let myself = "I'm running in Notes myself, so I press no keys there."
+    // Of the window itself and the button, the button has the focus for a space to press it.
+    for (at, ours, line, says) in [
+        (99u32, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
+        (1, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
+        (send, false, "type \"Hi Ada\"", "#3 has the focus, and it's a button. $instead")
+        (3, false, "type \"\"", "There's nothing to type.")
+        (3, true, "type \"Hi\"", myself)
+        (3, true, "key return", myself)
+    ] {
+        let g = Fake { ours, ..f.clone() }
+        g.focus(at)
+        provide { std.sys.Clock.Test, Live(g, Script {}) } {
+            let p = Person {}
+            assert p.say(line)? == "Not sent: $says"
+            assert Stage.log().is_empty()
+        }
+    }
+}
+
+test "a key goes to whatever has the focus, or to the whole window" {
+    let f = writing()
+    let saved = f.hide(f.text(1, "Saved"))
+    provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [on(3, "key cmd+s", 30, [.Show(saved)])] }) } {
+        let p = Person {}
+        assert p.say("key cmd+s")? == "Sent: `key cmd+s`. New since then: text \"Saved\"."
+        assert Stage.log() == ["key cmd+s"]
+    }
+    // Nothing has the focus, and then something does.
+    f.focus(99)
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("key cmd+s")? == "Sent: `key cmd+s`. Nothing has changed in the window since."
+        p.look()?
+        Stage.change(.Focus(2))
+        assert p.tell("key cmd+w", false)? == "Not sent: Something else has the keyboard now."
+        assert Stage.log() == ["key cmd+s"]
+    }
+}
+
+test "a key that doesn't exist on this keyboard isn't pressed" {
+    let f = Fake { layout: "Turkish", ..writing() }
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("key cmd+[")? == "Not sent: This keyboard has no key for cmd+[."
+        assert Stage.log().is_empty()
+    }
+}
+
+test "the same text or key again asks first if nothing has changed" {
+    let f = writing()
+    let body: u32 = 3
+    // It takes nothing, and says so nowhere.
+    let does = [on(body, "type", 0, []), on(body, "key return", 0, [])].to_vec()
+    provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+        let p = Person {}
+        p.say("type \"Hi\"")?
+        assert p.say("type \"Hi\"")? == "I saw no change after typing \"Hi\". Type it again?"
+        assert p.say("type \"Oh\"")?.starts_with("Sent: ")
+        p.say("key return")?
+        assert p.say("key return")? == "I saw no change after return. Press it again?"
+        assert p.say("key shift+return")?.starts_with("Sent: ")
+        // These only move, select or copy.
+        for key in ["down", "shift+left", "tab", "pagedown", "cmd+a", "cmd+c"] {
+            for _ in 0..2u64 { assert p.say("key $key")?.starts_with("Sent: ") }
+        }
+        // In another field, it's something else.
+        Stage.change(.Focus(2))
+        assert p.say("key return")?.starts_with("Sent: ")
+    }
+}
+
+test "a field that only takes keys is typed into" {
+    let f = Fake { browser: true, ahead: .Some(1), ..using("Example") }
+    let bar = f.field(1, "Address", "example.org/old")
+    f.pressable(1, "AXButton", "Reload")
+    for (text, typed, log) in [
+        ("example.com", on(bar, "nothing", 0, []), ["AXFocused Address", "AXSelectedTextRange Address", "types example.com"].to_vec())
+        // The browser adds the rest of an address that it knows.
+        ("example.com", on(bar, "type", 30, [.Say(bar, "example.com/home")]), ["AXFocused Address", "AXSelectedTextRange Address", "types example.com"].to_vec())
+        ("", on(bar, "nothing", 0, []), ["AXFocused Address", "AXSelectedTextRange Address", "key delete"].to_vec())
+    ].to_vec() {
+        provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [typed.clone()] }) } {
+            let p = Person {}
+            let said = p.say("set {Address} \"$text\"")?
+            let taken = typed.what == "nothing"
+            assert !taken || said == "Worked: #1 ${if text.is_empty() { "is empty" } else { "says \"$text\"" }}."
+            assert Stage.log() == log
+        }
+    }
+}

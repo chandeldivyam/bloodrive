@@ -40,6 +40,12 @@ priv struct Fake {
     started: u64 = 1
     /// It says what's at a place before it has asked its page.
     hasty: bool = false
+    /// The window that gets the keys. `.None` if the app isn't in front.
+    ahead: Option<u32> = .None
+    /// The keyboard that's chosen.
+    layout: str = "US"
+    /// We run inside it.
+    ours: bool = false
     /// When the time for questions is up, in nanoseconds. `.None` if `Ax.budget` decides that.
     till: Option<u64> = .None
 }
@@ -59,6 +65,8 @@ priv struct El {
     loading: bool = false
     /// What can be done with it: names of actions, and of attributes that can be set.
     can: Vec<str> = []
+    /// What's selected of its text. `.None` if the caret is at the end.
+    selected: Option<Span> = .None
     /// It's an alert that has to be closed first.
     modal: bool = false
     /// It's a window that's in the Dock.
@@ -156,6 +164,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         f.tell(h, what)?
         if what == "AXHeader" { return f.header }
         if what == "AXMainWindow" { return f.main }
+        if what == "AXFocusedWindow" { return f.ahead }
         if what == "AXParent" { return if h == 0 { .None } else { .Some(f.els[h.to_u64()].within) } }
         if what == "AXEditableAncestor" { return if f.els[h.to_u64()].can.contains(what) { .Some(h) } else { .None } }
         if what != "AXFocusedUIElement" { return .None }
@@ -167,6 +176,7 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         let what = name.to_str() ?? ""
         f.tell(h, what)?
         match what {
+            "AXFrontmost" => .Some(if f.ahead.is_some() { 1.0 } else { 0.0 })
             "AXMinValue" => .Some(0.0)
             "AXMaxValue" => .Some(10.0)
             "AXModal" => .Some(if f.els[h.to_u64()].modal { 1.0 } else { 0.0 })
@@ -254,10 +264,21 @@ pub layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
         in_time(f, till)?
         f.els[h.to_u64()].address.clone()
     }
-    fn visible(_h: u32) -> Option<Span> fails { AxError } {
+    fn range(h: u32, name: std.ffi.CStr) -> Option<Span> fails { AxError } {
         in_time(f, till)?
-        .Some(Span { from: 5, count: 6 })
+        let what = name.to_str() ?? ""
+        f.tell(h, what)?
+        if what == "AXVisibleCharacterRange" { return .Some(Span { from: 5, count: 6 }) }
+        let .Text { text, .. } = f.els[h.to_u64()].value else { return .None }
+        .Some(f.els[h.to_u64()].selected ?? Span { from: text.len(), count: 0 })
     }
+    fn keyboard() -> Option<Keyboard> fails { AxError } {
+        in_time(f, till)?
+        if f.ahead.is_none() { return .Some(Keyboard { pid: 99, element: 0 }) }
+        .Some(Keyboard { pid: 7, element: f.els.find_index({ e => e.node.focused })?.to_u32() })
+    }
+    fn layout() -> Layout { layout_of(f.layout) }
+    fn holds_us(_pid: i32) -> bool { f.ours }
     fn text(h: u32, s: Span) -> str fails { AxError } {
         in_time(f, till)?
         f.tell(h, "AXStringForRange")?

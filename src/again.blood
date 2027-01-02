@@ -1,27 +1,32 @@
 namespace bloodrive
 
-/// A press of element `on`, and what the row around it says.
-pub struct Press { on: u32, name: str, row: str = "" }
+/// A press of element `on`, or what's typed or pressed while that has the focus. `row` is what the row
+/// around it says.
+pub struct Press { on: u32, name: str, row: str = "", what: What = .Press }
 
 /// The presses after which nothing had changed in the window. The very same one again needs a yes, or
 /// someone could get a message twice because their app was slow.
 pub struct Doubts { all: Vec<Press> = [] }
 
-/// What pressing element `i` is, if it's called `name`.
-pub fn press_on(look: Look, i: u64, name: str) -> Press {
-    Press { on: look.seen[i].handle, name: tidy(name), row: if look.entry(i) is .Some(e) { all_words(look, e) } else { "" } }
+/// What doing this to element `i` is, if it's called `name`.
+pub fn press_on(look: Look, i: u64, name: str, what: What) -> Press {
+    Press { on: look.seen[i].handle, name: tidy(name), row: if look.entry(i) is .Some(e) { all_words(look, e) } else { "" }, what: what.clone() }
 }
 
 /// A page can make its button anew any time. So once an element isn't in the list any more, the same
 /// name in the same row is the same one.
 priv fn Press.is_same(a: Press, b: Press, look: Look) -> bool {
-    a.on == b.on || (!a.name.is_empty() && a.name == b.name && a.row == b.row && !look.seen.any({ s => s.handle == a.on }))
+    a.what == b.what && (a.on == b.on || (!a.name.is_empty() && a.name == b.name && a.row == b.row && !look.seen.any({ s => s.handle == a.on })))
 }
 
 /// What to ask before making this press, when this is what's in the window. `.None` if it's fine.
 pub fn Doubts.question(d: Doubts, look: Look, press: Press) -> Option<str> {
     if !d.all.any({ x => x.is_same(press, look) }) { return .None }
-    .Some("I saw no change after ${if press.name.is_empty() { "that" } else { quoted(press.name, MOST_NAME) }}. Press it again?")
+    .Some(match press.what {
+        .Type(text) => "I saw no change after typing ${quoted(text, MOST_NAME)}. Type it again?"
+        .Key(k) => "I saw no change after ${k.told()}. Press it again?"
+        _ => "I saw no change after ${if press.name.is_empty() { "that" } else { quoted(press.name, MOST_NAME) }}. Press it again?"
+    })
 }
 
 /// Takes note of a press, and of whether anything has changed since.

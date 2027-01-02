@@ -13,6 +13,8 @@ pub struct Pins {
     /// What counts is between these elements: everything, or a page in a browser.
     from: u64, to: u64
     pins: Vec<Pin>
+    /// It's for keys. Those go to what has the keyboard, wherever that is on the screen.
+    keys: bool
 }
 
 /// Element `i` has to stay as it was. With `says`, it only has to go on saying that. `called`
@@ -28,14 +30,16 @@ pub const CHECK_MS: u64 = 500
 
 /// Chooses what has to stay the same: the target, and everything that tells whose it is. With
 /// `whom`, that's only what says this name, what's selected, the window and the page.
-pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<str>) -> Pins needs { Ax } fails { Refused } {
+pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<str>, keys: bool) -> Pins needs { Ax } fails { Refused } {
     let pins: Vec<Pin> = []
     let page = page_browsed(look, target)
     let from = page ?? 0
     let to = look.end(from)
+    // Keys can be for a whole window or list, and not for each thing in there.
+    let whole = keys && !(look.seen[target].node.role is "AXTextField" | "AXTextArea" | "AXComboBox")
     for i in from..to {
         let apart = look.entry(i).is_none() && !is_other_choice(look, i, target)
-        let always = i == from || look.seen[i].node.role == "AXWebArea" || look.is_in(i, target) || is_beside(look, i, target) || is_chosen(look, i)
+        let always = i == from || look.seen[i].node.role == "AXWebArea" || is_target(look, i, target, whole) || is_beside(look, i, target) || is_chosen(look, i)
         if always || (whom.is_none() && apart) { pins.push(Pin { i }) }
     }
     if whom is .Some(name) {
@@ -47,10 +51,11 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
         for k in 0..lines.len() {
             let i = at[k]
             // What's typed in the field isn't about whom it's for.
-            let value = if look.is_in(i, target) { "" } else { tidy(text_of(look.seen[i])) }
+            let part = is_target(look, i, target, whole)
+            let value = if part { "" } else { tidy(text_of(look.seen[i])) }
             if i <= from || i >= to || !(has_part(lines[k].name, wanted) || has_part(value, wanted)) { continue }
-            if look.entry(i).is_some() || look.is_in(i, target) {
-                if look.is_in(i, target) || is_beside(look, i, target) || is_chosen(look, i) { found = true }
+            if look.entry(i).is_some() || part {
+                if part || is_beside(look, i, target) || is_chosen(look, i) { found = true }
                 continue
             }
             found = true
@@ -69,8 +74,11 @@ pub fn pin(look: Look, lines: Vec<Line>, target: u64, label: str, whom: Option<s
         pins[n].called = if i == target { label.clone() } else if i == 0 { "The window" } else if look.seen[i].node.role == "AXWebArea" { "The page" } else if name.is_empty() { called_now(look.seen[i]) } else { quoted(name, MOST_NAME) }
     }
     let in_page = look.page(target).is_some()
-    Pins { target, label: label.clone(), in_page, guesses: in_page && Ax.has(look.app.pid, CHROMIUM), from, to, pins }
+    Pins { target, label: label.clone(), in_page, guesses: in_page && Ax.has(look.app.pid, CHROMIUM), from, to, pins, keys }
 }
+
+/// Whether element `i` is the target or belongs to it. With `whole`, what's inside doesn't.
+priv fn is_target(look: Look, i: u64, target: u64, whole: bool) -> bool { if whole { i == target } else { look.is_in(i, target) } }
 
 /// The page that element `i` is on, if it's from the web and in a browser. What's around it is
 /// the browser's own then, and changes by itself: Chrome adds "Audio playing" or how much
@@ -137,7 +145,7 @@ pub fn check(look: Look, p: Pins, choice: Option<Choice>) needs { Ax, std.sys.Cl
     for x in p.pins { check_one(look, p, x, choice.is_some())? }
     for i in p.from..p.to { check_selection(look, look.seen[i])? }
     check_rows(look, p)?
-    if choice is .Some(c) { check_choice(c)? } else { check_place(look, p, asked, timer)? }
+    if choice is .Some(c) { check_choice(c)? } else if !p.keys { check_place(look, p, asked, timer)? }
 }
 
 /// How long to wait for a menu that fades away. That took macOS up to 0.37 s.

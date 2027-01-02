@@ -1,5 +1,73 @@
 namespace bloodrive
 
+/// A key, and the ones held down with it, as in `shift+cmd+t`. `key` is a name from `NAMED`, "f1" to
+/// "f20", or the character on it.
+@derive(Eq, Show)
+pub struct Chord { key: str, control: bool = false, option: bool = false, shift: bool = false, command: bool = false }
+
+/// Models and people write the same key in many ways.
+priv const ALIASES: [(str, str); 45] = [
+    ("command", "cmd"), ("meta", "cmd"), ("super", "cmd"), ("win", "cmd"), ("windows", "cmd"), ("primary", "cmd"), ("⌘", "cmd")
+    ("control", "ctrl"), ("ctl", "ctrl"), ("⌃", "ctrl"), ("option", "alt"), ("opt", "alt"), ("⌥", "alt"), ("⇧", "shift")
+    ("enter", "return"), ("cr", "return"), ("esc", "escape"), ("del", "delete"), ("bs", "backspace"), ("spacebar", "space")
+    ("arrowup", "up"), ("arrow_up", "up"), ("arrowdown", "down"), ("arrow_down", "down"), ("arrowleft", "left"), ("arrow_left", "left")
+    ("arrowright", "right"), ("arrow_right", "right"), ("pgup", "pageup"), ("page_up", "pageup"), ("pgdn", "pagedown"), ("page_down", "pagedown")
+    // "Zoom in" is on the same key as the equals sign.
+    ("plus", "="), ("equal", "="), ("equals", "="), ("minus", "-"), ("dash", "-"), ("hyphen", "-"), ("comma", ","), ("period", "."), ("dot", ".")
+    ("slash", "/"), ("backslash", "\\"), ("bracketleft", "["), ("bracketright", "]")
+]
+
+/// The keys in a text such as "Command+Shift+T". `.None` if any of them is unknown or missing, or if
+/// there are only ones to hold down. So nothing gets shortened to another shortcut.
+pub fn chord_in(text: str) -> Option<Chord> {
+    let out = Chord { key: "" }
+    for part in std.text.lower(text).split("+") {
+        if !out.key.is_empty() { return .None }
+        let name = tidy(part)
+        for (known, short) in ALIASES { if known == name { name = short.clone(); break } }
+        match name {
+            "ctrl" => out.control = true
+            "alt" => out.option = true
+            "shift" => out.shift = true
+            "cmd" => out.command = true
+            _ => { if !is_key(name) { return .None }; out.key = name }
+        }
+    }
+    if out.key.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn is_key(name: str) -> bool { NAMED.any({ n => n.0 == name }) || function_key(name).is_some() || place_in(each_in(US), name, .None).is_some() }
+
+/// The way it's written in a command.
+pub fn Chord.told(c: Chord) -> str {
+    "${if c.control { "ctrl+" } else { "" }}${if c.option { "alt+" } else { "" }}${if c.shift { "shift+" } else { "" }}${if c.command { "cmd+" } else { "" }}${c.key}"
+}
+
+/// Whether it only moves, selects or copies, so that doing it again does no harm.
+pub fn Chord.is_harmless(c: Chord) -> bool {
+    if c.control || c.option { return false }
+    if c.command { return !c.shift && c.key is "a" | "c" }
+    c.key is "left" | "right" | "up" | "down" | "tab" | "home" | "end" | "pageup" | "pagedown"
+}
+
+/// Which key to press, and what to hold down with it, in macOS's own numbers. `.None` if this keyboard
+/// has no such key.
+pub fn Layout.press(l: Layout, c: Chord) -> Option<(u32, u64)> {
+    let key = l.find(c.key, c.command)?
+    let held: u64 = 0
+    for (on, flag) in [(c.shift || key.shift, 1u64 << 17), (c.control, 1 << 18), (c.option, 1 << 19), (c.command, 1 << 20)] { if on { held += flag } }
+    .Some((key.place, held))
+}
+
+/// Reads the table that `bd_layout` in `mac/hands.m` writes: each text ends with a zero byte. It's empty
+/// if macOS didn't say.
+pub fn layout_in(table: str) -> Layout {
+    let all = table.split("\u{0}")
+    let n = PLACES.to_u64()
+    if all.len() < n * 3 { return Layout {} }
+    Layout { plain: all[..n].to_vec(), shifted: all[n..n * 2].to_vec(), command: all[n * 2..n * 3].to_vec() }
+}
+
 /// A key by its place on the keyboard, as macOS numbers them, and whether it takes Shift as well.
 @derive(Copy, Eq, Show)
 pub struct Key { place: u32, shift: bool = false }
@@ -11,11 +79,20 @@ pub struct Layout { plain: Vec<str> = [], shifted: Vec<str> = [], command: Vec<s
 /// How many places there are to ask for.
 pub const PLACES: u32 = 51
 
-/// Keys that are in the same place on every keyboard.
-priv const NAMED: [(str, u32); 16] = [
-    ("return", 36), ("enter", 36), ("tab", 48), ("space", 49), ("esc", 53), ("escape", 53), ("backspace", 51), ("delete", 117)
+/// Keys that are in the same place on every keyboard. "backspace" deletes what's before the caret, and
+/// "delete" what's after it.
+priv const NAMED: [(str, u32); 14] = [
+    ("return", 36), ("tab", 48), ("space", 49), ("escape", 53), ("backspace", 51), ("delete", 117)
     ("left", 123), ("right", 124), ("down", 125), ("up", 126), ("home", 115), ("end", 119), ("pageup", 116), ("pagedown", 121)
 ]
+
+/// F1 to F20.
+priv const FUNCTION_KEYS: [u32; 20] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+
+priv fn function_key(name: str) -> Option<u32> {
+    let n = std.num.parse_u64(std.text.strip_prefix(name, "f") ?? return .None) ?? return .None
+    if n == 0 || n > FUNCTION_KEYS.len() { .None } else { .Some(FUNCTION_KEYS[n - 1]) }
+}
 
 /// What the places from 0 on type on a US keyboard.
 priv const US: str = "asdfhgzxcv\u{a7}bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm."
@@ -30,6 +107,7 @@ priv const MOVED: [str; 8] = ["öä", "æø", "øæ", "æ´", "òà", "éà", "�
 /// app. `.None` if we don't know, or if something else would be pressed.
 pub fn Layout.find(l: Layout, name: str, command: bool) -> Option<Key> {
     for (known, place) in NAMED { if known == name { return .Some(Key { place }) } }
+    if function_key(name) is .Some(place) { return .Some(Key { place }) }
     let usual = place_in(each_in(US), name, .None)?
     // Every layout has the digits in the same places, some only with Shift. Apps expect them
     // without it.
