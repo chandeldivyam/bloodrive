@@ -1,8 +1,8 @@
 namespace bloodrive
 
-/// A press, and where it was made. An open menu's choices come and go, so those count by name
-/// and belong to what opened the menu.
-pub struct Press { handle: Option<u32>, name: str, entry: Option<Entry> = .None }
+/// A press of element `on`, and the row it's in. Or it's of a choice in the menu that `on`
+/// opens. Those come and go, so they count by name.
+pub struct Press { on: u32, choice: bool = false, name: str, entry: Option<Entry> = .None }
 
 /// An entry of a list, such as a row, and what's written in it.
 @derive(Eq)
@@ -18,7 +18,7 @@ priv struct Doubt { press: Press, entries: Vec<Entry> }
 
 /// What pressing element `i` is, if it's called `name`.
 pub fn press_on(look: Look, i: u64, name: str) -> Press {
-    Press { handle: .Some(look.seen[i].handle), name: tidy(name), entry: entry_at(look, i) }
+    Press { on: look.seen[i].handle, name: tidy(name), entry: entry_at(look, i) }
 }
 
 priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
@@ -29,7 +29,7 @@ priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
 /// Takes note of a press in this window that we can't tell about.
 pub fn Doubts.note(mut d: Doubts, look: Look, move press: Press) {
     // The older one about the same button says nothing new.
-    d.all.retain({ x => x.press.handle.is_none() || x.press.handle != press.handle || x.press.name != press.name })
+    d.all.retain({ x => !x.press.is_of_same(press) || x.press.name != press.name })
     d.all.push(Doubt { press, entries: entries_of(look) })
 }
 
@@ -49,15 +49,29 @@ pub fn Doubts.question(d: Doubts, press: Press) -> Option<str> {
     .Some("$doubt, and ${named(press.name)} could do the same. Press it?")
 }
 
-/// Settles what someone said yes to, once we've seen the press work.
-pub fn Doubts.settle(mut d: Doubts, press: Press) { d.all.retain({ x => !x.could_be(press) }) }
+/// Settles what someone said yes to, once we've seen the press work. What it only could have
+/// done again stays: that "Send Later" works says nothing about "Send". `look` is the list
+/// that was shown before this press.
+pub fn Doubts.settle(mut d: Doubts, look: Look, press: Press) { d.all.retain({ x => !x.press.is_again(press, look) }) }
+
+/// Whether the later press was of the same thing. A page can make a button anew at any time.
+/// So if the first one isn't there any more, it's the one that's called the same, in a row that
+/// says the same.
+priv fn Press.is_again(first: Press, later: Press, look: Look) -> bool {
+    if std.text.lower(first.name) != std.text.lower(later.name) || first.words() != later.words() { return false }
+    first.is_of_same(later) || (first.choice == later.choice && !look.seen.any({ s => s.handle == first.on }))
+}
+
+priv fn Press.is_of_same(a: Press, b: Press) -> bool { a.on == b.on && a.choice == b.choice }
+
+priv fn Press.words(p: Press) -> str { if p.entry is .Some(e) { e.words.clone() } else { "" } }
 
 priv fn named(name: str) -> str { if name.is_empty() { "something without a name" } else { quoted(name, MOST_NAME) } }
 
 /// Whether a press could do again what this one may have done. That goes by the name, because
 /// a page can make a new button any time. Something without a name could be anything.
 priv fn Doubt.could_be(d: Doubt, p: Press) -> bool {
-    if d.press.handle.is_some() && d.press.handle == p.handle { return true }
+    if !p.choice && d.press.is_of_same(p) { return true }
     let a = std.text.lower(d.press.name)
     let b = std.text.lower(p.name)
     if !a.contains(b) && !b.contains(a) { return false }

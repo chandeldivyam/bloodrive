@@ -80,7 +80,7 @@ priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut t
     let .Some(run) = Hands.begin(BEGIN_MS) else { fail Refused { why: "A key or a mouse button is held down." } }
     defer Hands.end()
     let done = send(shown.look, p, c, run, before, mut times)?
-    if done.outcome is .Worked(_) { for x in presses { doubts.settle(x) } }
+    if done.outcome is .Worked(_) { for x in presses { doubts.settle(shown.look, x) } }
     // If a popup's menu has come up, pressing the popup did work, whatever came after that.
     else if done.presses > 0 && !presses.is_empty() { doubts.note(shown.look, presses[done.presses - 1].clone()) }
     done.outcome
@@ -96,7 +96,7 @@ priv fn Plan.presses(p: Plan, look: Look) -> Vec<Press> {
     match p.way {
         .Press => [press]
         // A menu's choices come and go, so those count by name.
-        .Choose(text) => { let choice = Press { handle: .None, name: tidy(text), entry: press.entry.clone() }; [press, choice] }
+        .Choose(text) => { let choice = Press { choice: true, name: tidy(text), ..press.clone() }; [press, choice] }
         _ => []
     }
 }

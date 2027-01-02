@@ -12,7 +12,7 @@ priv fn press_in(look: Look, name: str, row: str) -> Press {
         if p.name == name && there && found.is_none() { found = .Some(move p) }
     }
     assert found.is_some()
-    found ?? Press { handle: .None, name: "" }
+    found ?? Press { on: 0, name: "" }
 }
 
 test "nothing that could do an unclear press again goes out without a yes" {
@@ -48,8 +48,8 @@ test "nothing that could do an unclear press again goes out without a yes" {
           14 button Cancel
         """)
     assert asks(d, later, "Send", "") && asks(d, later, "Send now", "") && !asks(d, later, "Cancel", "")
-    assert d.question(Press { handle: .None, name: "Send" }).is_some()
-    assert d.question(Press { handle: .None, name: "Save" }).is_none()
+    assert d.question(Press { on: 9, choice: true, name: "Send" }).is_some()
+    assert d.question(Press { on: 9, choice: true, name: "Save" }).is_none()
 
     // The same button, whatever it's called now.
     let renamed = sketch("""
@@ -71,8 +71,64 @@ test "what someone said yes to is settled once it has worked, and not before" {
     // Another try is unclear as well.
     d.note(look, press_in(look, "Send", ""))
     assert d.all.len() == 2 && asks(d, look, "Send", "")
-    d.settle(press_in(look, "Send", ""))
+    d.settle(look, press_in(look, "Send", ""))
     assert !asks(d, look, "Send", "") && asks(d, look, "Delete", "")
+}
+
+test "only the same thing is settled" {
+    let look = sketch("""
+        1 window Mail
+          2 button Send
+          3 button Send Later
+          4 button Delete
+          5 button Delete
+          6 table 0 2
+            10 row
+              11 text Ada
+              12 button Remove
+            20 row
+              21 text Bob
+              22 button Remove
+        """)
+    let d = Doubts {}
+    d.note(look, press_in(look, "Send", ""))
+    assert asks(d, look, "Send Later", "")
+    d.settle(look, press_in(look, "Send Later", ""))
+    assert asks(d, look, "Send", "")
+    // The page has made the button anew. As long as the first one is there, it's another one.
+    let anew = press_in(sketch("1 window Mail\n  9 button send"), "send", "")
+    d.settle(look, anew)
+    assert asks(d, look, "Send", "")
+    d.settle(sketch("1 window Mail\n  9 button send"), anew)
+    assert !asks(d, look, "Send", "")
+    // The first of two that are called the same.
+    d.note(look, press_in(look, "Delete", ""))
+    d.settle(look, press_on(look, 4, "Delete"))
+    assert asks(d, look, "Delete", "")
+    d.settle(look, press_on(look, 3, "Delete"))
+    assert !asks(d, look, "Delete", "")
+    // In a list, the row has to be the same, and to say the same. The app can use its rows
+    // for something else.
+    d.note(look, press_in(look, "Remove", "Ada"))
+    d.settle(look, press_in(look, "Remove", "Bob"))
+    assert asks(d, look, "Remove", "Ada")
+    let reused = sketch("""
+        1 window Mail
+          6 table 0 1
+            10 row
+              11 text Cleo
+              12 button Remove
+        """)
+    d.settle(reused, press_in(reused, "Remove", "Cleo"))
+    assert asks(d, look, "Remove", "Ada")
+    d.settle(look, press_in(look, "Remove", "Ada"))
+    assert !asks(d, look, "Remove", "Ada")
+    // Two popups can have the same choices.
+    d.note(look, Press { on: 2, choice: true, name: "Copy" })
+    d.settle(look, Press { on: 3, choice: true, name: "Copy" })
+    assert !d.all.is_empty()
+    d.settle(look, Press { on: 2, choice: true, name: "copy" })
+    assert d.all.is_empty()
 }
 
 test "after something without a name, anything needs a yes" {

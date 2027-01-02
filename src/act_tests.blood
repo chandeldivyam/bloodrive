@@ -567,6 +567,22 @@ test "what may have worked isn't done again without a yes" {
     }
 }
 
+test "a yes is only about what was asked" {
+    let f = using("Mail")
+    f.pressable(1, "AXButton", "Send")
+    let later = f.pressable(1, "AXButton", "Send Later")
+    let status = f.text(1, "Ready")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(later, "AXPress", 20, [.Say(status, "Pick a date")])] }) } {
+        let p = Person {}
+        assert p.say("press {Send}")?.starts_with("Unclear: ")
+        p.look()?
+        assert p.tell("press {Send Later} expect \"Pick a date\"", true)? == "Worked: \"Pick a date\" appeared."
+        // That says nothing about whether Send had worked.
+        assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
+        assert Stage.log() == ["AXPress Send", "AXPress Send Later"]
+    }
+}
+
 test "an old message that comes into sight doesn't mean that one was sent" {
     let f = using("Chat")
     let send = f.pressable(1, "AXButton", "Send")
