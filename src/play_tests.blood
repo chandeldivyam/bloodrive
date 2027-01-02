@@ -47,14 +47,80 @@ test "a session shows the list, takes a command, says what came of it, and start
     }
 }
 
+test "the list after a command has all that came of it" {
+    let f = using("Shop")
+    let gift = f.valued(1, "AXCheckBox", "Gift wrap", .Number(0.0))
+    f.els[gift.to_u64()].can.push("AXPress")
+    let note = f.hide(f.field(1, "Note", ""))
+    let order = f.pressable(1, "AXButton", "Order")
+    let status = f.text(1, "Draft")
+    let total = f.text(1, "Total: 10")
+    // Some of it comes a moment later.
+    let does: Vec<Reaction> = [
+        on(gift, "AXPress", 10, [.Turn(gift, 1.0)]), on(gift, "AXPress", 60, [.Show(note)]), on(gift, "AXPress", 150, [.Say(total, "Total: 12")])
+        on(order, "AXPress", 30, [.Say(status, "Sending…")]), on(order, "AXPress", 110, [.Say(status, "Ordered")])
+    ]
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Live(f, Script { does }) } {
+        assert session("press #1\npress #2\n")? == """
+            Notes · window "Shop" · everything visible
+            #1 checkbox "Gift wrap" · off
+            #2 button "Order"
+            #3 text "Draft"
+            #4 text "Total: 10"
+
+            > Worked: #1 is on. (10 ms)
+
+            Notes · window "Shop" · everything visible
+            #1 checkbox "Gift wrap" · on
+            #5 field "Note" · empty
+            #2 button "Order"
+            #3 text "Draft"
+            #6 text "Total: 12"
+
+            > Sent: `press #2`. New since then: text "Ordered". Gone: text "Draft".
+
+            Notes · window "Shop" · everything visible
+            #1 checkbox "Gift wrap" · on
+            #5 field "Note" · empty
+            #2 button "Order"
+            #7 text "Ordered"
+            #6 text "Total: 12"
+
+            > 
+            """
+    }
+}
+
+test "a window that never rests gets a second, and the list is what was last seen of it" {
+    let f = using("Game")
+    let sound = f.valued(1, "AXCheckBox", "Sound", .Number(0.0))
+    f.els[sound.to_u64()].can.push("AXPress")
+    f.pressable(1, "AXButton", "Jump")
+    let table = f.titled(1, "AXTable", "Scores")
+    let points = f.text(f.titled(table, "AXRow", ""), "0 points")
+    // Each look finds another score.
+    let does: Vec<Reaction> = [on(points, "next read", 0, [.Say(points, "$n points")]) for n in 1..300]
+    does.push(on(sound, "AXPress", 10, [.Turn(sound, 1.0)]))
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Live(f, Script { does }) } {
+        let start = ms()
+        assert session("press #1\n")?.contains("> Worked: #1 is on.")
+        assert ms() - start < 1500
+        let said = std.text.split(session("press #2\n\n")?, "New since then: row \"")
+        assert said.len() == 2 && ms() - start < 3000
+        // It's in the next list as well. But an empty line looks again.
+        let score = std.text.split(said[1], "\"")[0].clone()
+        assert std.text.split(said[1], " row \"$score\"\n\n> ").len() == 2
+    }
+}
+
 test "only a yes does something again" {
     let s = shop()
     provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Live(s.0, s.1) } {
         let said = session("press #2\npress #2\nno\npress #2\n yes \npress #2\n")?
-        let ask = "> I can't tell whether \"Order\" worked. Press it again? (yes or no) "
+        let ask = "> I saw no change after \"Order\". Press it again? (yes or no) "
         assert std.text.split(said, ask).len() == 4
         assert said.contains("${ask}Not sent: You didn't say yes.\n")
-        assert said.contains("${ask}Unclear: `press #2` was sent.")
+        assert said.contains("${ask}Sent: `press #2`.")
         // There's no answer any more.
         assert said.ends_with(ask)
         assert Stage.log() == ["AXPress Order", "AXPress Order"]

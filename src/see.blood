@@ -784,7 +784,8 @@ priv fn page(mut w: Walk, h: u32, outside: At) needs { Ax } fails { Full } {
 /// Notes it if a page says that it hasn't finished loading.
 priv fn still_loading(mut w: Walk, page: u32, extent: Extent) needs { Ax } fails { Full } {
     let loading = noted(mut w, try Ax.number(page, c"AXLoaded"))? == .Some(.Some(0.0))
-    if loading && w.extent != .NotYet { w.extent = extent }
+    // If it's cut short as well, then we don't have all that's there so far.
+    if loading && (w.extent == .Everything || extent == .NotYet) { w.extent = extent }
 }
 
 /// Puts what a page listed for us, in reading order, back into each other.

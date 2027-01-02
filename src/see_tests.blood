@@ -784,6 +784,10 @@ test "running out of room is said" {
         assert out == "Notes · window \"Main\" · cut short\n#1 button \"Button 1\"\n#2 button \"Button 2\"\n"
         assert printed(Limits { depth: 0 })?.contains("cut short")
     }
+    // That counts for more than a page that's still loading.
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { loaded: false, ..page_app() }) } {
+        assert printed(Limits { elements: 6 })?.starts_with("Notes · window \"Main\" · cut short\n")
+    }
 }
 
 test "what can't be read is explained" {

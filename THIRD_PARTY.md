@@ -12,7 +12,7 @@ bloodrive is under the [MIT licence](LICENSE). These parts started out in other 
 | Why a browser's own tabs and fields need a real click or real keys | `browserTab`, `browserAddressBar` and `typesAsKeys` in `app/Sources/FreefallClient/Executor.swift` | `plan` in `src/act.blood` |
 | What on a page doesn't react to a press | `pressesByClick` and `webMenuPart`, there | `plan` in `src/act.blood` |
 | Which combo boxes take text, and when they show suggestions | `selectOnlyCombo`, `editableInPage`, `webListOpen` and `waitWebList`, there | `plan` and `offers_more` in `src/act.blood` |
-| Which text boxes only show their text | `readOnlyTextArea`, there | `is_only_shown` in `src/see.blood` |
+| Which text boxes only show their text | `readOnlyTextArea`, there | `is_fixed` in `src/see.blood` |
 | How a text can come back a little different | `normalizeAXText`, there | `plain_text` in `src/act.blood` |
 | A name that ends in "…" | `normalizedName` in `app/Sources/FreefallClient/LiveSupport.swift` | `without_dots` in `src/choose.blood` |
 | Reports of modifier keys that haven't changed | `InputArbiter` in `app/Sources/FreefallCore/Safety.swift` | `on_input` in `mac/hands.m` |

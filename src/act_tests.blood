@@ -26,7 +26,7 @@ pub enum Change {
     Restart
     /// It doesn't answer until then.
     Freeze(u64)
-    /// What's inside it can't be read any more, or can be again.
+    /// What's inside it and what it says can't be read any more, or can be again.
     Mute(u32, bool)
 }
 
@@ -86,7 +86,7 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Close(number) => r.f.shown.retain({ w => w.number != number })
         .Restart => r.f.started += 1
         .Freeze(till) => r.f.frozen = till
-        .Mute(h, on) => r.f.els[h.to_u64()].secret = if on { ["AXChildren"].to_vec() } else { [] }
+        .Mute(h, on) => r.f.els[h.to_u64()].secret = if on { ["AXChildren", "AXValue"].to_vec() } else { [] }
     }
 }
 
@@ -284,7 +284,7 @@ priv fn Person.tell(mut p: Person, line: str, yes: bool) -> str needs { Ax, Hand
     let command = parse_command("${line[..from]}#$number${line[to + 1..]}")?
     let times = Times {}
     // The time depends on when we look.
-    let said = act(shown, command, yes, mut p.doubts, mut times).told()
+    let said = act(shown, command, yes, mut p.doubts, mut times).outcome.told()
     let end = std.text.find_from(said, " (", 0) ?? said.len()
     if said.ends_with(" ms)") { said[..end].clone() } else { said }
 }
@@ -309,7 +309,7 @@ pub fn Fake.field(mut f: Fake, within: u32, title: str, text: str) -> u32 {
     h
 }
 
-priv fn Fake.hide(mut f: Fake, h: u32) -> u32 { f.els[h.to_u64()].gone = true; h }
+pub fn Fake.hide(mut f: Fake, h: u32) -> u32 { f.els[h.to_u64()].gone = true; h }
 
 pub fn on(to: u32, what: str, after: u64, move then: Vec<Change>) -> Reaction { Reaction { to, what: what.clone(), after, then } }
 
@@ -364,7 +364,7 @@ test "what says how it is needs no expectation" {
         assert p.say("press {Bob}")? == "Not sent: #7 is already selected."
         assert p.say("set {Shy} on")? == "Not sent: #3 doesn't say whether it's on."
         assert p.say("set {Bob} on")? == "Not sent: #7 can't be on or off. It's a row."
-        assert p.say("set {Slow} on")? == "Unclear: `set #4 on` was sent, but #4 is off."
+        assert p.say("set {Slow} on")? == "Sent: `set #4 on`, but #4 is off. Nothing has changed in the window since."
         assert Stage.log() == ["AXPress Dark mode", "AXPress Sound", "AXSelectedRows ", "AXPress Slow"]
     }
 }
@@ -416,7 +416,7 @@ test "a row is selected once its list says so, and names no other" {
         provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [on(bob, "AXSelected", 30, then)] }) } {
             let p = Person {}
             let said = p.say("press {Bob}")?
-            assert said == if alone { "Worked: #3 is selected." } else { "Unclear: `press #3` was sent, but #3 may not be the only one that's selected." }
+            assert said == if alone { "Worked: #3 is selected." } else { "Sent: `press #3`, but #3 may not be the only one that's selected. New since then: row \"Bob\" · selected. Gone: row \"Bob\"." }
             assert Stage.log() == ["AXSelected "]
         }
     }
@@ -429,7 +429,7 @@ test "a row is selected once its list says so, and names no other" {
             let p = Person {}
             let said = p.say("press {Bob} expect \"Lunch\"")?
             if alone { assert said == "Worked: #3 is selected, and \"Lunch\" appeared." }
-            else { assert said.starts_with("Unclear: `press #3` was sent, but #3 may not be the only one that's selected. \"Lunch\" appeared.") }
+            else { assert said.starts_with("Sent: `press #3`, but #3 may not be the only one that's selected. \"Lunch\" appeared.") }
         }
     }
     // So the list gets told if it lets us. Of several, that leaves only the one.
@@ -473,10 +473,10 @@ test "a field gets the focus first, and has to hold exactly that text" {
         assert p.say("set {Name} \"Ada Lovelace\"")? == "Worked: #1 says \"Ada Lovelace\"."
         assert p.say("set {Name} \"Ada Lovelace\"")? == "Not sent: #1 already says that."
         assert p.say("set {Name} \"\"")? == "Worked: #1 is empty."
-        assert p.say("set {Amount} \"5\"")? == "Unclear: `set #2 \"5\"` was sent, but #2 says \"5.00\"."
+        assert p.say("set {Amount} \"5\"")? == "Sent: `set #2 \"5\"`, but #2 says \"5.00\". New since then: field \"Amount\" = \"5.00\". Gone: field \"Amount\" = \"1\"."
         assert p.say("set {Fixed} \"y\"")? == "Not sent: #3 can only be typed into, and I can't type yet."
         let secret_said = p.say("set {Password} \"secret\"")?
-        assert secret_said.starts_with("Unclear: `set #4 \"secret\"` was sent. A password field doesn't say what's in it. ")
+        assert secret_said.starts_with("Sent: `set #4 \"secret\"`. A password field doesn't say what's in it. ")
         assert secret_said.ends_with("New since then: password field \"Password\" · filled in. Gone: password field \"Password\".")
         assert Stage.log() == [
             "AXFocused Name", "AXValue Name = Ada Lovelace", "AXValue Name = ", "AXFocused Amount", "AXValue Amount = 5"
@@ -560,7 +560,7 @@ test "nothing is sent if anything that tells whose it is has changed" {
             let p = Person {}
             p.look()?
             Stage.change(c.0)
-            assert p.tell(c.1, false)?.starts_with("Unclear: ")
+            assert p.tell(c.1, false)?.starts_with("Sent: ")
             assert Stage.log().len() == 1
         }
     }
@@ -591,13 +591,20 @@ test "touching anything closes the gate, and it says what was sent before" {
     }
     provide { std.sys.Clock.Test, Live(f, Script { does, touch: .Some((150, .Key)) }) } {
         let p = Person {}
-        assert p.say("press {Save} expect \"Saved\"")? == "Unclear: Stopped, because you pressed a key. `press #1` had already been sent."
+        assert p.say("press {Save} expect \"Saved\"")? == "Sent: `press #1`. Stopped, because you pressed a key."
         // It may have worked, so the same isn't sent again just like that.
-        assert p.say("press {Save}")? == "I can't tell whether \"Save\" worked. Press it again?"
+        assert p.say("press {Save}")? == "I saw no change after \"Save\". Press it again?"
+    }
+    let soon: Vec<Reaction> = [on(save, "AXPress", 10, [.Say(status, "Saved")])]
+    provide { std.sys.Clock.Test, Live(f, Script { does: soon, touch: .Some((60, .Key)) }) } {
+        let p = Person {}
+        assert p.say("press {Save}")? == "Sent: `press #1`. Stopped, because you pressed a key."
+        // Something had changed by then, so it doesn't ask.
+        assert p.say("press {Save}")? == "Not sent: Stopped, because you pressed a key."
     }
     provide { std.sys.Clock.Test, Live(f, Script { slow: 200, touch: .Some((100, .Move)) }) } {
         let p = Person {}
-        assert p.say("set {Note} \"Hi\"")? == "Unclear: #2 got the focus, but the text wasn't sent. Stopped, because you moved the mouse."
+        assert p.say("set {Note} \"Hi\"")? == "Not sent: #2 got the focus, but the text wasn't sent. Stopped, because you moved the mouse."
         assert Stage.log() == ["AXFocused Note"]
     }
 }
@@ -611,8 +618,8 @@ test "if it can't hear the person for a moment, nothing more goes out, but it lo
     let cases: [(Option<(u64, u64)>, Option<(u64, Stop)>, str); 4] = [
         (.Some((60, 200)), .None, "Worked: \"Saved\" appeared.")
         // What was touched meanwhile only turns up now.
-        (.Some((60, 200)), .Some((90, .Click)), "Unclear: Stopped, because you clicked. `press #1` had already been sent.")
-        (.Some((60, 90_000)), .None, "Unclear: Stopped, because I couldn't tell any more whether you touch anything. `press #1` had already been sent.")
+        (.Some((60, 200)), .Some((90, .Click)), "Sent: `press #1`. Stopped, because you clicked.")
+        (.Some((60, 90_000)), .None, "Sent: `press #1`. Stopped, because I couldn't tell any more whether you touch anything.")
         (.Some((0, 200)), .None, "Not sent: Stopped, because I couldn't tell any more whether you touch anything.")
     ]
     for c in cases {
@@ -624,77 +631,305 @@ test "if it can't hear the person for a moment, nothing more goes out, but it lo
     // It's in the very last moment. Then it says what it has seen, and not that it was stopped.
     provide { std.sys.Clock.Test, Live(f, Script { deaf: .Some((4900, 5300)) }) } {
         let p = Person {}
-        assert p.say("press {Save} expect \"Saved\"")? == "Unclear: `press #1` was sent. \"Saved\" hasn't turned up. Nothing has changed in the window since."
+        assert p.say("press {Save} expect \"Saved\"")? == "Sent: `press #1`. \"Saved\" hasn't turned up. Nothing has changed in the window since."
     }
     provide { std.sys.Clock.Test, Live(f, Script { slow: 200, deaf: .Some((100, 150)) }) } {
         let p = Person {}
-        assert p.say("set {Note} \"Hi\"")? == "Unclear: #2 got the focus, but the text wasn't sent. Stopped, because I couldn't tell any more whether you touch anything."
+        assert p.say("set {Note} \"Hi\"")? == "Not sent: #2 got the focus, but the text wasn't sent. Stopped, because I couldn't tell any more whether you touch anything."
         assert Stage.log() == ["AXFocused Note"]
     }
 }
 
-test "what may have worked isn't done again without a yes" {
+test "after no change, the very same press needs a yes" {
     let f = using("Chat")
     let send = f.pressable(1, "AXButton", "Send")
     let same = f.hide(f.pressable(1, "AXButton", "Send"))
-    f.pressable(1, "AXButton", "Send Message")
-    let attach = f.pressable(1, "AXButton", "Attach")
-    let list = f.titled(1, "AXTable", "Chats")
-    let badge = f.text(f.titled(list, "AXRow", ""), "3 unread")
-    // It sends, and doesn't say so. Something else changes meanwhile.
-    let script = Script { does: [on(send, "AXPress", 30, [.Say(badge, "4 unread")]), on(attach, "AXPress", 30, [.Say(badge, "5 unread")])] }
-    provide { std.sys.Clock.Test, Live(f, script) } {
+    f.pressable(1, "AXButton", "Send Later")
+    let add = f.pressable(1, "AXButton", "Add")
+    let count = f.text(1, "1 item")
+    // Something that comes and goes is no change.
+    let busy = f.hide(f.text(1, "Sending…"))
+    let does: Vec<Reaction> = [on(send, "AXPress", 30, [.Show(busy)]), on(send, "AXPress", 80, [.Hide(busy)]), on(add, "AXPress", 30, [.Say(count, "2 items")])]
+    provide { std.sys.Clock.Test, Live(f, Script { does }) } {
         let p = Person {}
-        let first = p.say("press {Send}")?
-        assert first.starts_with("Unclear: `press #1` was sent. You didn't say what to expect, so I can't tell whether it worked.")
-        assert first.ends_with("New since then: row \"4 unread\". Gone: row \"3 unread\".")
-        let ask = "I can't tell whether \"Send\" worked. Press it again?"
-        assert p.say("press {Send}")? == ask
-        assert p.say("press {Send Message}")? == "I can't tell whether \"Send\" worked, and \"Send Message\" could do the same. Press it?"
-        assert p.say("press {Send} expect \"Hi\"")? == ask
-        // Neither time nor a no nor another Send in its place changes anything.
+        assert p.say("press {Send}")? == "Sent: `press #1`. Nothing has changed in the window since."
+        let ask = "I saw no change after \"Send\". Press it again?"
+        assert p.say("press {Send}")? == ask && p.say("press {Send} expect \"Hi\"")? == ask
+        // Neither time nor another Send in its place changes that, and other buttons are fine.
         std.time.sleep(std.time.seconds(3600))
         Stage.change(.Hide(send))
         Stage.change(.Show(same))
         assert p.say("press {Send}")? == ask
-        // Something else can be pressed. That's unclear as well, and the first one still is.
-        assert p.say("press {Attach}")?.starts_with("Unclear: ")
-        assert p.say("press {Attach}")? == "I can't tell whether \"Attach\" worked. Press it again?"
+        assert p.say("press {Send Later}")?.starts_with("Sent: ")
+        assert p.say("press {Add}")? == "Sent: `press #3`. New since then: text \"2 items\". Gone: text \"1 item\"."
         assert p.say("press {Send}")? == ask
-        assert Stage.log() == ["AXPress Send", "AXPress Attach"]
         // A yes is good for one time.
         p.look()?
-        assert p.tell("press {Send}", true)?.starts_with("Unclear: ")
+        assert p.tell("press {Send}", true)?.starts_with("Sent: ")
         assert p.say("press {Send}")? == ask
-        assert Stage.log() == ["AXPress Send", "AXPress Attach", "AXPress Send"]
+        assert Stage.log() == ["AXPress Send", "AXPress Send Later", "AXPress Add", "AXPress Send"]
+        // What has done something can do it again.
+        Stage.change(.Say(count, "1 item"))
+        assert p.say("press {Add}")?.starts_with("Sent: ")
     }
 }
 
-test "a yes is only about what was asked" {
-    let f = using("Mail")
-    f.pressable(1, "AXButton", "Send")
-    let later = f.pressable(1, "AXButton", "Send Later")
-    let status = f.text(1, "Ready")
-    provide { std.sys.Clock.Test, Live(f, Script { does: [on(later, "AXPress", 20, [.Say(status, "Pick a date")])] }) } {
+test "another window in front is a change, even if it says the same" {
+    let f = using("Untitled")
+    let new = f.pressable(1, "AXButton", "New")
+    let other = f.hide(f.add(1, Node { role: "AXSheet", title: "Untitled", frame: .Some(Rect { width: 300.0, height: 200.0 }) }))
+    f.pressable(other, "AXButton", "New")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(new, "AXPress", 30, [.Show(other), .Window(2, 0)])] }) } {
         let p = Person {}
-        assert p.say("press {Send}")?.starts_with("Unclear: ")
-        p.look()?
-        assert p.tell("press {Send Later} expect \"Pick a date\"", true)? == "Worked: \"Pick a date\" appeared."
-        // That says nothing about whether Send had worked.
-        assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
-        assert Stage.log() == ["AXPress Send", "AXPress Send Later"]
+        assert p.say("press {New}")? == "Sent: `press #1`. Something else is in front now."
+        assert p.say("press {New}")?.starts_with("Sent: ")
     }
-    // A sheet has a button of the same name, and while it's open, the list is only of that.
-    let sheet = f.hide(f.add(1, Node { role: "AXSheet", title: "Feedback", frame: .Some(Rect { width: 300.0, height: 200.0 }) }))
-    let other = f.pressable(sheet, "AXButton", "Send")
-    provide { std.sys.Clock.Test, Live(f, Script { does: [on(other, "AXPress", 20, [.Hide(sheet), .Close(2)])] }) } {
+}
+
+test "a page can take it back" {
+    for (say, short) in [("press {Sync}", "press #1"), ("set {Sync} on", "set #1 on")] {
+        // It may also stop answering, or take the box away.
+        for (then, says) in [
+            (Change.Turn(2, 0.0), "Sent: `$short`, but #1 is off. Nothing has changed in the window since."),
+            (Change.Freeze(60_000), "Sent: `$short`, but #1 doesn't answer."),
+            (Change.Hide(2), "Sent: `$short`, but #1 is gone. Gone: checkbox \"Sync\" · off."),
+        ].to_vec() {
+            let f = using("Settings")
+            let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+            f.els[sync.to_u64()].can.push("AXPress")
+            provide { std.sys.Clock.Test, Live(f, Script { does: [on(sync, "AXPress", 10, [.Turn(sync, 1.0)]), on(sync, "AXPress", 60, [then.clone()])] }) } {
+                let p = Person {}
+                let said = p.say(say)?
+                assert said == says || (then is .Freeze(_) && said.starts_with(says))
+                if then is .Turn(_, _) { assert p.say(say)? == "I saw no change after \"Sync\". Press it again?" }
+            }
+        }
+    }
+}
+
+test "if it's gone by the end, the rest of the window tells" {
+    // A page shows at once that it's on, and then draws it again the way the server has it.
+    for (now, error, says) in [
+        (0.0f64, false, "Nothing has changed in the window since."), (0.0, true, "New since then: text \"Could not save\".")
+        (1.0, false, "New since then: checkbox \"Sync\" · on. Gone: checkbox \"Sync\" · off.")
+    ] {
+        let f = using("Settings")
+        let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+        let other = f.hide(f.valued(1, "AXCheckBox", "Sync", .Number(now)))
+        let failed = f.hide(f.text(1, "Could not save"))
+        for h in [sync, other] { f.els[h.to_u64()].can.push("AXPress") }
+        f.els[other.to_u64()].node.frame = f.els[sync.to_u64()].node.frame
+        let then: Vec<Change> = [.Hide(sync), .Show(other), .Show(if error { failed } else { other })]
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(sync, "AXPress", 10, [.Turn(sync, 1.0)]), on(sync, "AXPress", 75, then)] }) } {
+            let p = Person {}
+            assert p.say("press {Sync}")? == "Sent: `press #1`, but #1 is gone. $says"
+            if now == 0.0 && !error { assert p.say("press {Sync}")? == "I saw no change after \"Sync\". Press it again?" }
+        }
+    }
+    // What was asked for still counts, unless the window ends up as it was.
+    for (back, says) in [(false, "Worked: \"Saved\" appeared."), (true, "Sent: `press #1`, but #1 is gone. \"Saved\" appeared. Nothing has changed in the window since.")] {
+        let f = using("Settings")
+        let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+        let other = f.hide(f.valued(1, "AXCheckBox", "Sync", .Number(0.0)))
+        for h in [sync, other] { f.els[h.to_u64()].can.push("AXPress") }
+        f.text(1, "Keeps your files on all of your Macs.")
+        let saved = f.hide(f.text(1, "Saved"))
+        f.text(1, "Version 2.1")
+        let then: Vec<Change> = [.Hide(sync)]
+        if back { then = [.Hide(sync), .Show(other), .Hide(saved)] }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(sync, "AXPress", 10, [.Turn(sync, 1.0), .Show(saved)]), on(sync, "AXPress", 75, then)] }) } {
+            let p = Person {}
+            assert p.say("press {Sync} expect \"Saved\"")? == says
+        }
+    }
+}
+
+test "a box that goes on and then ends up mixed is mixed" {
+    let f = using("Mail")
+    let all = f.valued(1, "AXCheckBox", "Select all", .Number(0.0))
+    f.els[all.to_u64()].can.push("AXPress")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(all, "AXPress", 10, [.Turn(all, 1.0)]), on(all, "AXPress", 60, [.Turn(all, 2.0)])] }) } {
         let p = Person {}
-        assert p.say("press {Send}")?.starts_with("Unclear: ")
-        Stage.change(.Show(sheet))
-        Stage.change(.Window(2, 0))
+        assert p.say("press {Select all}")? == "Worked: #1 is mixed."
+    }
+}
+
+test "what can't be read for a moment isn't empty, and no change" {
+    let f = using("Chat")
+    let message = f.field(1, "Message", "Hi")
+    let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+    let send = f.pressable(1, "AXButton", "Send")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [
+        on(send, "AXPress", 30, [.Mute(message, true), .Mute(sync, true)])
+        on(message, "AXValue", 0, [.Mute(message, true)])
+    ] }) } {
+        let p = Person {}
+        assert p.say("press {Send}")? == "Sent: `press #3`. I can't read all of the window."
+        Stage.change(.Mute(message, false))
+        Stage.change(.Mute(sync, false))
+        assert p.say("press {Send}")? == "I saw no change after \"Send\". Press it again?"
+        assert p.say("set {Message} \"Hello\"")? == "Sent: `set #1 \"Hello\"`, but #1 doesn't say what's in it. I can't read all of the window."
+    }
+}
+
+test "only what has changed since the press counts" {
+    let f = using("Mail")
+    let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+    f.els[sync.to_u64()].can.push("AXPress")
+    let status = f.text(f.titled(f.titled(1, "AXTable", "Drafts"), "AXRow", ""), "Draft")
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
         p.look()?
-        assert p.tell("press {Send} expect no \"Feedback\"", true)?.starts_with("Worked: the sheet with \"Feedback\" closed.")
-        assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
+        // Another row changes while someone reads the list.
+        Stage.change(.Say(status, "Saved"))
+        assert p.tell("press {Sync}", false)? == "Sent: `press #1`, but #1 is off. Nothing has changed in the window since."
+        assert p.say("press {Sync}")? == "I saw no change after \"Sync\". Press it again?"
+    }
+}
+
+test "if a part can't be read any more, that's no change" {
+    for whole in [true, false] {
+        let f = using("Chat")
+        let send = f.pressable(1, "AXButton", "Send")
+        let list = f.titled(1, "AXGroup", "Messages")
+        let last = f.text(list, "How are you?")
+        let part = if whole { list } else { last }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(send, "AXPress", 30, [.Mute(part, true)])] }) } {
+            let p = Person {}
+            assert p.say("press {Send}")? == "Sent: `press #1`. I can't read all of the window."
+            Stage.change(.Mute(part, false))
+            assert p.say("press {Send}")? == "I saw no change after \"Send\". Press it again?"
+            assert Stage.log() == ["AXPress Send"]
+        }
+    }
+}
+
+test "what it says about a box is how the list has it" {
+    // It goes off again right after one of our looks.
+    for nth in 1..=8u64 {
+        let f = using("Settings")
+        let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+        f.els[sync.to_u64()].can.push("AXPress")
+        let last = f.text(1, "Version 1")
+        let does = [on(sync, "AXPress", 10, [.Turn(sync, 1.0)])].to_vec()
+        for n in 1..=nth { does.push(on(last, "next read", 0, if n == nth { [Change.Turn(sync, 0.0)].to_vec() } else { [] })) }
+        provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+            let p = Person {}
+            p.look()?
+            let shown = p.shown ?? return
+            let times = Times {}
+            let done = act(shown, parse_command("press #1")?, false, mut p.doubts, mut times)
+            let .Some(.Ok(after)) = done.found else { assert nth == 0; return }
+            let on = after.seen.any({ s => s.handle == sync && state_of(s, "checkbox") == .Some("on") })
+            assert done.outcome.told().contains("#1 is on") == on
+        }
+    }
+}
+
+test "a new title is a change" {
+    let f = using("Draft")
+    let save = f.pressable(1, "AXButton", "Save")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 30, [.Say(1, "Saved")])] }) } {
+        let p = Person {}
+        assert p.say("press {Save}")? == "Sent: `press #1`. New since then: window title \"Saved\". Gone: window title \"Draft\"."
+        assert p.say("press {Save}")?.starts_with("Sent: ")
+    }
+}
+
+test "what a browser adds to a tab or a title is no change" {
+    let f = Fake { browser: true, ..using("Shop - Google Chrome") }
+    let tab = f.add(1, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Shop" })
+    let other = f.hide(f.add(1, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Terms" }))
+    let page = f.add(1, Node { role: "AXWebArea", title: "Shop", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
+    f.els[page.to_u64()].address = "https://shop.example"
+    let (buy, terms, next) = (f.pressable(page, "AXButton", "Buy"), f.pressable(page, "AXLink", "Terms"), f.pressable(page, "AXLink", "Next"))
+    provide { std.sys.Clock.Test, Live(f, Script { does: [
+        on(buy, "AXPress", 30, [.Say(tab, "Shop - Memory usage - 19.4 MB"), .Say(1, "Shop - High memory usage - 1.1 GB - Google Chrome")])
+        on(terms, "AXPress", 30, [.Show(other)])
+        on(next, "AXPress", 30, [.Say(tab, "Shop, page 2"), .Say(page, "Shop, page 2")])
+    ] }) } {
+        let p = Person {}
+        assert p.say("press {Buy}")? == "Sent: `press #2`. Nothing has changed in the window since."
+        assert p.say("press {Buy}")? == "I saw no change after \"Buy\". Press it again?"
+        // A new tab or another page is one.
+        assert p.say("press {Terms}")? == "Sent: `press #3`. New since then: tab \"Terms\"."
+        assert p.say("press {Next}")? == "Sent: `press #4`. New since then: window title \"Shop, page 2\". Gone: window title \"Shop\"."
+    }
+}
+
+test "any other tab with a new name is a change" {
+    // An app's own tabs, and those on a page.
+    for in_page in [false, true] {
+        let f = Fake { browser: in_page, ..using("Mail") }
+        let page = f.add(1, Node { role: if in_page { "AXWebArea" } else { "AXGroup" }, title: "Mail", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
+        if in_page { f.els[page.to_u64()].address = "https://mail.example" }
+        let tab = f.add(page, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Inbox (2)" })
+        let read = f.pressable(page, "AXButton", "Mark read")
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(read, "AXPress", 30, [.Say(tab, "Inbox (1)")])] }) } {
+            let p = Person {}
+            assert p.say("press {Mark read}")? == "Sent: `press #2`. New since then: tab \"Inbox (1)\". Gone: tab \"Inbox (2)\"."
+        }
+    }
+}
+
+test "a page that's empty while the server answers is a change" {
+    let f = using("Shop")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    let next = f.pressable(page, "AXButton", "Next")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(next, "AXPress", 30, [.Hide(next)])] }) } {
+        let p = Person {}
+        assert p.say("press {Next}")? == "Sent: `press #1`. I can't read all of the window. Gone: button \"Next\"."
+        // The next page has such a button, too.
+        Stage.change(.Show(next))
+        assert p.say("press {Next}")?.starts_with("Sent: ")
+    }
+}
+
+test "a page that never finishes loading can change as well" {
+    for changes in [true, false] {
+        let f = using("News")
+        let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+        let next = f.pressable(page, "AXButton", "Next photo")
+        let photo = f.text(page, "Photo 1 of 9")
+        f.loaded = false
+        let does: Vec<Reaction> = if changes { [on(next, "AXPress", 30, [.Say(photo, "Photo 2 of 9")])] } else { [] }
+        provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+            let p = Person {}
+            let more = if changes { " New since then: text \"Photo 2 of 9\". Gone: text \"Photo 1 of 9\"." } else { "" }
+            assert p.say("press {Next photo}")? == "Sent: `press #1`. The page is still loading.$more"
+            assert p.say("press {Next photo}")?.starts_with(if changes { "Sent: " } else { "I saw no change" })
+        }
+    }
+}
+
+test "a window with too many things can change as well" {
+    for (changes, unreadable) in [(true, false), (false, false), (false, true)] {
+        let f = using("Shop")
+        let more = f.pressable(1, "AXButton", "More")
+        let list = f.titled(1, "AXGroup", "Cart")
+        let count = f.text(list, "1 item")
+        for i in 0..900 {
+            let item = f.text(1, "Item $i")
+            f.els[item.to_u64()].node.frame = .Some(Rect { x: 200.0, y: 10.0, width: 80.0, height: 10.0 })
+        }
+        let then: Vec<Change> = if changes { [.Say(count, "2 items")] } else if unreadable { [.Mute(count, true)] } else { [] }
+        let does = [on(more, "AXPress", 30, move then)].to_vec()
+        provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+            let p = Person {}
+            assert p.say("press {More}")? == "Sent: `press #1`. I can't read all of the window.${if changes { " Some of it has changed." } else { "" }}"
+            assert p.say("press {More}")?.starts_with(if changes { "Sent: " } else { "I saw no change" })
+        }
+    }
+}
+
+test "what didn't take says what else has changed" {
+    let f = using("Order")
+    let terms = f.valued(1, "AXCheckBox", "Terms", .Number(0.0))
+    f.els[terms.to_u64()].can.push("AXPress")
+    let why = f.hide(f.text(1, "Read them first."))
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(terms, "AXPress", 30, [.Show(why)])] }) } {
+        let p = Person {}
+        assert p.say("set {Terms} on")? == "Sent: `set #1 on`, but #1 is off. New since then: text \"Read them first.\"."
     }
 }
 
@@ -712,15 +947,14 @@ test "an old message that comes into sight doesn't mean that one was sent" {
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(send, "AXPress", 30, s.clone())] }) } {
             let p = Person {}
             assert p.say("press {Send} expect \"Hi Ada\"")?.contains("\"Hi Ada\" is there, but I can't tell whether it's new.")
-            assert p.say("press {Send} expect \"Hi Ada\"")? == "I can't tell whether \"Send\" worked. Press it again?"
         }
     }
     // Or someone scrolls there afterwards.
     provide { std.sys.Clock.Test, Live(f, Script {}) } {
         let p = Person {}
-        assert p.say("press {Send} expect \"Hi Ada\"")?.starts_with("Unclear: ")
+        assert p.say("press {Send} expect \"Hi Ada\"")?.starts_with("Sent: ")
         Stage.change(.Show(old))
-        assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
+        assert p.say("press {Send}")? == "I saw no change after \"Send\". Press it again?"
         assert Stage.log() == ["AXPress Send"]
     }
 }
@@ -749,19 +983,19 @@ test "an app can change while we're looking at it" {
         let script = Script { does: [Reaction { from: 30, ..on(row, "read", 0, other.clone()) }] }
         provide { std.sys.Clock.Test, Live(f, script) } {
             let p = Person {}
-            assert p.say("press {Send} expect \"Hi Ada\"")?.starts_with("Unclear: ")
+            assert p.say("press {Send} expect \"Hi Ada\"")?.starts_with("Sent: ")
             assert Stage.log() == ["AXPress Send"]
         }
         provide { std.sys.Clock.Test, Live(f, script) } {
             let p = Person {}
-            assert p.say("press {Send} expect no \"Message 2\"")?.starts_with("Unclear: ")
+            assert p.say("press {Send} expect no \"Message 2\"")?.starts_with("Sent: ")
         }
         // Or it does that by itself, right before the press.
         provide { std.sys.Clock.Test, Live(f, script) } {
             let p = Person {}
             p.look()?
             std.time.sleep(std.time.millis(40))
-            assert p.tell("press {Send} expect \"Hi Ada\"", false)?.starts_with("Unclear: ")
+            assert p.tell("press {Send} expect \"Hi Ada\"", false)?.starts_with("Sent: ")
         }
     }
 }
@@ -778,7 +1012,7 @@ test "what's still moving doesn't count yet" {
         provide { std.sys.Clock.Test, Live(f, Script { does }) } {
             let p = Person {}
             let said = p.say("press {Send} expect \"Sent\"")?
-            if stays { assert said == "Worked: \"Sent\" appeared." } else { assert said.starts_with("Unclear: ") }
+            if stays { assert said == "Worked: \"Sent\" appeared." } else { assert said.starts_with("Sent: ") }
         }
     }
 }
@@ -813,7 +1047,7 @@ test "what we compare with has to look the same twice" {
         let p = Person {}
         p.look()?
         std.time.sleep(std.time.millis(40))
-        assert p.tell("press {Send} expect \"Hi Ada\"", false)?.starts_with("Unclear: ")
+        assert p.tell("press {Send} expect \"Hi Ada\"", false)?.starts_with("Sent: ")
         assert Stage.log() == ["AXPress Send"]
     }
     // The same in the window behind a sheet, which nobody has listed.
@@ -826,7 +1060,7 @@ test "what we compare with has to look the same twice" {
         let p = Person {}
         p.look()?
         std.time.sleep(std.time.millis(40))
-        assert p.tell("press {Close} expect \"Hi Ada\"", false)?.starts_with("Unclear: ")
+        assert p.tell("press {Close} expect \"Hi Ada\"", false)?.starts_with("Sent: ")
     }
 }
 
@@ -839,26 +1073,7 @@ test "a press that has worked can be repeated" {
         let p = Person {}
         assert p.say("press {Add} expect \"2 items\"")? == "Worked: \"2 items\" appeared."
         // The same text is there already, so this time we can't tell.
-        assert p.say("press {Add} expect \"2 items\"")?.starts_with("Unclear: `press #1` was sent. \"2 items\" was there before, too.")
-    }
-}
-
-test "if it has worked with a yes, there's nothing left to ask" {
-    // Unless something next to it says something else by then. That could be for someone else.
-    for (then, asks) in [("Ada", false), ("Bob", true)] {
-        let f = using("Chat")
-        let send = f.pressable(1, "AXButton", "Send")
-        let name = f.text(1, "Ada")
-        let status = f.text(1, "Draft")
-        provide { std.sys.Clock.Test, Live(f, Script { does: [on(send, "AXPress", 30, [.Say(status, "Sent")])] }) } {
-            let p = Person {}
-            assert p.say("press {Send}")?.starts_with("Unclear: ")
-            Stage.change(.Say(status, "Draft"))
-            Stage.change(.Say(name, then.clone()))
-            p.look()?
-            assert p.tell("press {Send} expect no \"Draft\"", true)? == "Worked: \"Draft\" is gone."
-            assert p.say("press {Send}")?.starts_with("I can't tell") == asks
-        }
+        assert p.say("press {Add} expect \"2 items\"")?.starts_with("Sent: `press #1`. \"2 items\" was there before, too.")
     }
 }
 
@@ -891,7 +1106,7 @@ test "the text doesn't end up with someone else" {
         for (line, because) in [("set {Notes} \"call back\"", why), ("set {Notes} \"call back\" for \"Ada\"", why_for)] {
             provide { std.sys.Clock.Test, Live(f, Script { does: [on(notes, "AXFocused", 0, switched.clone())] }) } {
                 let p = Person {}
-                assert p.say(line)? == "Unclear: #6 got the focus, but the text wasn't sent. $because"
+                assert p.say(line)? == "Not sent: #6 got the focus, but the text wasn't sent. $because"
                 assert Stage.log() == ["AXFocused Notes"]
             }
         }
@@ -916,7 +1131,7 @@ test "the text isn't sent if something has happened to the field" {
     for c in cases {
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(name, "AXFocused", 0, c.0.clone())] }) } {
             let p = Person {}
-            assert p.say("set {Name} \"Bob\"")? == "Unclear: #1 got the focus, but the text wasn't sent. ${c.1}"
+            assert p.say("set {Name} \"Bob\"")? == "Not sent: #1 got the focus, but the text wasn't sent. ${c.1}"
             assert Stage.log() == ["AXFocused Name"]
         }
     }
@@ -933,7 +1148,7 @@ test "the text isn't sent if something has happened to the field" {
     // An app that hangs while it gives the focus: the text mustn't arrive later.
     provide { std.sys.Clock.Test, Live(f, Script { slow: 60_000 }) } {
         let p = Person {}
-        assert p.say("set {Name} \"Bob\"")? == "Unclear: #1 got the focus, but the text wasn't sent. The app doesn't answer."
+        assert p.say("set {Name} \"Bob\"")? == "Not sent: #1 got the focus, but the text wasn't sent. The app doesn't answer."
         std.time.sleep(std.time.seconds(120))
         assert Stage.log() == ["AXFocused Name"]
     }
@@ -949,7 +1164,7 @@ test "with a name for whom it is, other things may change" {
     let tick = Script { does: [on(message, "AXFocused", 0, [.Say(clock, "10:42")])] }
     provide { std.sys.Clock.Test, Live(f, tick) } {
         let p = Person {}
-        assert p.say("set {Message} \"Hi\"")? == "Unclear: #3 got the focus, but the text wasn't sent. \"10:41\" says \"10:42\" now."
+        assert p.say("set {Message} \"Hi\"")? == "Not sent: #3 got the focus, but the text wasn't sent. \"10:41\" says \"10:42\" now."
         assert p.say("set {Message} \"Hi\" for \"Ada\"")? == "Worked: #3 says \"Hi\"."
         // The name has to be somewhere that says whom it's for.
         assert p.say("set {Message} \"Hello\" for \"Bob\"")? == "Not sent: \"Bob\" isn't in the list, or only in rows that aren't selected."
@@ -966,7 +1181,7 @@ test "a menu over the window doesn't make anything go away" {
     let opens = Script { does: [on(more, "AXPress", 30, [.Show(menu), .Window(5, 101)])] }
     provide { std.sys.Clock.Test, Live(f, opens) } {
         let p = Person {}
-        assert p.say("press {More} expect no \"Draft\"")?.starts_with("Unclear: `press #1` was sent. \"Draft\" isn't in sight, but I can't tell whether it's gone. Something else is in front now.")
+        assert p.say("press {More} expect no \"Draft\"")?.starts_with("Sent: `press #1`. \"Draft\" isn't in sight, but I can't tell whether it's gone. Something else is in front now.")
     }
     provide { std.sys.Clock.Test, Live(f, Script { does: [on(more, "AXPress", 30, [.Hide(draft)])] }) } {
         let p = Person {}
@@ -978,7 +1193,7 @@ test "a menu over the window doesn't make anything go away" {
     let says_so = Script { does: [on(more, "AXPress", 30, [.Open(more, true), .Show(menu), .Window(5, 101)])] }
     provide { std.sys.Clock.Test, Live(f, says_so) } {
         let p = Person {}
-        assert p.say("press {More} expect no \"Draft\"")?.starts_with("Unclear: `press #1` was sent, and #1 is open. \"Draft\" isn't in sight, but I can't tell whether it's gone.")
+        assert p.say("press {More} expect no \"Draft\"")?.starts_with("Sent: `press #1`, and #1 is open. \"Draft\" isn't in sight, but I can't tell whether it's gone.")
     }
 }
 
@@ -991,13 +1206,13 @@ test "a field has to hold the text, and what's expected has to happen as well" {
     let refuses = Script { does: [on(amount, "AXValue", 20, [.Say(amount, "1"), .Say(error, "Invalid amount")])] }
     provide { std.sys.Clock.Test, Live(f, refuses) } {
         let p = Person {}
-        assert p.say("set {Amount} \"5\" expect \"Invalid amount\"")?.starts_with("Unclear: `set #1 \"5\"` was sent, but #1 says \"1\". \"Invalid amount\" ")
+        assert p.say("set {Amount} \"5\" expect \"Invalid amount\"")?.starts_with("Sent: `set #1 \"5\"`, but #1 says \"1\". \"Invalid amount\" ")
     }
     // It takes it, but the total stays what it was.
     provide { std.sys.Clock.Test, Live(f, Script {}) } {
         let p = Person {}
-        assert p.say("set {Amount} \"5\" expect \"Total: 50\"")?.starts_with("Unclear: `set #1 \"5\"` was sent, and #1 says \"5\". \"Total: 50\" hasn't turned up.")
-        assert p.say("set {Amount} \"6\" expect no \"Total: 10\"")?.starts_with("Unclear: `set #1 \"6\"` was sent, and #1 says \"6\". \"Total: 10\" is still there.")
+        assert p.say("set {Amount} \"5\" expect \"Total: 50\"")?.starts_with("Sent: `set #1 \"5\"`, and #1 says \"5\". \"Total: 50\" hasn't turned up.")
+        assert p.say("set {Amount} \"6\" expect no \"Total: 10\"")?.starts_with("Sent: `set #1 \"6\"`, and #1 says \"6\". \"Total: 10\" is still there.")
     }
     provide { std.sys.Clock.Test, Live(f, Script { does: [on(amount, "AXValue", 20, [.Say(total, "Total: 50")])] }) } {
         let p = Person {}
@@ -1011,7 +1226,7 @@ test "a field has to hold the text, and what's expected has to happen as well" {
     f.text(other, "Saved today")
     provide { std.sys.Clock.Test, Live(f, Script { does: [on(amount, "AXValue", 20, [.Hide(page), .Show(other)])] }) } {
         let p = Person {}
-        assert p.say("set {Amount} \"5\" expect \"today\"")?.starts_with("Unclear: `set #1 \"5\"` was sent, and #1 says \"5\". \"today\" is there, but I can't tell whether it's new.")
+        assert p.say("set {Amount} \"5\" expect \"today\"")?.starts_with("Sent: `set #1 \"5\"`, and #1 says \"5\". \"today\" is there, but I can't tell whether it's new.")
     }
     // A password field can't tell. So it stays unclear, and there's no need to wait.
     let login = using("Log in")
@@ -1022,7 +1237,7 @@ test "a field has to hold the text, and what's expected has to happen as well" {
         let p = Person {}
         p.look()?
         let start = ms()
-        assert p.tell("set {Password} \"secret\" expect \"Strong\"", false)?.starts_with("Unclear: `set #1 \"secret\"` was sent. A password field doesn't say what's in it. \"Strong\" appeared.")
+        assert p.tell("set {Password} \"secret\" expect \"Strong\"", false)?.starts_with("Sent: `set #1 \"secret\"`. A password field doesn't say what's in it. \"Strong\" appeared.")
         assert ms() - start < 200
     }
 }
@@ -1037,7 +1252,7 @@ test "a field can give back another line end, or another kind of space" {
         let note = f.field(1, "Note", "Draft")
         provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [on(note, "AXValue", 0, [.Say(note, gives.clone())])] }) } {
             let p = Person {}
-            assert p.say("set {Note} ${quote(told)}")?.starts_with(if worked { "Worked: #1 " } else { "Unclear: " })
+            assert p.say("set {Note} ${quote(told)}")?.starts_with(if worked { "Worked: #1 " } else { "Sent: " })
         }
         // And if it says so already, nothing has to be sent.
         f.say(note, gives.clone())
@@ -1059,13 +1274,13 @@ test "a page can make paragraphs of a text" {
         let gives_back = Script { does: [on(note, "AXValue", 0, [.Say(note, gives.clone())])] }
         provide { std.sys.Clock.Test, Live(f.clone(), gives_back.clone()) } {
             let p = Person {}
-            assert p.say("set {Note} ${quote(told)}")?.starts_with(if worked { "Worked: #1 " } else { "Unclear: " })
+            assert p.say("set {Note} ${quote(told)}")?.starts_with(if worked { "Worked: #1 " } else { "Sent: " })
         }
         // If it said so before, that only shows that nothing has changed.
         f.say(note, gives.clone())
         provide { std.sys.Clock.Test, Live(f.clone(), gives_back) } {
             let p = Person {}
-            assert p.say("set {Note} ${quote(told)}")?.starts_with("Unclear: ")
+            assert p.say("set {Note} ${quote(told)}")?.starts_with("Sent: ")
         }
         // TextEdit takes away the line end that was there.
         provide { std.sys.Clock.Test, Live(f, Script {}) } {
@@ -1087,7 +1302,7 @@ test "all of a long text has to be the same" {
         provide { std.sys.Clock.Test, Live(f, script) } {
             let p = Person {}
             let said = p.say("set {Note} ${quote(told)}")?
-            if takes { assert said == "Worked: #1 says ${quoted(told, MOST_NAME)}." } else { assert said.starts_with("Unclear: ") }
+            if takes { assert said == "Worked: #1 says ${quoted(told, MOST_NAME)}." } else { assert said.starts_with("Sent: ") }
             // Once it's the same, nothing has to be sent.
             if takes { assert p.say("set {Note} ${quote(told)}")? == "Not sent: #1 already says that." }
         }
@@ -1106,10 +1321,10 @@ test "what comes into sight in a long text can have been there" {
         provide { std.sys.Clock.Test, Live(f, Script { does: [scrolls] }) } {
             let p = Person {}
             let said = p.say("press {Find next} expect \"Bob\"")?
-            assert said == if long { "Unclear: `press #1` was sent. \"Bob\" is there, but I can't tell whether it's new. Only a long text has changed since, or shows another part of itself." } else { "Worked: \"Bob\" appeared." }
+            assert said == if long { "Sent: `press #1`. \"Bob\" is there, but I can't tell whether it's new. Only a long text has changed since, or shows another part of itself." } else { "Worked: \"Bob\" appeared." }
             p.look()?
             let missing = if long { "isn't in sight, but I can't tell whether it has turned up. Nothing in sight has changed since." } else { "hasn't turned up. Nothing has changed in the window since." }
-            assert p.tell("press {Find next} expect \"Cleo\"", true)? == "Unclear: `press #1` was sent. \"Cleo\" $missing"
+            assert p.tell("press {Find next} expect \"Cleo\"", true)? == "Sent: `press #1`. \"Cleo\" $missing"
         }
     }
 }
@@ -1142,7 +1357,7 @@ test "a long text that's made anew when it scrolls isn't new" {
         }
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(find, "AXPress", 20, [.Hide(first), .Show(second)])] }) } {
             let p = Person {}
-            assert p.say("press {Find next} $expect")? == "Unclear: `press #1` was sent. $says Only a long text has changed since, or shows another part of itself."
+            assert p.say("press {Find next} $expect")? == "Sent: `press #1`. $says Only a long text has changed since, or shows another part of itself."
         }
     }
 }
@@ -1179,13 +1394,13 @@ test "some combo boxes take no text, and others show suggestions for it" {
         provide { std.sys.Clock.Test, Live(f.clone(), Script {}) } {
             let p = Person {}
             let said = p.say("press {Ticket}")?
-            assert said.starts_with(if can_press { "Unclear: `press #1` was sent." } else { "Not sent: #1 needs a real click" })
+            assert said.starts_with(if can_press { "Sent: `press #1`." } else { "Not sent: #1 needs a real click" })
         }
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(ticket, "AXValue", 0, [.Say(ticket, "Round trip")])] }) } {
             let p = Person {}
             let said = p.say("set {Ticket} \"One way\"")?
             let how = if can_press { "Press it, and then the one you want." } else { "It needs a real click, and I can't click yet." }
-            if chromium { assert said == "Not sent: #1 takes no text, only one of its choices. $how" } else { assert said.starts_with("Unclear: ") }
+            if chromium { assert said == "Not sent: #1 takes no text, only one of its choices. $how" } else { assert said.starts_with("Sent: ") }
         }
     }
     // Suggestions for something else don't count, nor what comes up once the person has touched anything.
@@ -1204,7 +1419,10 @@ test "some combo boxes take no text, and others show suggestions for it" {
             let script = Script { does: [on(from, "AXValue", 300, move shows)], touch: if touched > 0 { .Some((touched, .Key)) } else { .None } }
             provide { std.sys.Clock.Test, Live(f, script) } {
                 let p = Person {}
-                assert p.say("set {From} \"Paris\"")? == "Worked: #1 says \"Paris\".${if more && other != "elsewhere" { " It shows suggestions, and may only count once one is picked." } else { "" }}"
+                let said = p.say("set {From} \"Paris\"")?
+                // What counts is what the field says in the end.
+                if other.is_empty() && says == "Rome" { assert said.starts_with("Sent: `set #1 \"Paris\"`, but #1 says \"Rome\".") }
+                else { assert said == "Worked: #1 says \"Paris\".${if more && other != "elsewhere" { " It shows suggestions, and may only count once one is picked." } else { "" }}" }
             }
         }
     }
@@ -1229,7 +1447,7 @@ test "a text on a page in Safari has to be clicked" {
             for name in ["bug", "wish"] {
                 let p = Person {}
                 let said = p.say("press {$name}")?
-                if chromium { assert said.starts_with("Unclear: `press #") } else { assert said.starts_with("Not sent: #") && said.ends_with(" needs a real click, and I can't click yet.") }
+                if chromium { assert said.starts_with("Sent: `press #") } else { assert said.starts_with("Not sent: #") && said.ends_with(" needs a real click, and I can't click yet.") }
             }
         }
     }
@@ -1272,7 +1490,7 @@ test "pressing a row shows something else next to it" {
         provide { std.sys.Clock.Test, Live(f, Script { does: [switches.clone()] }) } {
             let p = Person {}
             let said = p.say("press {Bob} expect $expect")?
-            assert said.starts_with("Unclear: `press #3` was sent, and #3 is selected. ") && said.contains(why)
+            assert said.starts_with("Sent: `press #3`, and #3 is selected. ") && said.contains(why)
         }
     }
 }
@@ -1289,7 +1507,7 @@ test "that a button is open says nothing about a message that comes into sight" 
     provide { std.sys.Clock.Test, Live(f, Script { does: [scrolls] }) } {
         let p = Person {}
         let said = p.say("press {More} expect \"Hi Ada\"")?
-        assert said.starts_with("Unclear: `press #4` was sent, and #4 is open. \"Hi Ada\" is there, but I can't tell whether it's new.")
+        assert said.starts_with("Sent: `press #4`, and #4 is open. \"Hi Ada\" is there, but I can't tell whether it's new.")
     }
 }
 
@@ -1354,8 +1572,8 @@ test "a choice can be called without the dots at its end" {
         ("Small", "Other...", "Worked: #2 says \"Other…\".")
         // The exact name comes first, and a part of one isn't enough.
         ("Other", "Other…", "Worked: #2 says \"Other…\".")
-        ("Other", "other", "Unclear: #2 was pressed, but nothing was chosen. There's more than one \"other\" in its menu.")
-        ("Small", "Oth", "Unclear: #2 was pressed, but nothing was chosen. There's no \"Oth\" in its menu.")
+        ("Other", "other", "Not sent: #2 was pressed, but nothing was chosen. There's more than one \"other\" in its menu.")
+        ("Small", "Oth", "Not sent: #2 was pressed, but nothing was chosen. There's no \"Oth\" in its menu.")
     ] {
         let f = with_popup()
         f.els[SMALL.to_u64()].node.title = small.clone()
@@ -1372,7 +1590,7 @@ test "a choice can be called without the dots at its end" {
     f.say(SIZE, "Other…")
     provide { std.sys.Clock.Test, Live(f, Script { does: [opens(40)] }) } {
         let p = Person {}
-        assert p.say("set {Size} \"Other\"")? == "Unclear: #2 was pressed, but nothing was chosen. It already says \"Other…\"."
+        assert p.say("set {Size} \"Other\"")? == "Not sent: #2 was pressed, but nothing was chosen. It already says \"Other…\"."
         assert Stage.log() == ["AXPress Size"]
     }
 }
@@ -1398,35 +1616,22 @@ test "nothing is chosen if the menu or anything else isn't what it should be" {
     for c in cases {
         provide { std.sys.Clock.Test, Live(with_popup(), Script { does: c.0.clone() }) } {
             let p = Person {}
-            assert p.say("set {Size} \"Large\"")? == "Unclear: #2 was pressed, but nothing was chosen. ${c.1}"
+            assert p.say("set {Size} \"Large\"")? == "Not sent: #2 was pressed, but nothing was chosen. ${c.1}"
             assert Stage.log() == ["AXPress Size"]
         }
     }
     provide { std.sys.Clock.Test, Live(with_popup(), Script { does: [opens(40)], touch: .Some((20, .Click)) }) } {
         let p = Person {}
-        assert p.say("set {Size} \"Large\"")? == "Unclear: #2 was pressed, but nothing was chosen. Stopped, because you clicked."
+        assert p.say("set {Size} \"Large\"")? == "Not sent: #2 was pressed, but nothing was chosen. Stopped, because you clicked."
     }
 }
 
-test "picking a choice is a press like any other" {
-    let f = with_popup()
-    f.els[LARGE.to_u64()].node.title = "Send"
-    f.pressable(1, "AXButton", "Send")
+test "picking a choice again does no harm, so it doesn't ask" {
     // It picks, and the popup doesn't show it.
-    provide { std.sys.Clock.Test, Live(f, Script { does: [opens(40), on(LARGE, "AXPress", 20, [.Hide(MENU), .Close(5)])] }) } {
+    provide { std.sys.Clock.Test, Live(with_popup(), Script { does: [opens(40), on(LARGE, "AXPress", 20, [.Hide(MENU), .Close(5)])] }) } {
         let p = Person {}
-        assert p.say("press {Send}")?.starts_with("Unclear: ")
-        let ask = "I can't tell whether \"Send\" worked. Press it again?"
-        assert p.say("set {Size} \"Send\"")? == ask
-        // Another choice is fine, and so is opening the popup again after that.
-        assert p.say("set {Size} \"Huge\"")? == "Unclear: #2 was pressed, but nothing was chosen. There's no \"Huge\" in its menu."
-        Stage.change(.Hide(MENU))
-        Stage.change(.Close(5))
-        p.look()?
-        assert p.tell("set {Size} \"Send\"", true)? == "Unclear: `set #2 \"Send\"` was sent, but #2 says \"Medium\"."
-        assert p.say("set {Size} \"Send\"")? == ask
-        assert p.say("press {Send}")? == ask
-        assert Stage.log() == ["AXPress Send", "AXPress Size", "AXPress Size", "AXPress Send"]
+        for _ in 0..2 { assert p.say("set {Size} \"Large\"")? == "Sent: `set #2 \"Large\"`, but #2 says \"Medium\". Nothing has changed in the window since." }
+        assert Stage.log() == ["AXPress Size", "AXPress Large", "AXPress Size", "AXPress Large"]
     }
 }
 
@@ -1463,7 +1668,7 @@ test "a list in a row has to stay in that row" {
         rows.push(row)
         tools.push(buttons)
     }
-    for (moves, said) in [(true, "Not sent: #2 isn't in the same row any more."), (false, "Unclear: `press #2` was sent.")] {
+    for (moves, said) in [(true, "Not sent: #2 isn't in the same row any more."), (false, "Sent: `press #2`.")] {
         provide { std.sys.Clock.Test, Live(f, Script {}) } {
             let p = Person {}
             p.look()?
@@ -1481,14 +1686,14 @@ test "a browser's guess doesn't count" {
         let yes = on(BOX, "AXPress", late, [.Focus(BOX)])
         provide { std.sys.Clock.Test, Live(page_in(true), Script { does: [guess.clone(), no] }) } {
             let p = Person {}
-            assert p.say("set {Gift wrap} on")? == "Unclear: `set #1 on` was sent, but #1 is off."
+            assert p.say("set {Gift wrap} on")? == "Sent: `set #1 on`, but #1 is off. Nothing has changed in the window since."
         }
         provide { std.sys.Clock.Test, Live(page_in(true), Script { does: [guess.clone(), yes] }) } {
             let p = Person {}
             p.look()?
             let start = ms()
             assert p.tell("set {Gift wrap} on", false)? == "Worked: #1 is on."
-            assert ms() - start >= late && ms() - start < late + 150
+            assert ms() - start >= late && ms() - start < late + 300
         }
     }
     // If it has the focus already, or never gets it, there's no telling whether the page has
@@ -1500,19 +1705,24 @@ test "a browser's guess doesn't count" {
             let p = Person {}
             p.look()?
             let start = ms()
-            assert p.tell("set {Gift wrap} on", false)? == "Unclear: `set #1 on` was sent, and #1 is on, but the page hasn't confirmed it."
+            assert p.tell("set {Gift wrap} on", false)?.starts_with("Sent: `set #1 on`, and #1 is on, but the page hasn't confirmed it.")
             if f.els[BOX.to_u64()].node.focused { assert ms() - start < 400 }
             Stage.change(.Turn(BOX, 0.0))
-            assert p.say("press {Gift wrap}")?.starts_with("Unclear: `press #1` was sent, and #1 is on")
+            assert p.say("press {Gift wrap}")?.starts_with("Sent: `press #1`, and #1 is on")
             assert Stage.log().len() == 2
         }
+    }
+    // What it says a moment later still counts.
+    provide { std.sys.Clock.Test, Live(has_it, Script { does: [guess.clone(), on(BOX, "AXPress", 300, [.Turn(BOX, 0.0)])] }) } {
+        let p = Person {}
+        assert p.say("set {Gift wrap} on")?.starts_with("Sent: `set #1 on`, but #1 is off.")
     }
     // What's expected can turn up for another reason, before the page has answered.
     let wrapped = on(BOX, "AXPress", 100, [.Say(FOR, "Wrapped")])
     let refuses = on(BOX, "AXPress", 700, [.Turn(BOX, 0.0), .Focus(BOX)])
     provide { std.sys.Clock.Test, Live(page_in(true), Script { does: [guess.clone(), wrapped.clone(), refuses] }) } {
         let p = Person {}
-        assert p.say("set {Gift wrap} on expect \"Wrapped\"")?.starts_with("Unclear: `set #1 on` was sent, but #1 is off. \"Wrapped\" appeared. ")
+        assert p.say("set {Gift wrap} on expect \"Wrapped\"")?.starts_with("Sent: `set #1 on`, but #1 is off. \"Wrapped\" appeared. ")
     }
     provide { std.sys.Clock.Test, Live(page_in(true), Script { does: [guess.clone(), wrapped.clone(), on(BOX, "AXPress", 700, [.Focus(BOX)])] }) } {
         let p = Person {}
@@ -1524,9 +1734,9 @@ test "a browser's guess doesn't count" {
         p.look()?
         let start = ms()
         assert p.tell("set {Gift wrap} on expect \"Wrapped\"", false)?
-            .starts_with("Unclear: `set #1 on` was sent, and #1 is on, but the page hasn't confirmed it. \"Wrapped\" appeared. ")
-        assert ms() - start < 200
-        assert p.say("press {Gift wrap} expect no \"Wrapped\"")?.starts_with("Unclear: ")
+            .starts_with("Sent: `set #1 on`, and #1 is on, but the page hasn't confirmed it. \"Wrapped\" appeared. ")
+        assert ms() - start < 300
+        assert p.say("press {Gift wrap} expect no \"Wrapped\"")?.starts_with("Sent: ")
     }
     // If it doesn't say whether it has the focus, we couldn't tell later whether that's new.
     provide { std.sys.Clock.Test, Live(has_it, Script { does: [guess.clone()], mum: 30 }) } {
@@ -1540,7 +1750,7 @@ test "a browser's guess doesn't count" {
         p.look()?
         let start = ms()
         assert p.tell("set {Gift wrap} on", false)? == "Worked: #1 is on."
-        assert ms() - start < 50
+        assert ms() - start < 150
     }
 }
 
@@ -1570,7 +1780,7 @@ test "what's around a page in a browser is the browser's own" {
                 Stage.change(c.0)
                 let why = if browser { c.2 } else { c.3 }
                 let said = p.tell("press ${c.1}", false)?
-                if why.is_empty() { assert said.starts_with("Unclear: `press ") } else { assert said == "Not sent: $why" }
+                if why.is_empty() { assert said.starts_with("Sent: `press ") } else { assert said == "Not sent: $why" }
             }
         }
     }
@@ -1622,13 +1832,13 @@ test "a page gives the focus after the call was answered, and only then shows so
         let switches = on(NOTE, "AXFocused", 203, [.Say(FOR, "For Bob")])
         provide { std.sys.Clock.Test, Live(page_in(chromium), Script { page: .Some(200), does: [switches] }) } {
             let p = Person {}
-            assert p.say("set {Note} \"Hi Ada\"")? == "Unclear: #3 got the focus, but the text wasn't sent. \"For Ada\" says \"For Bob\" now."
+            assert p.say("set {Note} \"Hi Ada\"")? == "Not sent: #3 got the focus, but the text wasn't sent. \"For Ada\" says \"For Bob\" now."
             // Now it has the focus, so there's only one thing to send.
             assert p.say("set {Note} \"Hi Bob\"")? == "Worked: #3 says \"Hi Bob\"."
             assert Stage.log() == ["AXFocused Note", "AXValue Note = Hi Bob"]
         }
     }
-    for c in [(1400u64, "Worked: #3 says \"Hi Ada\"."), (60_000, "Unclear: #3 didn't get the focus, so the text wasn't sent.")] {
+    for c in [(1400u64, "Worked: #3 says \"Hi Ada\"."), (60_000, "Not sent: #3 didn't get the focus, so the text wasn't sent.")] {
         provide { std.sys.Clock.Test, Live(page_in(true), Script { page: .Some(c.0) }) } {
             let p = Person {}
             assert p.say("set {Note} \"Hi Ada\"")? == c.1
@@ -1657,9 +1867,9 @@ test "it says why a text doesn't count" {
     f.text(dialog, "Replace it?")
     provide { std.sys.Clock.Test, Live(f, Script { does: [on(name, "AXValue", 20, [.Say(error, "Enter a longer name")])] }) } {
         let p = Person {}
-        assert p.say("press {Save} expect \"Saved\"")? == "Unclear: `press #1` was sent. \"Saved\" hasn't turned up. Nothing has changed in the window since."
-        assert p.tell("press {Save} expect no \"Saved\"", true)? == "Unclear: `press #1` was sent. \"Saved\" wasn't there before, either. Nothing has changed in the window since."
-        assert p.say("set {Name} \"Al\" expect no \"Enter a\"")?.starts_with("Unclear: `set #2 \"Al\"` was sent, and #2 says \"Al\". \"Enter a\" is still there. New since then: ")
+        assert p.say("press {Save} expect \"Saved\"")? == "Sent: `press #1`. \"Saved\" hasn't turned up. Nothing has changed in the window since."
+        assert p.tell("press {Save} expect no \"Saved\"", true)? == "Sent: `press #1`. \"Saved\" wasn't there before, either. Nothing has changed in the window since."
+        assert p.say("set {Name} \"Al\" expect no \"Enter a\"")?.starts_with("Sent: `set #2 \"Al\"`, and #2 says \"Al\". \"Enter a\" is still there. New since then: ")
         assert p.say("set {Name} \"Alexandra\" expect \"longer\"")?.contains(" and #2 says \"Alexandra\". \"longer\" was there before, too.")
     }
 }
@@ -1668,11 +1878,11 @@ test "what can't be read isn't gone, and wasn't new before" {
     for muted in [true, false] {
         // The group can't be read any more once this has been pressed, or it couldn't be before.
         for (expect, told) in [
-            ("", "You didn't say what to expect, so I can't tell whether it worked.")
-            (" expect \"Tea\"", if muted { "\"Tea\" isn't in sight, but I can't tell whether it has turned up." } else { "\"Tea\" is there, but I can't tell whether it's new." })
-            (" expect \"Milk\"", if muted { "\"Milk\" isn't in sight, but I can't tell whether it has turned up." } else { "\"Milk\" hasn't turned up." })
-            (" expect no \"Tea\"", if muted { "\"Tea\" isn't in sight, but I can't tell whether it's gone." } else { "\"Tea\" is still there." })
-            (" expect no \"Milk\"", if muted { "\"Milk\" wasn't there before, either." } else { "\"Milk\" isn't in sight, and I can't tell whether it was there before." })
+            ("", "")
+            (" expect \"Tea\"", if muted { "\"Tea\" isn't in sight, but I can't tell whether it has turned up. " } else { "\"Tea\" is there, but I can't tell whether it's new. " })
+            (" expect \"Milk\"", if muted { "\"Milk\" isn't in sight, but I can't tell whether it has turned up. " } else { "\"Milk\" hasn't turned up. " })
+            (" expect no \"Tea\"", if muted { "\"Tea\" isn't in sight, but I can't tell whether it's gone. " } else { "\"Tea\" is still there. " })
+            (" expect no \"Milk\"", if muted { "\"Milk\" wasn't there before, either. " } else { "\"Milk\" isn't in sight, and I can't tell whether it was there before. " })
         ] {
             let f = using("Order")
             let save = f.pressable(1, "AXButton", "Save")
@@ -1683,7 +1893,7 @@ test "what can't be read isn't gone, and wasn't new before" {
             provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 10, [.Mute(list, muted), .Say(status, "Saved")])] }) } {
                 let p = Person {}
                 let rest = if muted { "New since then: text \"Saved\"." } else { "Gone: text \"Draft\"." }
-                assert p.say("press {Save}$expect")? == "Unclear: `press #1` was sent. $told I can't read all of the window. $rest"
+                assert p.say("press {Save}$expect")? == "Sent: `press #1`. ${told}I can't read all of the window. $rest"
             }
         }
     }
@@ -1694,7 +1904,7 @@ test "what can't be read isn't gone, and wasn't new before" {
     f.text(list, "Tea")
     provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 10, [.Mute(list, true)]), on(save, "AXPress", 500, [.Mute(list, false)])] }) } {
         let p = Person {}
-        assert p.say("press {Save}")?.ends_with("so I can't tell whether it worked. Nothing has changed in the window since.")
+        assert p.say("press {Save}")?.ends_with("Nothing has changed in the window since.")
     }
 }
 
@@ -1708,12 +1918,12 @@ priv fn settings(then: Change) -> (Fake, Script) {
 }
 
 test "an app that hangs or quits doesn't pass for one in which nothing happens" {
-    for c in [(Change.Freeze(60_000), "is not responding", 5000u64), (Change.Restart, "has quit", 100u64)] {
+    for c in [(Change.Freeze(60_000), "is not responding", 10_000u64), (Change.Restart, "has quit", 100u64)] {
         let s = settings(c.0)
         provide { std.sys.Clock.Test, Live(s.0, s.1) } {
             let p = Person {}
             let start = ms()
-            assert p.say("press {Save} expect \"Saved\"")? == "Unclear: `press #2` was sent. Notes ${c.1}."
+            assert p.say("press {Save} expect \"Saved\"")? == "Sent: `press #2`. Notes ${c.1}."
             // Nothing comes from an app that has quit, so there's no need to wait.
             assert (ms() - start) / c.2 <= 1
         }
@@ -1721,7 +1931,7 @@ test "an app that hangs or quits doesn't pass for one in which nothing happens" 
     let s = settings(.Freeze(60_000))
     provide { std.sys.Clock.Test, Live(s.0, s.1) } {
         let p = Person {}
-        assert p.say("set {Sync} on")? == "Unclear: `set #1 on` was sent, but #1 doesn't answer."
+        assert p.say("set {Sync} on")? == "Sent: `set #1 on`, but #1 doesn't answer. Notes is not responding."
     }
 }
 

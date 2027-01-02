@@ -33,8 +33,7 @@ import sys
 import time
 
 BUSY = re.compile(r"Stopped, because I couldn't tell any more whether you touch anything\.|"
-                  r"^Not sent: .* doesn't answer\.|"
-                  r"^Unclear: .* got the focus, but the text wasn't sent\. .* doesn't answer\.", re.M)
+                  r"^Not sent: .* doesn't answer\.", re.M)
 
 
 def now():
@@ -129,7 +128,7 @@ class Act:
             if opened:
                 # Nobody was asked the first time.
                 out = (out[0].split("\n")[-1], *out[1:])
-            if not BUSY.search(out[0]) or "had already been sent" in out[0]:
+            if not BUSY.search(out[0]) or re.search("^Sent: ", out[0], re.M):
                 break
             self.busy += 1
             others = self.choices()
@@ -189,7 +188,10 @@ class Act:
         for number, name in names.items():
             said = re.sub(re.escape(number) + r"\b", lambda _: "{" + name + "}", said)
         to_call = re.search(r"command to call ([\d.]+) ms", rest)
-        return asked + said, known, float(took[1]) if took else None, float(to_call[1]) if to_call else None
+        # It waits until the window has been quiet for a moment before it says anything.
+        to_list = re.search(r"outcome to list (\d+) ms", rest)
+        known -= int(to_list[1]) / 1000 if to_list else 0
+        return asked + said, known, *(float(m[1]) if m else None for m in (took, to_call, to_list))
 
 
 def fits(said, wanted):
@@ -228,17 +230,18 @@ def steps(program, pid, log, file, kind, *more):
 
 
 def times(program, pid, log, name, count, *commands):
-    act, call, known, app = Act(program, pid, log), [], [], []
+    act, call, known, app, quiet = Act(program, pid, log), [], [], [], []
     for i in range(int(count)):
-        said, at, took, to_call = act.say(commands[i % len(commands)])
+        said, at, took, to_call, to_list = act.say(commands[i % len(commands)])
         effects = act.effects()
         if not said.startswith("Worked") or "But the list" in said or not effects:
             sys.exit(f"{name}: {said}, and the app noticed {effects}")
         call.append(to_call)
         known.append(took)
+        quiet.append(to_list)
         # What we need after the app has done it is ours, and the rest is the app's.
         app.append(max(0, took - (at - float(effects[-1][0])) * 1000))
-    for what, all in (("command to call", call), ("call to outcome", known), ("of that, the app", app)):
+    for what, all in (("command to call", call), ("call to outcome", known), ("of that, the app", app), ("outcome to list", quiet)):
         all = sorted(all)
         print(f"{name:20} {what:17} median {all[len(all) // 2]:5.1f}, p95 {all[int(len(all) * 0.95)]:5.1f}, slowest {all[-1]:5.1f} ms")
 
