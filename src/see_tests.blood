@@ -539,9 +539,25 @@ test "a text box that nobody can change is a text" {
     let old = f.valued(1, "AXTextArea", "Old note", words("Bye"))
     f.els[old.to_u64()].can = []
     f.els[old.to_u64()].node.disabled = true
+    f.text(1, "Essay")
+    let essay = f.valued(1, "AXTextArea", "Essay", words("0123456789 and so on"))
+    f.els[essay.to_u64()].can = []
+    f.els[essay.to_u64()].node.characters = .Some(1_234_567)
     provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
-        assert listed()? == "#1 text \"From Ada to Bob\"\n#2 text box \"Note\" = \"Hi\"\n#3 text box \"Old note\" = \"Bye\" · disabled\n"
-        assert ask_again(top)?.node.role == "AXStaticText"
+        assert listed()? == """
+            #1 text "From Ada to Bob"
+            #2 text box "Note" = "Hi"
+            #3 text box "Old note" = "Bye" · disabled
+            #4 text "Essay" = "56789 " · 1,234,567 characters
+
+            """
+        assert ask_again(top)?.fixed && !ask_again(note)?.fixed
+    }
+    // A terminal says the same about its window, and takes keys.
+    for (h, line) in [(top, "#1 text box with no name = \"From Ada to Bob\" · focused\n"), (essay, "text box \"Essay\" = \"56789 \" · 1,234,567 characters · focused\n")] {
+        let used = f.clone()
+        used.els[h.to_u64()].node.focused = true
+        provide { std.sys.Clock.Test, Ax.Fake(used) } { assert listed()?.contains(line) }
     }
     // If it doesn't say whether it can be changed, nothing is certain.
     f.els[top.to_u64()].secret = ["AXEditableAncestor"]

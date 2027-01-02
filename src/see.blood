@@ -122,6 +122,8 @@ pub struct Seen {
     chosen: Vec<u32> = []
     /// It wasn't the same in the look right before this one.
     moving: bool = false
+    /// It says it's a text box, but nobody can change what's in it.
+    fixed: bool = false
 }
 
 /// The things inside an element, one after the other. Of a long list, we may only know a
@@ -603,7 +605,7 @@ priv fn noted<T>(mut w: Walk, move answer: Result<T, AxError>) -> Option<T> fail
 priv fn keep(mut w: Walk, h: u32, at: At, move node: Node) needs { Ax } fails { Full } {
     if w.seen.len() >= w.limits.elements { fail Full {} }
     let value = noted(mut w, try value_of(h, node))? ?? .Unknown
-    if noted(mut w, try is_only_shown(h, node))? == .Some(true) { node.role = "AXStaticText" }
+    let fixed = noted(mut w, try is_fixed(h, node))? ?? false
     let range: Option<Range> = .None
     if node.role == "AXSlider" {
         let low = noted(mut w, try Ax.number(h, c"AXMinValue"))? ?? .None
@@ -618,7 +620,7 @@ priv fn keep(mut w: Walk, h: u32, at: At, move node: Node) needs { Ax } fails { 
     let address = if node.role == "AXWebArea" { noted(mut w, try Ax.address(h))? ?? "" } else { "" }
     let chosen: Vec<u32> = []
     if selection(node, at.in_page) is .Some(name) { chosen = noted(mut w, try Ax.list(h, name, 0, PAGE))? ?? [] }
-    w.seen.push(Seen { handle: h, parent: at.parent, node, value, range, closed, alone, address, chosen })
+    w.seen.push(Seen { handle: h, parent: at.parent, node, value, range, closed, alone, address, chosen, fixed })
 }
 
 /// What a list calls its selected entries. Most lists on a page are only there to be read.
@@ -635,13 +637,14 @@ pub fn selection(n: Node, in_page: bool) -> Option<std.ffi.CStr> {
 pub fn ask_again(h: u32) -> Seen needs { Ax } fails { AxError } {
     let node = Ax.read(h)?
     let value = value_of(h, node)?
-    if is_only_shown(h, node)? { node.role = "AXStaticText" }
-    Seen { handle: h, parent: 0, node, value }
+    let fixed = is_fixed(h, node)?
+    Seen { handle: h, parent: 0, node, value, fixed }
 }
 
-/// Whether it says it's a text box, and nobody can change what's in it, like the top of an email.
-/// On a page, something that can be edited may not say so itself.
-priv fn is_only_shown(h: u32, n: Node) -> bool needs { Ax } fails { AxError } {
+/// Whether it says it's a text box, and nobody can change what's in it, like the top of an email. So
+/// does a terminal, though it takes keys. On a page, something that can be edited may not say so
+/// itself.
+priv fn is_fixed(h: u32, n: Node) -> bool needs { Ax } fails { AxError } {
     n.role == "AXTextArea" && !n.disabled && !Ax.settable(h, c"AXValue")? && Ax.get(h, c"AXEditableAncestor")?.is_none()
 }
 

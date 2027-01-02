@@ -112,11 +112,14 @@ priv fn side(look: Look, wanted: str, in_fields: bool, later: bool) -> Side {
 /// Whether an element says this by itself, either in a field or anywhere else.
 priv fn says(s: Seen, wanted: str, in_fields: bool) -> bool {
     let value = tidy(text_of(s))
-    if is_field(s.node) { return if in_fields { has_part(value, wanted) } else { has_part(name_of(s), wanted) } }
+    if is_field(s) { return if in_fields { has_part(value, wanted) } else { has_part(name_of(s), wanted) } }
     !in_fields && (has_part(name_of(s), wanted) || has_part(value, wanted))
 }
 
-priv fn is_field(n: Node) -> bool { n.role is "AXTextField" | "AXTextArea" | "AXComboBox" }
+priv fn is_field(s: Seen) -> bool { s.node.role is "AXTextField" | "AXTextArea" | "AXComboBox" && !s.fixed }
+
+/// Whether a look has only a part of what it says. Later, that can be another part.
+pub fn is_excerpt(s: Seen) -> bool { (s.node.characters ?? 0) > LONG || text_of(s).utf16_count() > LONG }
 
 /// How many of these places are element `i` or inside it.
 priv fn count_in(l: Look, places: Vec<u64>, i: u64) -> u64 {
@@ -971,6 +974,6 @@ priv fn joined(words: [str]) -> str { std.text.join([w.clone() for w in words if
 /// What's typed in a field doesn't count, because it's still the same field.
 priv fn own_words(s: Seen) -> str {
     let name = name_of(s)
-    let value = if s.node.role == "AXStaticText" || is_field(s.node) { "" } else { tidy(text_of(s)) }
+    let value = if s.node.role == "AXStaticText" || is_field(s) { "" } else { tidy(text_of(s)) }
     if name.is_empty() || value.is_empty() { "$name$value" } else { "$name: $value" }
 }
