@@ -3,8 +3,8 @@ namespace bloodrive
 /// How long an app may take to come to the front, and how long it then gets to notice that.
 priv const FRONT_MS: u64 = 500
 priv const REST_MS: u64 = 60
-/// How long what was typed may take to arrive, how often to look for it, and how long the caret has to
-/// stand still if it isn't where it should be.
+/// How long what was typed may take to arrive, how often to look for it, and how long a field has to stand
+/// still if that isn't all of it.
 priv const TYPED_MS: u64 = 1500
 priv const LOOK_MS: u64 = 10
 priv const STILL_MS: u64 = 200
@@ -14,10 +14,12 @@ priv const COMPLETE_MS: u64 = 100
 /// Where these keys are on every keyboard.
 priv const RETURN_KEY: u32 = 36
 priv const DELETE_KEY: u32 = 117
+priv const DOWN_KEY: u32 = 125
+priv const COMMAND: u64 = 1 << 20
 
-/// The text that was typed, and where the caret was before that.
+/// The text that was typed. Before that, the field had it so many times, and so many characters.
 @derive(Eq)
-pub struct Typing { text: str, from: u64 }
+pub struct Typing { text: str, times: u64, was: u64 }
 
 /// Decides how to type something or to press a key, or why that can't be done. Both go to what has the
 /// focus in the list.
@@ -61,9 +63,9 @@ priv fn use_keyboard(shown: Look, p: Plan, c: Command, run: u32, before: Before)
         }
         .Type(text) => {
             take_keyboard(shown, p.to, FRONT_MS)?
-            let from = caret(h)
+            let goal = typed_goal(p.kind, h, text)
             let call = type_out(shown, run, h, text)?
-            watch(shown, Plan { goal: typed_at(p.kind, text, from), ..p.clone() }, c, run, call, before, false)
+            watch(shown, Plan { goal, ..p.clone() }, c, run, call, before, false)
         }
         .TypeOver(text) | .TypeOn(text) => {
             if !has_focus(h) { if stopped(Hands.set_flag(run, h, c"AXFocused", true)) is .Some(why) { fail Refused { why: stop_words(why) } } }
@@ -72,18 +74,24 @@ priv fn use_keyboard(shown: Look, p: Plan, c: Command, run: u32, before: Before)
                 let call = type_over(shown, p, run, h, text)?
                 return watch(shown, p, c, run, call, before, false)
             }
-            let from = to_end(shown, p, run, h)?
+            to_end(shown, p, run, h)?
+            let goal = typed_goal(p.kind, h, text)
             let call = type_out(shown, run, h, text)?
-            watch(shown, Plan { goal: typed_at(p.kind, text, .Some(from)), ..p.clone() }, c, run, call, before, false)
+            watch(shown, Plan { goal, ..p.clone() }, c, run, call, before, false)
         }
         _ => fail Refused { why: "That doesn't need the keyboard." }
     }
 }
 
-/// What has to come of typing into such a field: the text at this place. A password field can't tell.
-priv fn typed_at(kind: str, text: str, from: Option<u64>) -> Goal {
-    let at = from ?? return .Nothing
-    if kind is "field" | "search field" | "text box" | "combo box" { .Typed(Typing { text: as_typed(text), from: at }) } else { .Nothing }
+/// What has to come of typing into such a field. A password field can't tell.
+priv fn typed_goal(kind: str, h: u32, text: str) -> Goal needs { Ax } {
+    if kind is "field" | "search field" | "text box" | "combo box" && content(h).is_some() { .Typed(typing(h, text)) } else { .Nothing }
+}
+
+/// What's going to be typed into field `h`.
+priv fn typing(h: u32, text: str) -> Typing needs { Ax } {
+    let typed = as_typed(text)
+    Typing { times: times_in(as_typed(content(h) ?? ""), typed), was: length_of(h) ?? 0, text: typed }
 }
 
 /// Brings the window to the front, unless it's there already.
@@ -161,15 +169,15 @@ priv fn misplaced(look: Look, to: Option<u32>) -> Option<str> needs { Ax } {
 }
 
 /// Types a text to element `h`, and returns the last call. A line break is the Return key, and in a chat,
-/// that sends the message. So after each one, it goes on only if the field has a new line now.
+/// that sends the message. So after each one, it goes on only if the field has one more line now.
 priv fn type_out(look: Look, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
-    let all = std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
+    let all = with_line_ends(text)
     let total = all.char_count()
     let typed: u64 = 0
     let last: u32 = 0
     let lines = all.split("\n")
-    let at = caret(h)
     for n in 0..lines.len() {
+        let line = typing(h, lines[n])
         for part in split_up(lines[n]) {
             if typed > 0 { still_there(look, h, typed, total)? }
             for piece in part {
@@ -181,15 +189,14 @@ priv fn type_out(look: Look, run: u32, h: u32, text: str) -> u32 needs { Ax, Han
         }
         if n + 1 == lines.len() { break }
         // All of the line has to be there before the next key, or we couldn't tell what that one did.
-        if !lines[n].is_empty() { at = moved_from(h, at, lines[n].utf16_count()) }
+        if !lines[n].is_empty() { line.arrive(h, line.was + lines[n].utf16_count()) }
         if typed > 0 { still_there(look, h, typed, total)? }
+        let before = content(h)
         last = Hands.key(run, RETURN_KEY, 0)
         if stopped(last) is .Some(why) { fail cut_off(typed, total, stop_words(why)) }
         typed += 1
         if typed == total { break }
-        let now = moved_from(h, at, 1)
-        if !is_new_line(h, at, now) { fail cut_off(typed, total, "After the line break, I see no new line in the field, so I stopped.") }
-        at = now
+        if !has_new_line(h, before ?? "") { fail cut_off(typed, total, "After the line break, I see no new line in the field, so I stopped.") }
     }
     last
 }
@@ -203,28 +210,41 @@ priv fn cut_off(typed: u64, total: u64, why: str) -> Refused {
     Refused { why: if typed == 0 { why.clone() } else { "$typed of $total characters were typed. $why" } }
 }
 
-/// Replaces all that's in field `h`.
-priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+/// Replaces all that's in field `h`. A line break at the end is the Return key.
+priv fn type_over(look: Look, p: Plan, run: u32, h: u32, whole: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    let text = with_line_ends(whole)
+    let sends = text.ends_with("\n")
+    if sends { text = text[..text.len() - 1].clone() }
     let all = Span { from: 0, count: length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." } }
     if all.count > 0 && !select(look, run, h, all)? { fail Refused { why: "I couldn't select what's in ${p.label}." } }
+    let t = typing(h, text)
     let last = if text.is_empty() { Hands.key(run, DELETE_KEY, 0) } else { type_out(look, run, h, text)? }
     if stopped(last) is .Some(why) { fail Refused { why: stop_words(why) } }
-    if text.is_empty() { return last }
-    // A browser completes an address, and what it has added is selected then.
-    let _ = moved_from(h, .Some(0), text.utf16_count())
-    std.time.sleep(std.time.millis(COMPLETE_MS.to_i64()))
-    Ax.budget(CHECK_MS)
-    if (selected(h) ?? return last).count > 0 && misplaced(look, .Some(h)).is_none() { last = Hands.key(run, DELETE_KEY, 0) }
+    if !text.is_empty() {
+        // A browser completes an address, and what it has added is selected then.
+        t.arrive(h, text.utf16_count())
+        std.time.sleep(std.time.millis(COMPLETE_MS.to_i64()))
+        Ax.budget(CHECK_MS)
+        let added = selected(h) ?? Span { from: 0, count: 0 }
+        if added.count > 0 && misplaced(look, .Some(h)).is_none() { last = Hands.key(run, DELETE_KEY, 0) }
+    }
+    if !sends { return last }
+    let (typed, total) = (text.char_count(), text.char_count() + 1)
+    still_there(look, h, typed, total)?
+    last = Hands.key(run, RETURN_KEY, 0)
+    if stopped(last) is .Some(why) { fail cut_off(typed, total, stop_words(why)) }
     last
 }
 
-/// Puts the caret at the end of what's in field `h`, and returns that place.
-priv fn to_end(look: Look, p: Plan, run: u32, h: u32) -> u64 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+/// Puts the caret at the end of what's in field `h`.
+priv fn to_end(look: Look, p: Plan, run: u32, h: u32) needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    // Pages count the characters between two paragraphs in several ways. There, cmd+down always gets there.
+    if p.pins.in_page && p.kind == "text box" {
+        if stopped(Hands.key(run, DOWN_KEY, COMMAND)) is .Some(why) { fail Refused { why: stop_words(why) } }
+        return
+    }
     let end = length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." }
-    // Safari says that an empty box on a page has a line break.
-    if end == 1 && (Ax.text(h, Span { from: 0, count: 1 }) ?? "") == "\n" { if caret(h) is .Some(at) { return at } }
     if !select(look, run, h, Span { from: end, count: 0 })? { fail Refused { why: "I couldn't get to the end of what's in ${p.label}." } }
-    end
 }
 
 /// Selects a part of the text in field `h`, and returns whether it is now.
@@ -253,36 +273,55 @@ priv fn selected(h: u32) -> Option<Span> needs { Ax } { Ax.range(h, c"AXSelected
 /// Where the next character goes. `.None` if the field doesn't say.
 priv fn caret(h: u32) -> Option<u64> needs { Ax } { .Some(selected(h)?.from) }
 
-/// Waits until the caret is `by` further than it was, because all that was typed has arrived then. Or until
-/// it stands still somewhere else: macOS makes one dash of two, and a page two line ends of one. `.None` if
-/// it doesn't move, or if the field doesn't say.
-priv fn moved_from(h: u32, was: Option<u64>, by: u64) -> Option<u64> needs { Ax, std.sys.Clock } {
-    let before = was?
+/// What's in a field. `.None` if it doesn't say.
+priv fn content(h: u32) -> Option<str> needs { Ax } {
+    match try Ax.value(h) { .Ok(.Text { text, .. }) => .Some(text.clone()), .Ok(.None) => .Some(""), _ => .None }
+}
+
+/// Waits until all that was typed has arrived in field `h`. A password field only tells by its number of
+/// characters, which is `goal` then. If macOS has corrected a word, it's enough that nothing changes any more.
+priv fn Typing.arrive(t: Typing, h: u32, goal: u64) needs { Ax, std.sys.Clock } {
     let timer = std.time.Timer.start()
     Ax.budget(TYPED_MS)
-    let (last, since) = (before, 0u64)
+    let (last, since) = (t.was, 0u64)
     while timer.elapsed_ms() < TYPED_MS {
-        let now = caret(h)?
-        if now == before + by { return .Some(now) }
+        let now = length_of(h) ?? return
+        if now == goal || t.has_arrived(h) { return }
         if now != last { last = now; since = timer.elapsed_ms() }
-        if now != before && timer.elapsed_ms() - since >= STILL_MS { return .Some(now) }
+        if now != t.was && timer.elapsed_ms() - since >= STILL_MS { return }
         std.time.sleep(std.time.millis(LOOK_MS.to_i64()))
     }
-    .None
 }
 
-/// Whether there's a line break between these two places.
-priv fn is_new_line(h: u32, from: Option<u64>, to: Option<u64>) -> bool needs { Ax } {
-    let a = from ?? return false
-    let b = to ?? return false
-    b > a && as_typed(Ax.text(h, Span { from: a, count: b - a }) ?? "").starts_with("\n")
+/// Waits for the new line that the Return key makes in a field that said `before`. If that has sent a
+/// message instead, its text has gone. An empty box can still have a line end, or say what it's for.
+priv fn has_new_line(h: u32, before: str) -> bool needs { Ax, std.sys.Clock } {
+    let old = plain_text(before)
+    let kept = last_words(old)
+    let timer = std.time.Timer.start()
+    Ax.budget(TYPED_MS)
+    while timer.elapsed_ms() < TYPED_MS {
+        let now = plain_text(content(h) ?? return false)
+        if times_in(now, "\n") > times_in(old, "\n") && now.contains(kept) { return true }
+        if now.len() < old.len() && !now.contains(kept) { return false }
+        std.time.sleep(std.time.millis(LOOK_MS.to_i64()))
+    }
+    false
 }
 
-/// Whether what was typed is in the field, between where the caret was and where it is now.
-pub fn Typing.has_arrived(t: Typing, h: u32) -> bool needs { Ax } {
-    let at = caret(h) ?? return false
-    at > t.from && as_typed(Ax.text(h, Span { from: t.from, count: at - t.from }) ?? "") == t.text
+/// The last line with anything in it. macOS may still correct its last word, so that's left out if there
+/// are others.
+priv fn last_words(text: str) -> str {
+    let out = ""
+    for line in text.split("\n") { if !line.is_empty() { out = line.clone() } }
+    let words = out.split(" ")
+    if words.len() < 2 { out } else { std.text.join(words[..words.len() - 1].to_vec(), " ") }
 }
+
+priv fn times_in(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+/// Whether what was typed is in the field now.
+pub fn Typing.has_arrived(t: Typing, h: u32) -> bool needs { Ax } { times_in(as_typed(content(h) ?? return false), t.text) > t.times }
 
 /// A text the way a field may have it after it was typed. macOS makes nicer quotes, dashes and dots, and
 /// pages can have more than one line end between two paragraphs.

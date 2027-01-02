@@ -49,6 +49,9 @@ Sent: `type "123456"`, but {Code} says "123". New since then: field "Code" = "12
 > type {Letter} ", Ada"
 Worked: {Letter} says "Ciao, Ada".
 ~ typed Letter = Ciao, Ada
+> type {Mail} "\n\nSee you\nBob"
+Worked: {Mail} says "Hi Ada,\nthanks!\n\nSee you\nBob".
+~ typed Mail = Hi Ada,\nthanks!\n\nSee you\nBob
 
 # A shortcut, and the same one again.
 > key cmd+s

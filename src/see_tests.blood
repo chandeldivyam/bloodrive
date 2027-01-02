@@ -1592,7 +1592,7 @@ test "a field that's in none of the windows is listed while it has the focus" {
     f.els[name.to_u64()].node.role = "AXUnknown"
     provide { std.sys.Clock.Test, Ax.Fake(f) } {
         let l = see(0, Limits {})?
-        assert l.focus == .Some(name) && !l.has(name)
+        assert l.focus == .Some(name) && !l.seen.any({ s => s.handle == name })
     }
     let g = app_with("Documents")
     let to = g.field(1, "To", "")
@@ -1601,6 +1601,6 @@ test "a field that's in none of the windows is listed while it has the focus" {
     g.shown = [OnScreen { number: 1, frame: Rect { width: 800.0, height: 600.0 } }, OnScreen { number: 2, frame: Rect { width: 300.0, height: 200.0 } }]
     provide { std.sys.Clock.Test, Ax.Fake(g) } {
         let l = see(0, Limits {})?
-        assert l.front == .Sheet && l.focus == .Some(to) && !l.has(to)
+        assert l.front == .Sheet && l.focus == .Some(to) && !l.seen.any({ s => s.handle == to })
     }
 }
