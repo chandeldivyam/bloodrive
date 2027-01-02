@@ -25,39 +25,13 @@ sleep 2
 curl -sS --max-time 5 "imaps://imap.bloodrive.test/INBOX" --user ada:secret -X "STATUS INBOX (MESSAGES)"
 
 open -a Mail; p=$(pid Mail); sleep 8
-go account "$p" <<'EOF'
-press {choose from a list.}
-wait 3
-press {Other Mail Account…}
-wait 1
-press {Continue}
-wait 3
-EOF
-tree account "$p"
-go details "$p" <<'EOF'
-set {Name:} "Ada"
-set {Name} "Ada"
-set {Full Name} "Ada"
-set {Email Address:} "ada@bloodrive.test"
-set {Email Address} "ada@bloodrive.test"
-set {Password:} "secret"
-set {Password} "secret"
-press {Sign In}
-wait 12
-EOF
-tree details "$p"
-go server "$p" <<'EOF'
-set {User Name:} "ada"
-set {Incoming Mail Server:} "imap.bloodrive.test"
-set {Outgoing Mail Server:} "smtp.bloodrive.test"
-press {Sign In}
-wait 12
-press {Done}
-wait 4
+/usr/bin/python3 mailbox/setup.py .build/bloodrive "$p" "$out/setup" 2>&1 | tee "$out/setup.txt"
+tree setup "$p"
+go new "$p" <<'EOF'
 key cmd+n
 wait 3
 EOF
-tree server "$p"
+tree new "$p"
 go letter "$p" <<'EOF'
 type "eve@bloodrive.test"
 key tab
