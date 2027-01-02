@@ -10,7 +10,9 @@ b=$(./scripts/bootstrap.sh)
 BLOOD_TOOLCHAIN=local "$b" build bloodrive.main -o .build/new || exit 1
 cp scripts/hands.old.m mac/hands.m
 BLOOD_TOOLCHAIN=local "$b" build bloodrive.main -o .build/old || exit 1
-/usr/bin/python3 scripts/act.py serve "$out/web.log" > "$out/web.port" & sleep 1
+/usr/bin/python3 scripts/act.py serve "$out/web.log" > "$out/web.port" &
+for _ in $(seq 100); do [ -s "$out/web.port" ] && break; sleep 0.1; done
+echo "the page is at port $(cat "$out/web.port")"
 address=http://127.0.0.1:$(cat "$out/web.port")
 chrome() { "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --guest --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir="$out/$1" "$address/$2" > /dev/null 2>&1 & p=$!; sleep 6; }
 for build in old new; do
