@@ -1,0 +1,26 @@
+namespace bloodrive
+
+test "options" {
+    assert parse_args(["see"]) == .Some(Options {})
+    // A given app is read at once, because nobody has to switch to it.
+    assert parse_args(["see", "--pid", "42"]) == .Some(Options { delay: 0, pid: 42 })
+    assert parse_args(["see", "--pid", "42", "--delay", "5", "--times", "20"]) == .Some(Options { delay: 5, pid: 42, times: 20 })
+}
+
+test "the first look is timed apart from the others" {
+    assert report([12.0], 0, 0) == "first look 12 ms"
+    let took: Vec<f64> = [80.0]
+    for i in 1..=20 { took.push(i.to_f64()) }
+    assert report(took, 0, 0) == "first look 80 ms, then 20 more: median 11, p95 20, slowest 20 ms"
+    assert report(took, 2, 1) == "first look 80 ms, then 20 more (2 unlike the first, 1 incomplete): median 11, p95 20, slowest 20 ms"
+}
+
+test "options that make no sense are refused" {
+    assert parse_args(["see", "--pid", "0"]) == .None
+    assert parse_args(["see", "--pid", "99999999999"]) == .None
+    assert parse_args(["see", "--delay", "61"]) == .None
+    assert parse_args(["see", "--times", "0"]) == .None
+    assert parse_args(["see", "--nope", "1"]) == .None
+    assert parse_args(["see", "--pid"]) == .None
+    assert parse_args(["observe"]) == .None
+}

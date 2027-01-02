@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Order form</title>
+<!-- One of each kind of field. What should show has to fit in 500 points. -->
+<style>
+  body { font: 13px/18px system-ui; margin: 8px; height: 3000px }
+  h1 { font-size: 15px; margin: 0 }
+  p, fieldset { margin: 3px 0 }
+  textarea { height: 34px }
+  details, summary { height: 18px }
+  .edit { border: 1px solid; width: 200px }
+  .far { position: absolute; top: 2500px }
+</style>
+<h1>Order</h1>
+<p>Fill <b>this</b> in, and <a href="#help">read the <i>help</i> page</a> if you get stuck.</p>
+<p><label>Name <input value="Ada"></label> <label>Password <input type="password" value="hunter2"></label></p>
+<p><input type="search" aria-label="Search orders" placeholder="Search"> <input placeholder="Coupon code"></p>
+<p><label>Email <input type="email" value="ada@" aria-describedby="wrong"></label> <span id="wrong" role="alert">Enter a full address</span></p>
+<fieldset><legend>Shipping</legend>
+  <label><input type="checkbox" checked> Gift wrap</label> <label><input type="checkbox"> Insurance</label>
+  <label>Size <select><option>Small<option selected>Medium<option>Large</select></label>
+  <label><input type="radio" name="speed" checked> Standard</label> <label><input type="radio" name="speed"> Express</label>
+</fieldset>
+<p><label>Level <input type="range" min="0" max="10" value="3"></label> <span role="switch" aria-checked="true" aria-label="Wi-Fi" tabindex="0">on</span></p>
+<p><label>Toppings <select multiple size="3"><option selected>Cheese<option>Olives<option>Basil</select></label></p>
+<p><label>Notes <textarea>Dear Ada,
+thank you.</textarea></label></p>
+<div class="edit" contenteditable="true" role="textbox" aria-label="Reply">Hello <b>there</b></div>
+<details><summary>More filters</summary>hidden until it's opened</details>
+<p><label>Upload <progress value="30" max="100"></progress></label> <button>Submit order</button> <button disabled>Cancel order</button>
+  <button aria-label="Close panel">×</button> <button title="Refresh list"><svg width="12" height="12"></svg></button></p>
+<p><span role="button" tabindex="0">Custom button</span> <span onclick="1">Plain clickable text</span></p>
+<p class="far">Far below the fold</p>
+<p hidden>Hidden text</p>

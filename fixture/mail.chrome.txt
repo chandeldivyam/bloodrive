@@ -1,0 +1,51 @@
+group "Formatting"
+  toggle "Bold" · on
+  button "Undo" · disabled
+  popup "Insert" · open
+  menu "Insert"
+    menu item "Image"
+    menu item "Show ruler" · on
+outline "Mailboxes"
+  row "Inbox · 12" · open · selected
+    row "Receipts"
+  row "Archive" · closed
+table "Messages"
+  row "– · From · Subject"
+  row "checkbox · Ada" · selected
+    checkbox "Select" · on
+    link "Lunch on Friday?"
+  row "checkbox · Grace"
+    checkbox "Select" · off
+    link "Report"
+tab "Primary" · selected
+tab "Social"
+combo box "To" = "gr" · open
+list "Contacts"
+  option "Ada Lovelace"
+  option "Grace Hopper" · selected
+text "Overview"
+text "Activity"
+link "A heading that is a link"
+link "Blue bicycle $120 Save"
+  button "Save"
+text "Packed"
+link "Track it"
+text "Channel 1"
+text "Channel 2"
+text "Channel 3"
+text "Channel 4"
+more below
+link "Thread 1"
+link "Thread 2"
+link "Thread 3"
+link "Thread 4"
+more below
+group "Payment"
+  field "Card number" = "4242"
+group "Advert"
+  button "Learn more"
+text "The last line"
+dialog "Delete message?"
+  text "This can't be undone."
+  button "Cancel"
+  button "Delete"

@@ -1,0 +1,21 @@
+namespace bloodrive
+
+test "inert keeps text on one line and cuts it" {
+    assert inert("a\"b\\c", 10) == "a\\\"b\\\\c"
+    assert inert("one\ntwo\tthree\r", 20) == "one\\ntwo\\tthree\\u{d}"
+    assert inert("héllo there", 4) == "héll…"
+    assert inert("\u{1b}[2J", 9) == "\\u{1b}[2J"
+}
+
+test "what nobody can see is left out, unless a word or an emoji needs it" {
+    assert inert("\u{200e}0\u{202e}\u{e0041}", 1) == "0"
+    assert tidy(" \u{200b}Two\n words\u{feff} ") == "Two words"
+    assert inert("👩\u{200d}💻", 9) == "👩\u{200d}💻"
+}
+
+test "numbers read well" {
+    assert grouped(0) == "0" && grouped(999) == "999"
+    assert grouped(1000) == "1,000" && grouped(1_234_567) == "1,234,567"
+    assert plain(0.0) == "0" && plain(2.0) == "2" && plain(99.999) == "100"
+    assert plain(0.5) == "0.5" && plain(0.333) == "0.33" && plain(-1.25) == "-1.25"
+}

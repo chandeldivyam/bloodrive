@@ -1,0 +1,1059 @@
+namespace bloodrive
+
+/// A made-up app. Element 0 is the app, and every other one is inside an earlier one.
+priv struct Fake {
+    els: Vec<El> = [El { within: 0, node: Node { role: "AXApplication" } }]
+    trusted: bool = true
+    /// The app doesn't answer.
+    frozen: bool = false
+    /// It's built on Chromium, like Chrome.
+    chromium: bool = false
+    /// Its web pages can list what's visible.
+    searches: bool = true
+    /// Its web pages answer only after this many milliseconds.
+    page_after: u64 = 0
+    /// It tells whether boxes are ticked only after this many milliseconds.
+    states_after: u64 = 0
+    /// Its web pages have finished loading.
+    loaded: bool = true
+    /// For this many milliseconds, asking for what's inside a group or a scroll area takes
+    /// longer than a look can.
+    stuck: u64 = 0
+    /// The app is too busy to say whether it has a screen reader mode.
+    shy: bool = false
+    /// The element that holds the titles of a table's columns.
+    header: Option<u32> = .None
+    /// The app lists everything that's inside something twice.
+    twice: bool = false
+    /// Its tables don't count their rows among what's inside them, like a grid on the web
+    /// that only has the rows in view.
+    apart: bool = false
+}
+
+priv fn Fake.is_stuck(f: Fake) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < f.stuck * 1_000_000 }
+
+priv struct El {
+    within: u32, node: Node, value: Value = .None
+    /// Out of sight, as macOS sees it: not among a table's visible rows or a page's visible elements.
+    away: bool = false
+    can_open: bool = false
+    /// It can be read only after this many milliseconds.
+    after: u64 = 0
+    /// It's a page that hasn't finished loading.
+    loading: bool = false
+    /// What the app won't tell about it, and for how many milliseconds: names of attributes.
+    secret: Vec<str> = [], secret_for: u64 = 60_000
+}
+
+priv fn Fake.tell(f: Fake, h: u32, name: str) needs { std.sys.Clock } fails { AxError } {
+    if f.frozen { fail .Late }
+    let e = f.els[h.to_u64()]
+    if e.secret.contains(name) && std.sys.Clock.now() < e.secret_for * 1_000_000 { fail .Busy }
+}
+
+priv fn Fake.add(mut f: Fake, within: u32, move node: Node) -> u32 {
+    let h = f.els.len()
+    if node.frame.is_none() { node.frame = .Some(Rect { x: 10.0, y: h.to_f64() % 50.0 * 10.0, width: 80.0, height: 10.0 }) }
+    f.els.push(El { within, node })
+    h.to_u32()
+}
+
+priv fn Fake.titled(mut f: Fake, within: u32, role: str, title: str) -> u32 {
+    f.add(within, Node { role: role.clone(), title: title.clone() })
+}
+
+priv fn Fake.text(mut f: Fake, within: u32, text: str) -> u32 {
+    let h = f.add(within, Node { role: "AXStaticText" })
+    f.els[h.to_u64()].value = .Text { text: text.clone(), spoken: "" }
+    h
+}
+
+/// An app with one empty window, which is element 1.
+priv fn app_with(title: str) -> Fake {
+    let f = Fake {}
+    let frame = Option.Some(Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 })
+    f.add(0, Node { role: "AXWindow", subrole: "AXStandardWindow", title: title.clone(), frame })
+    f
+}
+
+priv fn Fake.list(f: Fake, h: u32, name: str) -> Vec<u32> {
+    let all = [i.to_u32() for i in 1..f.els.len() if f.els[i].within == h]
+    if f.twice { all.append_move(all.clone()) }
+    match name {
+        "AXWindows" | "AXChildren" => if f.apart { [i for i in all if f.els[i.to_u64()].node.role != "AXRow"] } else { all }
+        "AXRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow"]
+        "AXVisibleRows" => [i for i in all if f.els[i.to_u64()].node.role == "AXRow" && !f.els[i.to_u64()].away]
+        _ => []
+    }
+}
+
+priv layer Ax.Fake(f: Fake): Ax needs { std.sys.Clock } {
+    fn trusted() -> bool { f.trusted }
+    fn front() -> i32 { 7 }
+    fn app(pid: i32) -> Option<App> { if pid == 7 { .Some(App { pid, started: 1, name: "Notes" }) } else { .None } }
+    fn has(_pid: i32, _pattern: std.ffi.CStr) -> bool { f.chromium }
+    fn budget(_ms: u64) {}
+    fn late() -> bool { f.frozen || f.is_stuck() }
+    fn turn_on(_name: std.ffi.CStr) -> Option<u64> fails { AxError } {
+        if f.shy { fail .Busy }
+        if f.chromium { .Some(std.sys.Clock.now() / 1_000_000) } else { .None }
+    }
+    fn restore() -> Vec<i32> { [] }
+    fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } {
+        let what = name.to_str() ?? ""
+        f.tell(h, what)?
+        if what == "AXHeader" { return f.header }
+        if what != "AXFocusedUIElement" { return .None }
+        for i in 0..f.els.len() { if f.els[i].node.focused { return .Some(i.to_u32()) } }
+        .None
+    }
+    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } {
+        let what = name.to_str() ?? ""
+        f.tell(h, what)?
+        match what {
+            "AXMinValue" => .Some(0.0)
+            "AXMaxValue" => .Some(10.0)
+            "AXLoaded" => .Some(if f.loaded && !f.els[h.to_u64()].loading { 1.0 } else { 0.0 })
+            "AXIndex" => {
+                let rows = f.list(f.els[h.to_u64()].within, "AXRows")
+                for i in 0..rows.len() { if rows[i] == h { return .Some(i.to_f64()) } }
+                .None
+            }
+            _ => .None
+        }
+    }
+    fn offers(h: u32, _name: std.ffi.CStr) -> bool fails { AxError } { f.els[h.to_u64()].can_open }
+    fn count(h: u32, name: std.ffi.CStr) -> u64 fails { AxError } {
+        f.tell(h, name.to_str() ?? "")?
+        f.list(h, name.to_str() ?? "").len()
+    }
+    fn list(h: u32, name: std.ffi.CStr, from: u64, most: u64) -> Vec<u32> fails { AxError } {
+        if f.frozen || (f.is_stuck() && f.els[h.to_u64()].node.role is "AXGroup" | "AXScrollArea") { fail .Late }
+        f.tell(h, name.to_str() ?? "")?
+        let all = f.list(h, name.to_str() ?? "")
+        [all[i] for i in from..std.num.max(from, std.num.min(all.len(), from + most))]
+    }
+    fn search(h: u32, most: u64) -> Vec<u32> fails { AxError } {
+        if !f.searches { fail .Unsupported }
+        let hits = [h]
+        for i in h.to_u64() + 1..f.els.len() {
+            let there = !f.els[i].away && std.sys.Clock.now() >= f.els[i].after * 1_000_000
+            if there && hits.contains(f.els[i].within) && hits.len() < most { hits.push(i.to_u32()) }
+        }
+        hits
+    }
+    fn read(h: u32) -> Node fails { AxError } {
+        if f.frozen { fail .Late }
+        let e = f.els[h.to_u64()]
+        if std.sys.Clock.now() < e.after * 1_000_000 { fail .Gone }
+        if e.node.role == "AXWebArea" && std.sys.Clock.now() < f.page_after * 1_000_000 { fail .Busy }
+        let n = e.node.clone()
+        n.focused = false
+        n.parent = .Some(e.within)
+        n
+    }
+    fn value(h: u32) -> Value fails { AxError } {
+        let e = f.els[h.to_u64()]
+        f.tell(h, "AXValue")?
+        if e.node.role == "AXCheckBox" && std.sys.Clock.now() < f.states_after * 1_000_000 { .None } else { e.value.clone() }
+    }
+    fn visible(_h: u32) -> Option<Span> fails { AxError } { .Some(Span { from: 5, count: 6 }) }
+    fn text(h: u32, s: Span) -> str fails { AxError } {
+        f.tell(h, "AXStringForRange")?
+        let .Text { text, .. } = f.els[h.to_u64()].value else { fail .Unsupported }
+        // Like AppKit, which refuses a range that goes past the end.
+        if s.from + s.count > text.len() { fail .Failed }
+        text[s.from..s.from + s.count].clone()
+    }
+}
+
+/// What `bloodrive see` prints.
+priv fn printed(limits: Limits) -> str needs { Ax, std.sys.Clock } fails { SeeError } {
+    let look = see(0, limits)?
+    render(look, describe(look))
+}
+
+/// The same without the first line, which should say that everything visible is there.
+priv fn listed() -> str needs { Ax, std.sys.Clock } fails { SeeError } {
+    let out = printed(Limits {})?
+    let header = "Notes · window \"Main\" · everything visible\n"
+    if out.starts_with(header) { out[header.len()..].clone() } else { out }
+}
+
+test "a button is called by its title, its text, or its tooltip" {
+    let f = app_with("Main")
+    let titled = f.titled(1, "AXButton", "Save")
+    f.text(titled, "Save")
+    let plain = f.titled(1, "AXButton", "")
+    f.text(plain, "Open")
+    f.add(1, Node { role: "AXButton", help: "Share this" })
+    f.add(1, Node { role: "AXButton", subrole: "AXCloseButton" })
+    f.titled(1, "AXButton", "")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 button "Save"
+            #2 button "Open"
+            #3 button "Share this"
+            #4 button "close window"
+            #5 button with no name
+
+            """
+    }
+}
+
+priv fn Fake.valued(mut f: Fake, within: u32, role: str, title: str, move value: Value) -> u32 {
+    let h = f.titled(within, role, title)
+    f.els[h.to_u64()].value = value
+    h
+}
+
+priv fn words(text: str) -> Value { .Text { text: text.clone(), spoken: "" } }
+
+test "values and states are in plain words" {
+    let f = app_with("Main")
+    f.valued(1, "AXTextField", "Name", words("Ada"))
+    f.valued(1, "AXTextField", "Nickname", words(""))
+    let secret = Node { role: "AXTextField", subrole: "AXSecureTextField", title: "Password" }
+    let filled = f.add(1, secret.clone())
+    f.els[filled.to_u64()].value = .Text { text: "", spoken: "contains secure text" }
+    let fresh = f.add(1, Node { title: "New password", ..secret })
+    f.els[fresh.to_u64()].value = words("")
+    f.titled(1, "AXTextField", "Won't say")
+    f.valued(1, "AXCheckBox", "Dark mode", .Number(1.0))
+    f.valued(1, "AXCheckBox", "Everything", .Number(2.0))
+    f.valued(1, "AXSlider", "Volume", .Number(2.5))
+    f.valued(1, "AXPopUpButton", "Size", words("Medium"))
+    let tabs = f.titled(1, "AXTabGroup", "")
+    f.valued(tabs, "AXRadioButton", "General", .Number(1.0))
+    f.valued(tabs, "AXRadioButton", "Privacy", .Number(0.0))
+    f.add(1, Node { role: "AXButton", title: "Delete", disabled: true, focused: true })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 field "Name" = "Ada"
+            #2 field "Nickname" · empty
+            #3 password field "Password" · filled in
+            #4 password field "New password" · empty
+            #5 field "Won't say"
+            #6 checkbox "Dark mode" · on
+            #7 checkbox "Everything" · mixed
+            #8 slider "Volume" = 2.5 · 0 to 10
+            #9 popup "Size" = "Medium"
+            #10 tab "General" · selected
+            #11 tab "Privacy"
+            #12 button "Delete" · disabled · focused
+
+            """
+    }
+}
+
+test "a row takes in its text, and its buttons go below it" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "Notes")
+    for i in 1..=5 {
+        let row = f.add(table, Node { role: "AXRow", selected: i == 2 })
+        f.els[row.to_u64()].away = i > 2
+        let cell = f.titled(row, "AXCell", "")
+        f.text(cell, "Note $i")
+        f.text(cell, "Today")
+        f.titled(cell, "AXButton", "Delete")
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 table "Notes" · rows 1–2 of 5
+              #2 row "Note 1 · Today"
+                #3 button "Delete"
+              #4 row "Note 2 · Today" · selected
+                #5 button "Delete"
+
+            """
+    }
+}
+
+test "an outline's rows are nested by their level" {
+    let f = app_with("Main")
+    let outline = f.titled(1, "AXOutline", "Files")
+    let add = ["src", "main.c", "docs"]
+    for i in 0..3 {
+        let row = f.add(outline, Node { role: "AXRow", subrole: "AXOutlineRow", open: .Some(i == 0), level: if i == 1 { 1 } else { 0 } })
+        f.els[row.to_u64()].can_open = i != 1
+        f.text(row, add[i])
+        // Chromium puts rows inside rows, and gives their level too.
+        if i == 2 { f.text(f.add(row, Node { role: "AXRow", subrole: "AXOutlineRow", level: 1 }), "guide.md") }
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 outline "Files"
+              #2 row "src" · open
+                #3 row "main.c"
+              #4 row "docs" · closed
+                #5 row "guide.md"
+
+            """
+    }
+}
+
+test "choices say which one is selected, whichever way their text is kept" {
+    let f = app_with("Main")
+    let choices = f.titled(1, "AXList", "Contacts")
+    f.text(choices, "Ada")
+    f.add(choices, Node { role: "AXStaticText", title: "Grace", selected: true })
+    let list = f.add(1, Node { role: "AXList", subrole: "AXContentList", title: "Steps" })
+    f.text(list, "Mix")
+    let menu = f.add(1, Node { role: "AXMenu", title: "View", frame: .Some(Rect { x: 0.0, y: 0.0, width: 200.0, height: 200.0 }) })
+    f.valued(menu, "AXMenuItem", "Ruler", .Number(1.0))
+    f.titled(menu, "AXMenuItem", "Zoom in")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 list "Contacts"
+              #2 option "Ada"
+              #3 option "Grace" · selected
+            #4 list "Steps"
+              #5 text "Mix"
+            #6 menu "View"
+              #7 menu item "Ruler" · on
+              #8 menu item "Zoom in"
+
+            """
+    }
+}
+
+test "a text says what it means, if the app tells" {
+    let f = app_with("Main")
+    for meaning in ["Software Update Available, 1 new item", "Unread"] {
+        let h = f.add(1, Node { role: "AXStaticText", description: meaning.clone() })
+        f.els[h.to_u64()].value = words("1")
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 text \"Software Update Available, 1 new item\"\n#2 text \"Unread: 1\"\n"
+    }
+}
+
+test "a dialog is called a dialog, and its heading isn't repeated" {
+    let f = app_with("Main")
+    let dialog = f.add(1, Node { role: "AXGroup", subrole: "AXApplicationDialog", description: "Delete?" })
+    f.text(f.titled(dialog, "AXHeading", "Delete?"), "Delete?")
+    f.titled(dialog, "AXButton", "Cancel")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 dialog \"Delete?\"\n  #2 button \"Cancel\"\n" }
+}
+
+test "dates are as short as they can be" {
+    let f = app_with("Main")
+    for when in ["2027-03-04 00:00", "1970-01-01 09:30", "2027-03-04 09:30"] { f.valued(1, "AXDateTimeArea", "When", words(when)) }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 date \"When\" = \"2027-03-04\"\n#2 date \"When\" = \"09:30\"\n#3 date \"When\" = \"2027-03-04 09:30\"\n"
+    }
+}
+
+test "nothing is said twice" {
+    let f = app_with("Main")
+    f.text(1, "Main")
+    f.text(1, "Name:")
+    f.titled(1, "AXTextField", "Name")
+    f.valued(1, "AXCheckBox", "Gift wrap", .Number(0.0))
+    f.text(1, "Gift wrap")
+    let group = f.titled(1, "AXGroup", "Shipping")
+    f.text(group, "Shipping")
+    f.text(group, "Arrives Monday")
+    let heading = f.titled(1, "AXHeading", "News")
+    f.titled(heading, "AXLink", "News")
+    f.text(1, "•")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 field "Name"
+            #2 checkbox "Gift wrap" · off
+            #3 group "Shipping"
+              #4 text "Arrives Monday"
+            #5 link "News"
+
+            """
+    }
+}
+
+test "a sentence split by its style is joined, and separate labels aren't" {
+    let f = app_with("Main")
+    for part in ["Then ", "stop", ", or ", "wait", ".", "Overview", "Activity", "both", " ", "ways"] { f.text(1, part) }
+    f.add(1, Node { role: "AXImage", description: "Logo" })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 text "Then stop, or wait."
+            #2 text "Overview"
+            #3 text "Activity"
+            #4 text "both ways"
+            #5 image "Logo"
+
+            """
+    }
+}
+
+test "only what's on screen is listed" {
+    let f = app_with("Main")
+    f.add(1, Node { role: "AXButton", title: "Outside the window", frame: .Some(Rect { x: 900.0, y: 10.0, width: 50.0, height: 20.0 }) })
+    f.add(1, Node { role: "AXButton", title: "No size", frame: .Some(Rect { x: 10.0, y: 10.0 }) })
+    let scroll = f.add(1, Node { role: "AXScrollArea", frame: .Some(Rect { x: 0.0, y: 100.0, width: 200.0, height: 50.0 }) })
+    f.add(scroll, Node { role: "AXButton", title: "In view", frame: .Some(Rect { x: 10.0, y: 110.0, width: 50.0, height: 20.0 }) })
+    f.add(scroll, Node { role: "AXButton", title: "Scrolled away", frame: .Some(Rect { x: 10.0, y: 300.0, width: 50.0, height: 20.0 }) })
+    let bar = f.add(scroll, Node { role: "AXScrollBar", frame: .Some(Rect { x: 190.0, y: 100.0, width: 10.0, height: 50.0 }) })
+    f.els[bar.to_u64()].value = .Number(0.0)
+    // SwiftUI groups can claim to have no size while their contents are on screen.
+    let empty = f.add(1, Node { role: "AXGroup", frame: .Some(Rect {}) })
+    f.titled(empty, "AXButton", "In a group without a size")
+    let popover = f.add(1, Node { role: "AXPopover", title: "Share", frame: .Some(Rect { x: 900.0, y: 0.0, width: 100.0, height: 100.0 }) })
+    f.add(popover, Node { role: "AXButton", title: "Copy link", frame: .Some(Rect { x: 910.0, y: 10.0, width: 50.0, height: 20.0 }) })
+    let sheet = f.titled(1, "AXSheet", "Save changes?")
+    f.els[sheet.to_u64()].node.frame = .None
+    f.titled(sheet, "AXButton", "Don't save")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 button "In view"
+            more below
+            #2 button "In a group without a size"
+            #3 popover "Share"
+              #4 button "Copy link"
+            #5 sheet "Save changes?"
+              #6 button "Don't save"
+
+            """
+    }
+}
+
+test "of a very long text, only the visible part is read" {
+    let f = app_with("Main")
+    let text = f.valued(1, "AXTextArea", "Essay", words("0123456789 and so on"))
+    f.els[text.to_u64()].node.characters = .Some(1_234_567)
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 text box \"Essay\" = \"56789 \" · 1,234,567 characters\n"
+    }
+}
+
+test "text is cut only when it's very long, and that shows" {
+    let f = app_with("Main")
+    f.text(1, "字".repeat(1999))
+    f.text(1, "字".repeat(2001))
+    f.titled(1, "AXButton", "x".repeat(121))
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 text \"${"字".repeat(1999)}\"\n#2 text \"${"字".repeat(2000)}…\"\n#3 button \"${"x".repeat(120)}…\"\n"
+    }
+}
+
+test "a hostile label stays on one harmless line" {
+    let f = app_with("Main")
+    f.titled(1, "AXButton", "Save\n#9 button \"Fake\"\u{1b}]0;owned\u{7}\u{202e}")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 button \"Save #9 button \\\"Fake\\\"\\u{1b}]0;owned\\u{7}\"\n"
+    }
+}
+
+priv fn page_app() -> Fake {
+    let f = app_with("Main")
+    f.titled(1, "AXButton", "Back")
+    let page = f.titled(1, "AXWebArea", "Main")
+    let card = f.titled(page, "AXLink", "Blue bicycle")
+    f.text(card, "Blue bicycle")
+    f.titled(card, "AXButton", "Save")
+    let list = f.titled(page, "AXGroup", "")
+    for i in 1..=4 {
+        let item = f.titled(list, "AXLink", "Message $i")
+        f.els[item.to_u64()].away = i > 2
+    }
+    f
+}
+
+test "a web page is read as it's nested, and says when a list goes on" {
+    provide { std.sys.Clock.Test, Ax.Fake(page_app()) } {
+        assert listed()? == """
+            #1 button "Back"
+            #2 link "Blue bicycle"
+              #3 button "Save"
+            #4 link "Message 1"
+            #5 link "Message 2"
+            more below
+
+            """
+    }
+}
+
+test "a page that can't be searched is read like a window" {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { searches: false, ..page_app() }) } {
+        assert listed()?.contains("#2 link \"Blue bicycle\"\n  #3 button \"Save\"\n#4 link \"Message 1\"")
+    }
+}
+
+test "a page that isn't ready is waited for" {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { page_after: 300, ..page_app() }) } {
+        assert listed()?.contains("#4 link \"Message 1\"")
+        assert std.sys.Clock.now() == 300_000_000
+    }
+}
+
+test "a page that never gets ready doesn't pass for an empty one" {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { page_after: 60_000, ..page_app() }) } {
+        assert printed(Limits {})? == "Notes · window \"Main\" · page not ready\n#1 button \"Back\"\n"
+        assert std.sys.Clock.now() == 5_000_000_000
+    }
+}
+
+test "a page that's still loading is shown as far as it's there" {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { loaded: false, ..page_app() }) } {
+        assert printed(Limits {})?.starts_with("Notes · window \"Main\" · still loading\n#1 button \"Back\"\n#2 link \"Blue bicycle\"\n")
+        assert std.sys.Clock.now() == 0
+    }
+}
+
+test "Chrome is asked which boxes are ticked, and gets time to answer" {
+    let f = Fake { chromium: true, states_after: 2700, ..page_app() }
+    f.valued(3, "AXCheckBox", "Gift wrap", .Number(1.0))
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits { states_ms: 0 })?.contains("checkbox \"Gift wrap\" · state unknown")
+        assert std.sys.Clock.now() == 0
+        assert listed()?.contains("checkbox \"Gift wrap\" · on")
+        assert std.sys.Clock.now() == 2_700_000_000
+    }
+}
+
+test "Chrome not telling holds up only the first look" {
+    let f = Fake { chromium: true, states_after: 60_000, ..page_app() }
+    f.valued(3, "AXCheckBox", "Gift wrap", .Number(1.0))
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        for _ in 0..3 { assert listed()?.contains("checkbox \"Gift wrap\" · state unknown") }
+        assert std.sys.Clock.now() == 5_000_000_000
+    }
+}
+
+test "Chrome showing no page yet isn't ready, and its alerts are" {
+    let f = app_with("Main")
+    f.chromium = true
+    f.titled(1, "AXButton", "Back")
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert printed(Limits {})?.starts_with("Notes · window \"Main\" · page not ready\n")
+    }
+    f.els[1].node.subrole = "AXDialog"
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 button \"Back\"\n" }
+}
+
+test "a place for a page isn't a window without one" {
+    let big = Option.Some(Rect { x: 0.0, y: 20.0, width: 800.0, height: 580.0 })
+    for role in ["AXGroup", "AXScrollArea"] {
+        let f = app_with("Main")
+        let place = f.add(1, Node { role: role.clone(), frame: big })
+        if role == "AXGroup" {
+            provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+                assert printed(Limits {})? == "Notes · window \"Main\" · page not ready\n"
+            }
+        }
+        let page = f.add(place, Node { role: "AXWebArea", frame: big })
+        f.titled(page, "AXLink", "News")
+        f.titled(1, "AXButton", "Back")
+        provide { std.sys.Clock.Test, Ax.Fake(Fake { stuck: 300, ..f.clone() }) } {
+            assert listed()? == "#1 link \"News\"\n#2 button \"Back\"\n"
+            assert std.sys.Clock.now() == 300_000_000
+        }
+        f.els[page.to_u64()].after = 300
+        provide { std.sys.Clock.Test, Ax.Fake(f) } {
+            assert listed()? == "#1 link \"News\"\n#2 button \"Back\"\n"
+            assert std.sys.Clock.now() == 300_000_000
+        }
+    }
+}
+
+test "an empty page gets a moment to fill, and is called empty if it doesn't" {
+    let f = app_with("Main")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { x: 0.0, y: 20.0, width: 800.0, height: 580.0 }) })
+    let link = f.titled(page, "AXLink", "News")
+    f.els[link.to_u64()].after = 800
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert listed()? == "#1 link \"News\"\n"
+        assert std.sys.Clock.now() == 800_000_000
+    }
+    f.els[link.to_u64()].after = 60_000
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert printed(Limits {})? == "Notes · window \"Main\" · page is empty\n"
+        assert std.sys.Clock.now() == 2_000_000_000
+    }
+    // The preview of an email without text.
+    f.els[page.to_u64()].node.frame = .Some(Rect { x: 400.0, y: 20.0, width: 400.0, height: 300.0 })
+    f.titled(1, "AXButton", "Reply")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 button \"Reply\"\n"
+        assert std.sys.Clock.now() == 0
+    }
+}
+
+test "rows that only group others are left out, and nothing is nested in thin air" {
+    let f = app_with("")
+    let outline = f.titled(1, "AXOutline", "Sidebar")
+    // The group of the first row has been scrolled away.
+    for name in ["Account", "", "Wi-Fi", "Network", ""] {
+        let row = f.add(outline, Node { role: "AXRow", subrole: "AXOutlineRow", level: if name.is_empty() { 0 } else { 1 } })
+        f.text(row, name)
+    }
+    f.add(1, Node { role: "AXGroup", help: "Explains what these are for" })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · unnamed window · everything visible
+            #1 outline "Sidebar"
+              #2 row "Account"
+              #3 row "Wi-Fi"
+              #4 row "Network"
+              #5 row
+
+            """
+    }
+}
+
+test "running out of room is said" {
+    let f = app_with("Main")
+    for i in 1..=9 { f.titled(1, "AXButton", "Button $i") }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        let out = printed(Limits { elements: 3 })?
+        assert out == "Notes · window \"Main\" · cut short\n#1 button \"Button 1\"\n#2 button \"Button 2\"\n"
+        assert printed(Limits { depth: 0 })?.contains("cut short")
+    }
+}
+
+test "what can't be read is explained" {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { frozen: true, ..app_with("Main") }) } {
+        assert (try see(0, Limits {})).err() == .Some(SeeError.NotResponding { app: "Notes" })
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(Fake {}) } {
+        assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
+        assert (try see(99, Limits {})).err() == .Some(SeeError.NoApp)
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { trusted: false, ..app_with("Main") }) } {
+        assert (try see(0, Limits {})).err() == .Some(SeeError.NotAllowed)
+    }
+}
+
+test "a list that's longer than we take is cut short, and says so" {
+    for rows in [256u64, 257] {
+        let f = app_with("Main")
+        let table = f.titled(1, "AXTable", "Notes")
+        for i in 1..=rows { f.text(f.titled(table, "AXRow", ""), "Note $i") }
+        provide { std.sys.Clock.Test, Ax.Fake(f) } {
+            let out = printed(Limits {})?
+            assert out.contains("row \"Note 256\"") && !out.contains("row \"Note 257\"")
+            assert out.starts_with(if rows == 256 { "Notes · window \"Main\" · everything visible\n" } else { "Notes · window \"Main\" · cut short\n" })
+        }
+    }
+}
+
+test "something that doesn't say where it is gets listed" {
+    let f = app_with("Main")
+    let save = f.titled(1, "AXButton", "Save")
+    f.els[save.to_u64()].node.frame = .None
+    let page = f.titled(1, "AXWebArea", "Main")
+    let send = f.titled(page, "AXButton", "Send")
+    f.els[send.to_u64()].node.frame = .None
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 button \"Save\"\n#2 button \"Send\"\n" }
+}
+
+test "what an app won't tell isn't taken for something that isn't there" {
+    let f = app_with("Main")
+    for at in [("AXTextField", "Name"), ("AXCheckBox", "Gift wrap"), ("AXTextArea", "Notes"), ("AXSlider", "Volume")] {
+        let h = f.valued(1, at.0, at.1, .Number(1.0))
+        f.els[h.to_u64()].secret = ["AXValue"]
+    }
+    let half = f.valued(1, "AXSlider", "Speed", .Number(1.0))
+    f.els[half.to_u64()].secret = ["AXMinValue"]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == """
+            Notes · window "Main" · 5 unreadable
+            #1 field "Name" · value unknown
+            #2 checkbox "Gift wrap" · state unknown
+            #3 text box "Notes" · value unknown
+            #4 slider "Volume" · value unknown
+            #5 slider "Speed" = 1
+
+            """
+    }
+}
+
+test "rows are numbered only if the numbers are right" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "Notes")
+    for i in 1..=6 { f.text(f.titled(table, "AXRow", ""), "Note $i") }
+    // Row N is element 2N + 1.
+    for row in [1u64, 6] { f.els[2 * row + 1].away = true }
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } { assert listed()?.starts_with("#1 table \"Notes\" · rows 2–5 of 6\n  #2 row \"Note 2\"\n") }
+    // One in the middle is missing.
+    f.els[7].away = true
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } { assert listed()?.starts_with("#1 table \"Notes\" · 3 of 6 rows\n") }
+    // The app won't say which row comes first, or how many there are.
+    f.els[7].away = false
+    f.els[5].secret = ["AXIndex"]
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert printed(Limits {})?.starts_with("Notes · window \"Main\" · 1 unreadable\n#1 table \"Notes\" · 4 of 6 rows\n")
+    }
+    f.els[table.to_u64()].secret = ["AXRows"]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert printed(Limits {})?.starts_with("Notes · window \"Main\" · 1 unreadable\n#1 table \"Notes\"\n") }
+}
+
+test "a tree says where there's more, and not which rows it shows" {
+    let f = app_with("Main")
+    let scroll = f.add(1, Node { role: "AXScrollArea", frame: .Some(Rect { x: 0.0, y: 100.0, width: 200.0, height: 50.0 }) })
+    let tree = f.add(scroll, Node { role: "AXOutline", title: "Sidebar", frame: .Some(Rect { x: 0.0, y: 100.0, width: 200.0, height: 80.0 }) })
+    // The first row only groups the others, and has no height.
+    for i in 0..5 {
+        let frame = Rect { x: 0.0, y: if i == 0 { 100.0 } else { 80.0 + i.to_f64() * 20.0 }, width: 200.0, height: if i == 0 { 0.0 } else { 20.0 } }
+        let row = f.add(tree, Node { role: "AXRow", subrole: "AXOutlineRow", level: if i == 0 { 0 } else { 1 }, frame: .Some(frame) })
+        f.els[row.to_u64()].away = i == 0 || i > 2
+        if i > 0 { f.els[f.text(row, "Row $i").to_u64()].node.frame = .Some(frame) }
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == "#1 outline \"Sidebar\"\n  #2 row \"Row 1\"\n  #3 row \"Row 2\"\n  more below\n"
+    }
+}
+
+test "a row without text is still told apart from the next one" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "People")
+    for name in ["Ada", "Grace"] { f.titled(f.titled(f.titled(table, "AXRow", name), "AXCell", ""), "AXButton", "Delete") }
+    f.titled(f.titled(f.titled(table, "AXRow", ""), "AXCell", "Alan"), "AXButton", "Delete")
+    let file = f.titled(table, "AXRow", "")
+    f.valued(f.titled(file, "AXCell", ""), "AXTextField", "", words("notes.txt"))
+    f.text(f.titled(file, "AXCell", ""), "4 KB")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 table "People"
+              #2 row "Ada"
+                #3 button "Delete"
+              #4 row "Grace"
+                #5 button "Delete"
+              #6 row "Alan"
+                #7 button "Delete"
+              #8 row "notes.txt · 4 KB"
+                #9 field with no name = "notes.txt"
+
+            """
+    }
+}
+
+test "of a document that doesn't say how long it is, only a part is read" {
+    let f = app_with("Main")
+    f.valued(1, "AXTextArea", "Short", words("Dear Ada"))
+    let endless = f.valued(1, "AXTextArea", "Endless", words("x".repeat(90_000)))
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert listed()? == "#1 text box \"Short\" = \"Dear Ada\"\n#2 text box \"Endless\" = \"${"x".repeat(2000)}…\"\n"
+    }
+    f.els[endless.to_u64()].secret = ["AXStringForRange"]
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == "Notes · window \"Main\" · 1 unreadable\n#1 text box \"Short\" = \"Dear Ada\"\n#2 text box \"Endless\" · value unknown\n"
+    }
+}
+
+test "a page that's still loading says so, whichever way it's read" {
+    provide { std.sys.Clock.Test, Ax.Fake(Fake { searches: false, loaded: false, ..page_app() }) } {
+        assert printed(Limits {})?.starts_with("Notes · window \"Main\" · still loading\n")
+    }
+}
+
+test "waiting ends, whatever an app does" {
+    let f = Fake { chromium: true, shy: true, states_after: 60_000, ..page_app() }
+    f.valued(3, "AXCheckBox", "Gift wrap", .Number(1.0))
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()?.contains("checkbox \"Gift wrap\" · state unknown")
+        assert std.sys.Clock.now() == 10_000_000_000
+    }
+}
+
+test "column titles in a row of their own aren't repeated" {
+    let f = app_with("Main")
+    let list = f.titled(1, "AXOutline", "list view")
+    let head = f.titled(list, "AXGroup", "")
+    for title in ["Name", "Size"] { f.add(head, Node { role: "AXButton", subrole: "AXSortButton", title: title.clone() }) }
+    f.header = .Some(head)
+    for (level, texts) in [(0u32, ["Name", "Size"]), (1, ["notes.txt", "4 KB"]), (1, ["Name", "0 KB"])] {
+        let row = f.add(list, Node { role: "AXRow", subrole: "AXOutlineRow", level })
+        for t in texts { f.text(row, t) }
+    }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 outline "list view"
+              #2 column "Name"
+              #3 column "Size"
+              #4 row "notes.txt · 4 KB"
+              #5 row "Name · 0 KB"
+
+            """
+    }
+}
+
+test "something an app lists twice is listed once" {
+    let f = app_with("Main")
+    f.text(f.titled(1, "AXGroup", "Total"), "12 KB")
+    f.twice = true
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()? == "#1 group \"Total\"\n  #2 text \"12 KB\"\n" }
+}
+
+test "what's gone by the time we get to it is looked for again, and missed if it stays away" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "People")
+    for name in ["Ada", "Bob"] { f.text(f.titled(table, "AXRow", ""), name) }
+    let save = f.titled(1, "AXButton", "Save")
+    // Row Bob is element 5.
+    for gone in [5u64, save.to_u64()] {
+        let g = f.clone()
+        g.els[gone].after = 300
+        provide { std.sys.Clock.Test, Ax.Fake(g.clone()) } {
+            assert listed()? == "#1 table \"People\"\n  #2 row \"Ada\"\n  #3 row \"Bob\"\n#4 button \"Save\"\n"
+            assert std.sys.Clock.now() == 300_000_000
+        }
+        g.els[gone].after = 60_000
+        provide { std.sys.Clock.Test, Ax.Fake(g) } {
+            assert printed(Limits {})?.starts_with("Notes · window \"Main\" · 1 unreadable\n")
+            assert std.sys.Clock.now() == 500_000_000
+        }
+    }
+}
+
+test "a window that has just closed makes way for the next one" {
+    let f = app_with("Main")
+    f.titled(1, "AXButton", "Save")
+    f.els[1].after = 200
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } { assert listed()? == "#1 button \"Save\"\n" }
+    f.els[1].after = 60_000
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert (try see(0, Limits {})).err() == .Some(SeeError.NoWindow { app: "Notes" })
+        assert std.sys.Clock.now() == 500_000_000
+    }
+}
+
+test "a page inside a page that's still loading says so" {
+    for searches in [true, false] {
+        let f = Fake { searches, ..page_app() }
+        let inner = f.titled(3, "AXWebArea", "Payment")
+        f.els[inner.to_u64()].loading = true
+        // With nothing in it yet, there's nothing to wait for either.
+        provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+            assert printed(Limits {})?.starts_with("Notes · window \"Main\" · still loading\n")
+            assert std.sys.Clock.now() == 0
+        }
+        f.titled(inner, "AXButton", "Buy")
+        provide { std.sys.Clock.Test, Ax.Fake(f) } {
+            let out = printed(Limits {})?
+            assert out.starts_with("Notes · window \"Main\" · still loading\n") && out.contains("button \"Buy\"")
+        }
+    }
+}
+
+test "a row keeps what tells it apart, whatever is written in it" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "People")
+    let head = f.titled(table, "AXGroup", "")
+    for title in ["Name", "Status"] { f.add(head, Node { role: "AXButton", subrole: "AXSortButton", title: title.clone() }) }
+    f.header = .Some(head)
+    let rows: Vec<(str, Vec<str>)> = [
+        ("Ada", ["Status"])
+        ("Bob", ["Status"])
+        ("Ada", ["Ada", "Bob"])
+        ("Bob", ["Ada", "Bob"])
+        ("Ada Lovelace online", ["Ada Lovelace", "online"])
+        ("unread, Ada Lovelace, Status, 3:45 PM", ["Ada Lovelace", "3:45 PM"])
+        ("", ["Name", "Status"])
+    ]
+    for r in rows {
+        let row = f.titled(table, "AXRow", r.0)
+        for c in r.1 { f.text(f.titled(row, "AXCell", ""), c) }
+        f.titled(row, "AXButton", "Delete")
+    }
+    let day = f.titled(table, "AXRow", "")
+    f.text(f.titled(day, "AXCell", "Friday, January 1"), "1")
+    f.text(f.titled(day, "AXCell", "Free"), "2")
+    for (name, text) in [("€100", "100"), ("£100", "100"), ("📚", ""), ("", "🎵"), ("", "•")] {
+        let row = f.titled(table, "AXRow", name)
+        if !text.is_empty() { f.text(row, text) }
+        f.titled(row, "AXButton", "Delete")
+    }
+    // Chromium names rows and cells after everything inside them, also what's in its controls.
+    let all = f.titled(table, "AXRow", "Select Ada medium Lunch?")
+    f.titled(f.titled(all, "AXCell", "Select"), "AXButton", "Select")
+    f.text(f.titled(all, "AXCell", "Ada"), "Ada")
+    f.valued(f.titled(all, "AXCell", "medium"), "AXPopUpButton", "", words("medium"))
+    f.titled(f.titled(all, "AXCell", "Lunch?"), "AXLink", "Lunch?")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        let said = [l.trim().clone() for l in listed()?.split("\n") if l.contains(" row")]
+        assert std.text.join(said, "\n") == """
+            #4 row "Ada · Status"
+            #6 row "Bob · Status"
+            #8 row "Ada · Bob"
+            #10 row "Bob · Ada · Bob"
+            #12 row "Ada Lovelace · online"
+            #14 row "unread, Ada Lovelace, Status, 3:45 PM"
+            #16 row "Name · Status"
+            #18 row "Friday, January 1 · Free · 2"
+            #19 row "€100 · 100"
+            #21 row "£100 · 100"
+            #23 row "📚"
+            #25 row "🎵"
+            #27 row "•"
+            #29 row "button · Ada"
+            """
+    }
+}
+
+priv fn icon(name: str) -> Node { Node { role: "AXImage", description: name.clone() } }
+
+test "every cell of a row keeps its place" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "Book")
+    for texts in [["—", "100"], ["100", "—"], ["", "100"], ["100", ""], ["", ""], ["0", "0"], ["\u{e5ca}", "100"]] {
+        let row = f.titled(table, "AXRow", "")
+        for t in texts {
+            let cell = f.titled(row, "AXCell", "")
+            if !t.is_empty() { f.text(cell, t) }
+        }
+        f.titled(f.titled(row, "AXCell", ""), "AXButton", "Edit")
+    }
+    for names in [["Passed", "Passed", "Failed"], ["Passed", "Failed", "Failed"], ["", "Failed", ""]] {
+        let row = f.titled(table, "AXRow", "")
+        for name in names { f.add(f.titled(row, "AXCell", ""), icon(name)) }
+    }
+    // An icon that's called what's written next to it, unless that's another cell.
+    let file = f.titled(f.titled(table, "AXRow", ""), "AXCell", "")
+    f.add(file, icon("Ada"))
+    f.text(file, "Ada")
+    let both = f.titled(table, "AXRow", "")
+    f.add(f.titled(both, "AXCell", ""), icon("Ada"))
+    f.text(f.titled(both, "AXCell", ""), "Ada")
+    let stars = f.titled(f.titled(table, "AXRow", ""), "AXCell", "")
+    for _ in 0..2 { f.add(stars, icon("Star")) }
+    // What can be pressed is listed below, but what comes after it stays in its column.
+    for kinds in [["AXCheckBox", "", "100", "AXButton"], ["", "AXCheckBox", "100", "AXButton"], ["AXButton", "100", "AXButton", ""]] {
+        let row = f.titled(table, "AXRow", "")
+        for k in kinds {
+            let cell = f.titled(row, "AXCell", "")
+            if k.starts_with("AX") { f.titled(cell, k, "") } else if !k.is_empty() { f.text(cell, k) }
+        }
+    }
+    let links = f.titled(table, "AXRow", "")
+    for t in ["src", "Fix the build"] { f.titled(f.titled(links, "AXCell", ""), "AXLink", t) }
+    f.text(f.titled(links, "AXCell", ""), "3 days ago")
+    // In old tables the texts are right in the row.
+    let old = f.titled(table, "AXRow", "")
+    for t in ["", "100", ""] { f.text(old, t) }
+    // Chromium names a row after everything in it.
+    let web = f.titled(table, "AXRow", "— 100 Edit")
+    for t in ["", "—", "100"] { f.text(f.titled(web, "AXCell", t), t) }
+    f.titled(f.titled(web, "AXCell", "Edit"), "AXButton", "Edit")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        let said = [std.text.split_once(l.trim(), " ")?.after.clone() for l in listed()?.split("\n") if l.contains(" row")]
+        assert std.text.join(said, "\n") == """
+            row "— · 100"
+            row "100 · —"
+            row "– · 100"
+            row "100"
+            row
+            row "0 · 0"
+            row "image · 100"
+            row "Passed · Passed · Failed"
+            row "Passed · Failed · Failed"
+            row "image · Failed · image"
+            row "Ada"
+            row "Ada · Ada"
+            row "Star · Star"
+            row "checkbox · – · 100"
+            row "– · checkbox · 100"
+            row "button · 100"
+            row "src · Fix the build · 3 days ago"
+            row "– · 100"
+            row "– · — · 100"
+            """
+    }
+}
+
+test "an empty cell on a web page may have no size, and one that's out of sight isn't listed" {
+    let f = page_app()
+    let row = f.titled(f.titled(3, "AXTable", "Book"), "AXRow", "")
+    f.add(row, Node { role: "AXCell", frame: .Some(Rect { x: 20.0, y: 200.0 }) })
+    f.text(f.add(row, Node { role: "AXCell", frame: .Some(Rect { x: 20.0, y: 200.0, width: 50.0, height: 18.0 }) }), "100")
+    f.add(row, Node { role: "AXCell", title: "Hidden", frame: .Some(Rect { x: 9000.0, y: 200.0, width: 50.0, height: 18.0 }) })
+    provide { std.sys.Clock.Test, Ax.Fake(f) } { assert listed()?.contains("row \"– · 100\"\n") }
+}
+
+test "a column without a title is listed if it's needed to count them" {
+    let f = app_with("Main")
+    let table = f.titled(1, "AXTable", "Book")
+    let head = f.titled(table, "AXGroup", "")
+    for title in ["Date", "", "Credit", ""] { f.add(head, Node { role: "AXButton", subrole: "AXSortButton", title: title.clone() }) }
+    f.header = .Some(head)
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 table "Book"
+              #2 column "Date"
+              #3 column with no name
+              #4 column "Credit"
+
+            """
+    }
+}
+
+test "what's written in something is listed, if it isn't called that" {
+    let f = app_with("Main")
+    for text in ["Red shoe", "Blue shoe"] {
+        let card = f.titled(1, "AXLink", "View product")
+        f.add(card, icon("Photo"))
+        f.text(card, text)
+        f.text(card, "View Product")
+    }
+    f.text(1, " for less")
+    let close = f.titled(1, "AXButton", "Close")
+    f.text(close, "×")
+    let half = f.titled(1, "AXButton", "50% off")
+    for t in ["50", "%", "OFF"] { f.text(half, t) }
+    // This text is its value.
+    let size = f.valued(1, "AXPopUpButton", "Size", words("Medium"))
+    f.text(size, "Medium")
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 link "View product"
+              #2 image "Photo"
+              #3 text "Red shoe"
+            #4 link "View product"
+              #5 image "Photo"
+              #6 text "Blue shoe"
+            #7 text "for less"
+            #8 button "Close"
+            #9 button "50% off"
+            #10 popup "Size" = "Medium"
+
+            """
+    }
+}
+
+test "a table that can't say which rows are visible isn't an empty one" {
+    let f = app_with("Main")
+    f.apart = true
+    let grid = f.titled(1, "AXTable", "People")
+    f.text(f.titled(grid, "AXRow", ""), "Ada")
+    f.els[grid.to_u64()].secret = ["AXVisibleRows"]
+    f.els[grid.to_u64()].secret_for = 300
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert listed()? == "#1 table \"People\"\n  #2 row \"Ada\"\n"
+        assert std.sys.Clock.now() == 300_000_000
+    }
+    f.els[grid.to_u64()].secret_for = 60_000
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert printed(Limits {})? == "Notes · window \"Main\" · 1 unreadable\n#1 table \"People\"\n"
+        assert std.sys.Clock.now() == 500_000_000
+    }
+}
+
+test "a kind we don't know is still listed, and so is a cell outside of a row" {
+    let f = app_with("Main")
+    f.titled(1, "AXLayoutItem", "Title slide")
+    f.titled(1, "AXLayoutItem", "")
+    f.titled(1, "AX\u{1b}]0;Evil\n", "Fake")
+    let month = f.titled(1, "AXGrid", "January")
+    for (name, text) in [("Friday, January 1", "1"), ("2", "2"), ("", "3")] { f.text(f.titled(month, "AXCell", name), text) }
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        assert listed()? == """
+            #1 layout item "Title slide"
+            #2 evil "Fake"
+            #3 grid "January"
+              #4 cell "Friday, January 1"
+                #5 text "1"
+              #6 cell "2"
+              #7 text "3"
+
+            """
+    }
+}
