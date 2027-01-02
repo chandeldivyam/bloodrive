@@ -49,7 +49,8 @@ static void scroll(int by, int64_t momentum) {
     hear(e);
 }
 
-static void call_first(void) { pass(g_gate.run); }
+static uint32_t try_call(uint32_t run) { uint64_t when; return pass(run, &when); }
+static void call_first(void) { try_call(g_gate.run); }
 
 int main(void) {
     @autoreleasepool {
@@ -72,24 +73,24 @@ int main(void) {
             expect(closers[i].who, g_gate.why, STOP_SILENCE);
             expect("it's closed when that was noticed", (uint32_t)(g_gate.closed / NSEC_PER_MSEC), (uint32_t)g_ms);
             listen_once();
-            expect("the old run, with the listener back", pass(run), STOP_SILENCE);
+            expect("the old run, with the listener back", try_call(run), STOP_SILENCE);
             uint32_t next = begin();
-            expect("the old run, with a new one on", pass(run), STOP_ENDED);
-            expect("the new run", pass(next), OPEN);
+            expect("the old run, with a new one on", try_call(run), STOP_ENDED);
+            expect("the new run", try_call(next), OPEN);
         }
 
         // If macOS switches off our tap, there are no signs of life, however often we look.
         uint32_t run = begin();
         g_hears = NO;
         for (int i = 0; i < 11; i++) { g_ms += 5; listen_once(); }
-        expect("macOS switches us off", pass(run), STOP_SILENCE);
+        expect("macOS switches us off", try_call(run), STOP_SILENCE);
         expect("no run begins without a tap", begin(), 0);
         g_hears = YES;
 
         run = begin();
         g_key = 12;
         listen_once();
-        expect("a key", pass(run), STOP_KEY);
+        expect("a key", try_call(run), STOP_KEY);
         expect("no run begins with a key down", begin(), 0);
         g_key = -1;
         g_button = YES;
@@ -99,32 +100,32 @@ int main(void) {
         g_caps_lock = YES;
         run = begin();
         listen_once();
-        expect("Caps Lock was on already", pass(run), OPEN);
+        expect("Caps Lock was on already", try_call(run), OPEN);
         g_caps_lock = NO;
         listen_once();
-        expect("Caps Lock", pass(run), STOP_KEY);
+        expect("Caps Lock", try_call(run), STOP_KEY);
 
         run = begin();
         move(12, 16);
-        expect("20 points are fine", pass(run), OPEN);
+        expect("20 points are fine", try_call(run), OPEN);
         move(12, 17);
-        expect("a bit more isn't", pass(run), STOP_MOVE);
+        expect("a bit more isn't", try_call(run), STOP_MOVE);
         run = begin();
         scroll(0, 0);
         scroll(5, 2);
-        expect("a list that rolls on by itself", pass(run), OPEN);
+        expect("a list that rolls on by itself", try_call(run), OPEN);
         scroll(5, 0);
-        expect("scrolling", pass(run), STOP_SCROLL);
+        expect("scrolling", try_call(run), STOP_SCROLL);
         run = begin();
         hear(CGEventCreateMouseEvent(NULL, kCGEventRightMouseDown, CGPointZero, kCGMouseButtonRight));
-        expect("a click", pass(run), STOP_CLICK);
+        expect("a click", try_call(run), STOP_CLICK);
         run = begin();
         hear(CGEventCreateKeyboardEvent(NULL, 0, true));
-        expect("a key that's heard", pass(run), STOP_KEY);
+        expect("a key that's heard", try_call(run), STOP_KEY);
         uint64_t closed = g_gate.closed;
         g_ms += 5;
         hear(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft));
-        expect("the first reason stays", pass(run), STOP_KEY);
+        expect("the first reason stays", try_call(run), STOP_KEY);
         expect("and so does its time", g_gate.closed == closed, 1);
 
         if (!g_failed) puts("ok: the gate");

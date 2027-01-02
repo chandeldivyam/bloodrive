@@ -52,11 +52,13 @@ static void close_if_silent(void) {
     if (now_ns() - g_gate.sign > g_gate.quiet) close_gate(STOP_SILENCE);
 }
 
-// Lets a call of this run through, or says why not.
-static uint32_t pass(uint32_t run) {
+// Lets a call of this run through, or says why not. `when` is the time of that, so a call that
+// was let through is never later than the closing of the gate.
+static uint32_t pass(uint32_t run, uint64_t *when) {
     os_unfair_lock_lock(&g_gate_lock);
     close_if_silent();
     uint32_t why = run == g_gate.run ? g_gate.why : STOP_ENDED;
+    *when = now_ns();
     os_unfair_lock_unlock(&g_gate_lock);
     return why;
 }
@@ -250,9 +252,10 @@ void bd_end(void) {
 
 // OPEN, or why calls of this run can't go out any more. `ago` is for how many milliseconds.
 uint32_t bd_gate(uint32_t run, double *ago) {
-    uint32_t why = pass(run);
+    uint64_t now;
+    uint32_t why = pass(run, &now);
     os_unfair_lock_lock(&g_gate_lock);
-    *ago = why && run == g_gate.run ? (double)(now_ns() - g_gate.closed) / 1e6 : 0;
+    *ago = why && run == g_gate.run ? (double)(now - g_gate.closed) / 1e6 : 0;
     os_unfair_lock_unlock(&g_gate_lock);
     return why;
 }
@@ -295,11 +298,12 @@ static uint32_t make_call(uint32_t run, uint32_t h, AXError (^what)(AXUIElementR
             AXUIElementRef e = (__bridge AXUIElementRef)element;
             if (e) AXUIElementSetMessagingTimeout(e, CALL_SECONDS);
             // The gate comes last. After it, there's only the note that the call went out.
-            uint32_t why = e ? pass(run) : STOP_ENDED;
+            uint64_t when = 0;
+            uint32_t why = e ? pass(run, &when) : STOP_ENDED;
             os_unfair_lock_lock(&g_calls_lock);
             c->state = why ? CALL_REFUSED : CALL_SENT;
             c->why = why;
-            c->sent = now_ns();
+            c->sent = when;
             os_unfair_lock_unlock(&g_calls_lock);
             if (why) return;
             AXError error = what(e);
