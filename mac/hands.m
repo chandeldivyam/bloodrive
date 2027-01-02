@@ -429,6 +429,19 @@ uint32_t bd_select_text(uint32_t run, uint32_t h, uint64_t from, uint64_t count)
 // The most UTF-16 units that macOS takes in one key event.
 enum { MOST_UNITS = 20 };
 
+// What macOS puts on a key of its own accord. Arrows and function keys come with one or two of these.
+static CGEventFlags own_flags(uint32_t place) {
+    // This source never sends anything. One that has sent an arrow puts its flags on every later key as
+    // well, and then an "e" opens the emoji, because Fn and E do that.
+    static CGEventSourceRef idle;
+    if (!idle) idle = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    CGEventRef e = CGEventCreateKeyboardEvent(idle, (CGKeyCode)place, YES);
+    if (!e) return 0;
+    CGEventFlags own = CGEventGetFlags(e) & (kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn);
+    CFRelease(e);
+    return own;
+}
+
 // Sends a key on its way down or up, while the ones in `held` are down. With `text`, it types that
 // instead of what's on the key.
 static void send_key(uint32_t place, BOOL down, CGEventFlags held, NSString *text) {
@@ -438,9 +451,7 @@ static void send_key(uint32_t place, BOOL down, CGEventFlags held, NSString *tex
     if (!ours && (ours = CGEventSourceCreate(kCGEventSourceStatePrivate))) CGEventSourceSetLocalEventsSuppressionInterval(ours, 0);
     CGEventRef e = CGEventCreateKeyboardEvent(ours, (CGKeyCode)place, down);
     if (!e) return;
-    // Arrows and function keys come with one or two of these.
-    CGEventFlags own = CGEventGetFlags(e) & (kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn);
-    CGEventSetFlags(e, own | held);
+    CGEventSetFlags(e, own_flags(place) | held);
     if (text) {
         UniChar units[MOST_UNITS];
         [text getCharacters:units range:NSMakeRange(0, text.length)];
