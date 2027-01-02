@@ -39,7 +39,8 @@ static Gate g_next;          // the run that's waiting to begin, if its number i
 static CFMachPortRef g_tap;  // hears keys, clicks, scrolling and movement
 static dispatch_semaphore_t g_listener_wakes, g_watchdog_wakes, g_begun;
 
-static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+// This clock goes on while the Mac is asleep. Nobody listens then, so no run may outlive that.
+static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
 
 // These need g_gate_lock.
 static void close_gate(uint32_t why) {
@@ -146,6 +147,8 @@ static void listen_once(void) {
     // First of all: a listener that was gone for too long doesn't reopen anything.
     close_if_silent();
     if (key || caps_lock != g_gate.caps_lock) close_gate(STOP_KEY);
+    // This click may have come just now, and on_input hears of it only in the next round.
+    if (button) close_gate(STOP_CLICK);
     if (hears) g_gate.sign = now_ns();
     BOOL waits = g_next.run, begins = waits && hears && !key && !button;
     if (begins) {
@@ -304,13 +307,12 @@ static uint32_t make_call(uint32_t run, uint32_t h, void (^what)(AXUIElementRef 
         @autoreleasepool {
             AXUIElementRef e = (__bridge AXUIElementRef)element;
             if (e) AXUIElementSetMessagingTimeout(e, CALL_SECONDS);
-            // The gate comes last. After it, there's only the note that the call went out.
-            uint64_t when = 0;
-            uint32_t why = e ? pass(run, &when) : STOP_ENDED;
+            // The gate comes last, and the note that the call goes out is made at the same time.
+            // So whatever still waits when the gate closes never goes out.
             os_unfair_lock_lock(&g_calls_lock);
+            uint32_t why = e ? pass(run, &c->sent) : STOP_ENDED;
             c->state = why ? CALL_REFUSED : CALL_SENT;
             c->why = why;
-            c->sent = when;
             os_unfair_lock_unlock(&g_calls_lock);
             if (why) return;
             what(e);

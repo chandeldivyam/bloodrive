@@ -4,20 +4,24 @@
 #import <Cocoa/Cocoa.h>
 
 static uint64_t g_ms;       // what time it is
+static uint64_t g_slept;    // how long the Mac has been asleep
 static int g_key = -1;      // the key that's held down
 static BOOL g_caps_lock;
 static BOOL g_button;
 static BOOL g_hears = YES;  // whether macOS has left our tap on
 
-#define clock_gettime_nsec_np(clock) (g_ms * NSEC_PER_MSEC)
+#define clock_gettime_nsec_np(clock) ((g_ms + ((clock) == CLOCK_MONOTONIC_RAW ? g_slept : 0)) * NSEC_PER_MSEC)
 #define CGEventTapIsEnabled(tap) g_hears
 #define CGEventTapEnable(tap, on) ((void)(g_hears = (on)))
 #define CGEventSourceKeyState(source, key) ((key) == g_key || ((key) == 57 && g_caps_lock))
 #define CGEventSourceButtonState(source, button) g_button
 #define CFRunLoopRunInMode(mode, seconds, once) ((void)0)
+// A call stops here on its way, right before the gate.
+static dispatch_semaphore_t g_arrives, g_goes_on;
+#define AXUIElementSetMessagingTimeout(e, seconds) (dispatch_semaphore_signal(g_arrives), dispatch_semaphore_wait(g_goes_on, DISPATCH_TIME_FOREVER))
 #include "hands.m"
 
-id bd_element(uint32_t h) { (void)h; return nil; }
+id bd_element(uint32_t h) { (void)h; return NSNull.null; }
 
 static int g_failed;
 
@@ -97,7 +101,10 @@ int main(void) {
         expect("a key", try_call(run), STOP_KEY);
         expect("no run begins with a key down", begin(), 0);
         g_key = -1;
+        run = begin();
         g_button = YES;
+        listen_once();
+        expect("a button that's down", try_call(run), STOP_CLICK);
         expect("no run begins with a button down", begin(), 0);
         g_button = NO;
 
@@ -141,6 +148,35 @@ int main(void) {
         hear(CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft));
         expect("a click that arrives late", try_call(run), STOP_CLICK);
         expect("the gate was closed already", g_gate.closed == closed, 1);
+
+        // The Mac was asleep, and nobody was there to hear anything.
+        for (int i = 0; i < 3; i++) {
+            run = begin();
+            g_slept += 60000;
+            g_ms += 5;
+            closers[i].first();
+            expect("after a sleep", g_gate.why, STOP_SILENCE);
+        }
+
+        // A call that had to wait before it went out. Once the gate is closed, it's too late.
+        g_arrives = dispatch_semaphore_create(0);
+        g_goes_on = dispatch_semaphore_create(0);
+        run = begin();
+        __block int reached = 0;
+        uint32_t call = make_call(run, 1, ^(AXUIElementRef e) { (void)e; reached++; });
+        dispatch_semaphore_wait(g_arrives, DISPATCH_TIME_FOREVER);
+        os_unfair_lock_lock(&g_calls_lock);
+        dispatch_semaphore_signal(g_goes_on);
+        usleep(50000);
+        g_key = 12;
+        listen_once();
+        os_unfair_lock_unlock(&g_calls_lock);
+        BDCall c = { 0 };
+        do { usleep(1000); bd_call(call, &c); } while (c.state == CALL_WAITING);
+        usleep(20000);
+        expect("a call that was still waiting", c.state, CALL_REFUSED);
+        expect("it never goes out", (uint32_t)reached, 0);
+        g_key = -1;
 
         if (!g_failed) puts("ok: the gate");
         return g_failed;
