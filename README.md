@@ -2,7 +2,7 @@
 
 A native Mac agent, written in [Blood](https://github.com/anomalyco/blood), that you talk to and that operates your Mac while you watch.
 
-**Early work.** Today it can read a window, and press and fill in what you tell it to. It can't type, click or listen yet, and there's no model in it. The plan is in [the roadmap](https://github.com/chandeldivyam/bloodrive/issues/9).
+**Early work.** Today it can read a window, and press, fill in and type what you tell it to. It can't click or listen yet, and there's no model in it. The plan is in [the roadmap](https://github.com/chandeldivyam/bloodrive/issues/9).
 
 ## Try it
 
@@ -59,7 +59,7 @@ I saw no change after "Empty trash". Press it again? (yes or no) no
 Not sent: You didn't say yes.
 ```
 
-`set #4 on` ticks a box, and `set #5 "Hello"` fills in a field or picks from a popup. `.build/bloodrive` without anything else lists all of it.
+`set #4 on` ticks a box, and `set #5 "Hello"` fills in a field or picks from a popup. `type "Hello"` types to whatever has the focus, `type #5 "Hello"` at the end of a field, and `key cmd+s` presses a key. `.build/bloodrive` without anything else lists all of it.
 
 There are only three outcomes:
 
@@ -68,6 +68,8 @@ There are only three outcomes:
 - **Not sent** means that what you asked for didn't go out, and why. If a part of it did, it says so.
 
 Right before anything is sent, it checks that everything around it still is as in the list you saw. If the row belongs to someone else by now, or a dialog lies over the button, nothing goes out. And if it has seen no change after a press, the very same press asks you first. Otherwise someone could get a message twice because their app was slow.
+
+**Keys go to the app in front,** so `type` and `key` bring the window there first, and wait until what has the focus in the list has the keyboard, too. A long text goes out in parts of up to 60 characters, and it stops between two of them if something else gets the keyboard. A line break is the Return key, and in a chat, that sends the message. So after each one, it goes on only if the field has a new line now. Nothing is ever typed a second time.
 
 **You can stop it at any time.** Any key, click or scrolling ends what it's doing, and so does moving the pointer more than a little. That usually takes less than a millisecond, or about 5 in a password field, because that hides the keyboard from every app. If bloodrive itself can't tell any more whether you touch anything, it stops as well: after 50 milliseconds, or after 15 in a password field. If you tap a key for an even shorter time there, it can take half a second. For this, `act` also needs Input Monitoring access: System Settings > Privacy & Security > Input Monitoring.
 
@@ -80,10 +82,12 @@ Right before anything is sent, it checks that everything around it still is as i
 - In Safari, a list that scrolls inside a page doesn't say that it goes on.
 - Of a text with more than 2,000 characters, we read only what's in sight.
 - A clock that ticks or a new number of unread messages counts as a change, too. So after that, the same press doesn't ask. And next to a clock that shows seconds, [nothing can be pressed yet](https://github.com/chandeldivyam/bloodrive/issues/26), because the text there is never the same as in the list.
-- What can only be clicked or typed into has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs and the address bar of a browser, menus that a page draws itself, and password fields in Safari.
+- What can only be clicked has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs of a browser, menus that a page draws itself, and a field that should only get the focus.
+- The body of a message in Mail isn't in the list, so nothing can be typed there yet.
+- In the app that bloodrive itself runs in, such as your terminal, it presses no keys.
 - A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
 - If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at.
-- Firefox and VS Code haven't been tested.
+- We've tried Firefox only briefly, and VS Code not at all.
 
 ### Expecting a text
 
