@@ -60,6 +60,11 @@ broken back-to-life 5 "could go on with the listener back" \
     '    if (hears) g_gate.sign = now_ns();
     if (hears && g_gate.why == STOP_SILENCE) g_gate.why = OPEN;'
 
+# A tap that's over before the listener looks again isn't counted.
+broken short-tap 3 "the gate never closed" \
+    ' || keys != g_gate.keys' \
+    ''
+
 # The watchdog does nothing.
 broken no-watchdog 5 "no calls.*closed only after" \
     'static void watch_once(void) {

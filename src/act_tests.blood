@@ -412,6 +412,18 @@ test "a row is selected once its list says so, and names no other" {
             assert Stage.log() == ["AXSelected "]
         }
     }
+    // What opens next to it doesn't make up for that.
+    let side = f.hide(f.text(1, "Lunch"))
+    for alone in [true, false] {
+        let then: Vec<Change> = [.Show(side)]
+        if alone { then.push(.Deselect(grace)) }
+        provide { std.sys.Clock.Test, Live(f.clone(), Script { does: [on(bob, "AXSelected", 30, then)] }) } {
+            let p = Person {}
+            let said = p.say("press {Bob} expect \"Lunch\"")?
+            if alone { assert said == "Worked: #3 is selected, and \"Lunch\" appeared." }
+            else { assert said.starts_with("Unclear: `press #3` was sent, but #3 may not be the only one that's selected. \"Lunch\" appeared.") }
+        }
+    }
     // So the list gets told if it lets us. Of several, that leaves only the one.
     f.els[list.to_u64()].can.push("AXSelectedRows")
     f.els[ada.to_u64()].node.selected = true
@@ -1023,6 +1035,22 @@ test "pressing a row shows something else next to it" {
             let said = p.say("press {Bob} expect $expect")?
             assert said.starts_with("Unclear: `press #3` was sent, and #3 is selected. ") && said.contains(why)
         }
+    }
+}
+
+test "that a button is open says nothing about a message that comes into sight" {
+    let f = using("Chat")
+    let list = f.add(1, Node { role: "AXList", frame: .Some(Rect { width: 300.0, height: 60.0 }) })
+    let old = f.hide(f.text(list, "Hi Ada"))
+    let shown = [f.text(list, t) for t in ["How are you?", "Fine", "And you?"]]
+    let more = f.pressable(1, "AXButton", "More")
+    f.els[more.to_u64()].can_open = true
+    f.els[more.to_u64()].node.open = .Some(false)
+    let scrolls = on(more, "AXPress", 30, [.Open(more, true), .Hide(shown[1]), .Hide(shown[2]), .Show(old)])
+    provide { std.sys.Clock.Test, Live(f, Script { does: [scrolls] }) } {
+        let p = Person {}
+        let said = p.say("press {More} expect \"Hi Ada\"")?
+        assert said.starts_with("Unclear: `press #4` was sent, and #4 is open. \"Hi Ada\" is there, but I can't tell whether it's new.")
     }
 }
 
