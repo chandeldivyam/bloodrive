@@ -81,12 +81,18 @@ test "what's held down goes out with the key" {
     ] {
         assert us.press(chord_in(text) ?? Chord { key: "?" }) == .Some((place, held))
     }
-    // Some are typed with Shift, and not on the same key everywhere.
-    for (layout, name, place, held) in [("US", "+", 24u32, shift), ("US", "?", 44, shift), ("US", "*", 28, shift), ("German", "+", 30, 0u64), ("German", "?", 27, shift), ("French", "?", 46, shift)] {
+    // Some are typed with Shift, and not on the same key everywhere. Without it, 1 would be & on a French
+    // keyboard. A shortcut goes without it.
+    for (layout, name, place, held) in [("US", "1", 18u32, 0u64), ("French", "1", 18, shift), ("French", "&", 18, 0), ("German", "=", 29, shift), ("US", "+", 24, shift), ("US", "?", 44, shift), ("US", "*", 28, shift), ("German", "+", 30, 0), ("German", "?", 27, shift), ("French", "?", 46, shift)] {
         assert layout_of(layout).press(chord_in(name) ?? Chord { key: "" }) == .Some((place, held))
     }
+    assert layout_of("French").press(Chord { key: "1", command: true }) == .Some((18u32, command))
+    assert layout_of("German").press(Chord { key: "=", control: true }) == .Some((29u32, shift + control))
+    // Russian has no A, and there's none at all if macOS doesn't say.
+    assert layout_of("Russian").press(Chord { key: "a" }) == .None && Layout {}.press(Chord { key: "a" }) == .None
+    assert Layout {}.press(Chord { key: "return" }) == .Some((36u32, 0u64))
     // This one has no such key, and where that is on others, it types a full stop.
-    assert layout_of("Turkish").press(Chord { key: ">" }) == .None
+    for command in [false, true] { assert layout_of("Turkish").press(Chord { key: ">", command }) == .None }
     // On a German keyboard, / is on the 7, with Shift.
     assert layout_of("German").press(Chord { key: "/", command: true }) == .Some((26u32, shift + command))
     assert layout_of("Turkish").press(Chord { key: "[", command: true }) == .None
