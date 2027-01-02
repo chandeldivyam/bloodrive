@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><title>Rich</title>
+<style>[contenteditable], textarea { width: 300px; height: 44px; border: 1px solid; display: block; margin: 4px } p { margin: 0 }</style>
+<textarea aria-label="T1 textarea">Ada old</textarea>
+<textarea aria-label="T2 textarea with a line end">Ada old
+</textarea>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="R1 only text">Ada old</div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="R2 paragraph"><p>Ada old</p></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="R3 two paragraphs"><p>Ada</p><p>old</p></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="R4 empty paragraph"><p><br></p></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="R5 nothing"></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="R6 a bold word"><p>Ada <b>old</b></p></div>
+<div contenteditable aria-label="R7 no role"><p>Ada old</p></div>
+<script>
+// An editor that keeps its text in a paragraph with a line break at its end, as many do.
+for (const e of document.querySelectorAll('[contenteditable]')) e.addEventListener('input', () => { console.log(e.getAttribute('aria-label') + ' -> ' + e.innerHTML) })
+</script>
