@@ -914,11 +914,15 @@ test "what a pane doesn't show any more isn't gone" {
     assert went(before, std.text.replace(before, "Lunch", "Budget"), "Lunch") == ITSELF
     // The next picture needn't have a name, and nobody may have described any of them.
     for next in ["", "4 text@0 Budget"] {
-        let untold = std.text.replace(before, " Beach", "")
-        assert went(untold, std.text.replace(untold, "4 text@0 Lunch", next), "Lunch") == .None
-        // But with a small one, it's a label with an icon.
-        let icon = std.text.replace(untold, "0,20,300,100", "0,20,16,16")
-        assert went(icon, std.text.replace(icon, "4 text@0 Lunch", next), "Lunch") == ITSELF
+        for size in ["300,100", "300,60"] {
+            let untold = std.text.replace(before, "300,100 Beach", size)
+            assert went(untold, std.text.replace(untold, "4 text@0 Lunch", next), "Lunch") == .None
+        }
+        // But with an icon or a line, it's a label.
+        for size in ["16,16", "300,2"] {
+            let small = std.text.replace(before, "300,100 Beach", size)
+            assert went(small, std.text.replace(small, "4 text@0 Lunch", next), "Lunch") == ITSELF
+        }
     }
     // Nothing is left of it.
     assert went(before, std.text.replace(std.text.replace(before, "4 text@0 Lunch", ""), "5 image@0,20,300,100 Beach", ""), "Lunch") == ITSELF
@@ -967,8 +971,11 @@ test "what something isn't called any more isn't gone" {
         assert went(before, after, "Lunch") == .None
         assert came(before, after, "Budget") == ITSELF
     }
-    // But this only says less than before.
+    // The number can be all that's different.
+    assert went("1 window IMG_01.jpg", "1 window IMG_02.jpg", "01") == .None
+    // But these only say less than before.
     assert went("1 window Plan — Edited", "1 window Plan", "edited") == ITSELF
+    assert went("1 window Inbox (1)", "1 window Inbox", "(1)") == ITSELF
 }
 
 test "a dialog that belongs to a row" {

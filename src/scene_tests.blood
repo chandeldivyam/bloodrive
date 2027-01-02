@@ -1361,6 +1361,23 @@ priv const SCENES: str = """
           4 text@20 Plan
         5 row@0,40,300,20
           6 text@40 Milk
+    = a card in plain groups with a dialog in it is used again | went | Lunch | none
+    1 window Feed
+      9 button@120 Delete
+      2 group@0,0,300,120
+        3 group@0,0,300,60
+          4 dialog@0,0,300,60
+            5 text@0 Lunch
+        6 group@0,60,300,60
+          8 text@60 Plan
+    >>
+    1 window Feed
+      9 button@120 Delete
+      2 group@0,0,300,120
+        6 group@0,0,300,60
+          8 text@0 Plan
+        3 group@0,60,300,60
+          10 text@60 Budget
     = a card in a list with a dialog in it is used again | went | Lunch | none
     1 window Feed
       9 button@120 Delete
@@ -1451,4 +1468,4 @@ priv fn said_by(before: str, after: str, text: str, came_up: bool) -> str {
     }
 }
 
-priv const COUNT: u64 = 84
+priv const COUNT: u64 = 85

@@ -80,7 +80,8 @@ priv fn is_title(l: Look, i: u64) -> bool {
 priv fn has_only_lost(a: Side, b: Side, i: u64, text: str) -> bool {
     let m = a.twin(b, i) ?? return false
     let rest = std.text.replace(std.text.lower(name_of(a.look.seen[i])), std.text.lower(text), "")
-    letters_of(rest) == letters_of(std.text.lower(name_of(b.look.seen[m])))
+    // Two pictures can differ in nothing but their number.
+    letters_and_numbers_of(rest) == letters_and_numbers_of(std.text.lower(name_of(b.look.seen[m])))
 }
 
 /// One of the two looks that are compared. `place` is where each element is in it, and `words`
@@ -164,9 +165,16 @@ priv fn opened_around(a: Side, b: Side, i: u64) -> Option<str> {
 }
 
 /// Whether the row that something is in, such as a menu, says the same without it as in the other look.
-/// Otherwise the list may use that row for another entry. It's fine if it isn't in a list.
+/// Otherwise the list may use that row for another entry. Where it isn't clear what's a row, it's enough
+/// if what's right around it hasn't moved.
 priv fn is_in_same_row(a: Side, b: Side, i: u64) -> bool {
-    let e = a.look.entry(i) ?? return true
+    let e = a.look.entry(i) ?? {
+        let up = a.look.seen[i].parent
+        let m = a.twin(b, up) ?? return true
+        let f = a.look.seen[up].node.frame ?? return true
+        let g = b.look.seen[m].node.frame ?? return true
+        return is_near(f.x, g.x) && is_near(f.y, g.y)
+    }
     let m = a.twin(b, e) ?? return false
     let rest = joined([a.words[k].clone() for k in e..a.look.end(e) if !a.look.is_in(k, i)])
     !rest.is_empty() && rest == b.all(m)
@@ -223,6 +231,12 @@ priv fn is_on_another_page(a: Side, b: Side, i: u64) -> bool {
 priv fn letters_of(s: str) -> str {
     let out = ""
     for c in s.chars() { if std.text.is_alphabetic(c) { out.push_char(c) } }
+    out
+}
+
+priv fn letters_and_numbers_of(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if std.text.is_alphanumeric(c) { out.push_char(c) } }
     out
 }
 
@@ -398,15 +412,15 @@ priv fn Side.silent_in(a: Side, b: Side, j: u64) -> Vec<u64> {
     out
 }
 
-/// The most a picture can be high or wide and still be an icon, in points.
-priv const ICON: f64 = 64.0
+/// How big a picture can be and still be an icon, in square points.
+priv const ICON: f64 = 4096.0
 
 /// How many pictures there are in element `i` that nobody has described. Icons don't count.
 priv fn Side.pictures(s: Side, i: u64) -> u64 {
     let n: u64 = 0
     for k in i..s.look.end(i) {
         let f = s.look.seen[k].node.frame ?? continue
-        if s.look.seen[k].node.role == "AXImage" && s.words[k].is_empty() && f.width > ICON && f.height > ICON { n += 1 }
+        if s.look.seen[k].node.role == "AXImage" && s.words[k].is_empty() && f.width * f.height > ICON { n += 1 }
     }
     n
 }
