@@ -10,6 +10,14 @@
 <div contenteditable role="textbox" aria-multiline="true" aria-label="R5 nothing"></div>
 <div contenteditable role="textbox" aria-multiline="true" aria-label="R6 a bold word"><p>Ada <b>old</b></p></div>
 <div contenteditable aria-label="R7 no role"><p>Ada old</p></div>
+<input role="combobox" aria-label="C1 input" value="old" aria-expanded="false" aria-autocomplete="list">
+<textarea role="combobox" aria-label="C2 textarea" aria-expanded="false">old</textarea>
+<div role="combobox" tabindex="0" aria-label="C3 only choices" aria-expanded="false" aria-haspopup="listbox">Round trip</div>
+<button role="combobox" aria-label="C4 button" aria-expanded="false" aria-haspopup="listbox">Round trip</button>
+<input role="combobox" aria-label="C5 read-only input" value="old" readonly aria-expanded="false">
+<div role="combobox" aria-label="C6 around an input" aria-expanded="false"><input aria-label="C7 input in there" value="old"></div>
+<div role="combobox" contenteditable aria-label="C8 rich" aria-expanded="false">old</div>
+<select aria-label="C9 select"><option>One<option>Two</select>
 <script>
 // An editor that keeps its text in a paragraph with a line break at its end, as many do.
 for (const e of document.querySelectorAll('[contenteditable]')) e.addEventListener('input', () => { console.log(e.getAttribute('aria-label') + ' -> ' + e.innerHTML) })
