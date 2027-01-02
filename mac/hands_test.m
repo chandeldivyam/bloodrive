@@ -28,8 +28,17 @@ static uint64_t g_slow;     // how long macOS takes to say where the pointer is
 // A call stops here on its way, right before the gate.
 static dispatch_semaphore_t g_arrives, g_goes_on;
 #define AXUIElementSetMessagingTimeout(e, seconds) (dispatch_semaphore_signal(g_arrives), dispatch_semaphore_wait(g_goes_on, DISPATCH_TIME_FOREVER))
-// Our own keys end up here.
+// Our own keys end up here. What macOS put on the last one, such as Fn on an arrow, it puts on whatever
+// the same source makes next.
 static void record(CGEventRef e);
+static int64_t g_sender;
+static CGEventFlags g_left;
+static CGEventRef new_key(CGEventSourceRef source, CGKeyCode place, bool down) {
+    CGEventRef e = CGEventCreateKeyboardEvent(source, place, down);
+    if (CGEventGetIntegerValueField(e, kCGEventSourceStateID) == g_sender) CGEventSetFlags(e, CGEventGetFlags(e) | g_left);
+    return e;
+}
+#define CGEventCreateKeyboardEvent(source, place, down) new_key(source, place, down)
 #define CGEventPost(tap, e) record(e)
 #include "hands.m"
 
@@ -82,6 +91,8 @@ static void record(CGEventRef e) {
     UniCharCount n = 0;
     CGEventKeyboardGetUnicodeString(e, 32, &n, units);
     CGEventFlags flags = CGEventGetFlags(e);
+    g_sender = CGEventGetIntegerValueField(e, kCGEventSourceStateID);
+    g_left = flags & (kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn);
     BOOL modifier = CGEventGetType(e) == kCGEventFlagsChanged;
     int64_t place = CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
     BOOL down = modifier ? (flags & (place == kVK_Command ? kCGEventFlagMaskCommand : place == kVK_Shift ? kCGEventFlagMaskShift
@@ -303,6 +314,10 @@ int main(void) {
         expect_sent("no text", type(run, ""), CALL_REFUSED, @"");
         expect_sent("a key", bd_key(run, kVK_Return, 0), CALL_RETURNED, @"36 down, 36 up");
         expect_sent("an arrow", bd_key(run, kVK_LeftArrow, 0), CALL_RETURNED, @"123 down pad fn, 123 up pad fn");
+        expect_sent("text after an arrow", type(run, "e"), CALL_RETURNED, @"0 down, e, 0 up, e");
+        expect_sent("the end of a page", bd_key(run, kVK_DownArrow, cmd), CALL_RETURNED,
+            @"55 down cmd, 125 down cmd pad fn, 125 up cmd pad fn, 55 up");
+        expect_sent("a key after that", bd_key(run, kVK_Return, 0), CALL_RETURNED, @"36 down, 36 up");
         expect_sent("a shortcut", bd_key(run, kVK_ANSI_S, cmd | shift), CALL_RETURNED,
             @"56 down shift, 55 down shift cmd, 1 down shift cmd, 1 up shift cmd, 55 up shift, 56 up");
         expect_sent("all of them", bd_key(run, kVK_ANSI_S, cmd | shift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate), CALL_RETURNED,
