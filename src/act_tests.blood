@@ -26,7 +26,7 @@ pub enum Change {
     Restart
     /// It doesn't answer until then.
     Freeze(u64)
-    /// What's inside it can't be read any more, or can be again.
+    /// What's inside it and what it says can't be read any more, or can be again.
     Mute(u32, bool)
 }
 
@@ -86,7 +86,7 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Close(number) => r.f.shown.retain({ w => w.number != number })
         .Restart => r.f.started += 1
         .Freeze(till) => r.f.frozen = till
-        .Mute(h, on) => r.f.els[h.to_u64()].secret = if on { ["AXChildren"].to_vec() } else { [] }
+        .Mute(h, on) => r.f.els[h.to_u64()].secret = if on { ["AXChildren", "AXValue"].to_vec() } else { [] }
     }
 }
 
@@ -686,6 +686,141 @@ test "another window in front is a change, even if it says the same" {
     }
 }
 
+test "a page can take it back" {
+    for (say, short) in [("press {Sync}", "press #1"), ("set {Sync} on", "set #1 on")] {
+        // It may also stop answering, or take the box away.
+        for (then, says) in [
+            (Change.Turn(2, 0.0), "Sent: `$short`, but #1 is off. Nothing has changed in the window since."),
+            (Change.Freeze(60_000), "Sent: `$short`, but #1 doesn't answer."),
+            (Change.Hide(2), "Worked: #1 is on."),
+        ].to_vec() {
+            let f = using("Settings")
+            let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+            f.els[sync.to_u64()].can.push("AXPress")
+            provide { std.sys.Clock.Test, Live(f, Script { does: [on(sync, "AXPress", 10, [.Turn(sync, 1.0)]), on(sync, "AXPress", 60, [then.clone()])] }) } {
+                let p = Person {}
+                let said = p.say(say)?
+                assert said == says || (then is .Freeze(_) && said.starts_with(says))
+                if then is .Turn(_, _) { assert p.say(say)? == "I saw no change after \"Sync\". Press it again?" }
+            }
+        }
+    }
+}
+
+test "only what has changed since the press counts" {
+    let f = using("Mail")
+    let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+    f.els[sync.to_u64()].can.push("AXPress")
+    let status = f.text(f.titled(f.titled(1, "AXTable", "Drafts"), "AXRow", ""), "Draft")
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        p.look()?
+        // Another row changes while someone reads the list.
+        Stage.change(.Say(status, "Saved"))
+        assert p.tell("press {Sync}", false)? == "Sent: `press #1`, but #1 is off. Nothing has changed in the window since."
+        assert p.say("press {Sync}")? == "I saw no change after \"Sync\". Press it again?"
+    }
+}
+
+test "if a part can't be read any more, that's no change" {
+    for whole in [true, false] {
+        let f = using("Chat")
+        let send = f.pressable(1, "AXButton", "Send")
+        let list = f.titled(1, "AXGroup", "Messages")
+        let last = f.text(list, "How are you?")
+        let part = if whole { list } else { last }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(send, "AXPress", 30, [.Mute(part, true)])] }) } {
+            let p = Person {}
+            assert p.say("press {Send}")? == "Sent: `press #1`. I can't read all of the window."
+            Stage.change(.Mute(part, false))
+            assert p.say("press {Send}")? == "I saw no change after \"Send\". Press it again?"
+            assert Stage.log() == ["AXPress Send"]
+        }
+    }
+}
+
+test "what it says about a box is how the list has it" {
+    // It goes off again right after one of our looks.
+    for nth in 1..=8u64 {
+        let f = using("Settings")
+        let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+        f.els[sync.to_u64()].can.push("AXPress")
+        let last = f.text(1, "Version 1")
+        let does = [on(sync, "AXPress", 10, [.Turn(sync, 1.0)])].to_vec()
+        for n in 1..=nth { does.push(on(last, "next read", 0, if n == nth { [Change.Turn(sync, 0.0)].to_vec() } else { [] })) }
+        provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+            let p = Person {}
+            p.look()?
+            let shown = p.shown ?? return
+            let times = Times {}
+            let done = act(shown, parse_command("press #1")?, false, mut p.doubts, mut times)
+            let .Some(.Ok(after)) = done.found else { assert nth == 0; return }
+            let on = after.seen.any({ s => s.handle == sync && state_of(s, "checkbox") == .Some("on") })
+            assert done.outcome.told().contains("#1 is on") == on
+        }
+    }
+}
+
+test "a new title is a change" {
+    let f = using("Draft")
+    let save = f.pressable(1, "AXButton", "Save")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(save, "AXPress", 30, [.Say(1, "Saved")])] }) } {
+        let p = Person {}
+        assert p.say("press {Save}")? == "Sent: `press #1`. New since then: window title \"Saved\". Gone: window title \"Draft\"."
+        assert p.say("press {Save}")?.starts_with("Sent: ")
+    }
+}
+
+test "a page that's empty while the server answers is a change" {
+    let f = using("Shop")
+    let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+    let next = f.pressable(page, "AXButton", "Next")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(next, "AXPress", 30, [.Hide(next)])] }) } {
+        let p = Person {}
+        assert p.say("press {Next}")? == "Sent: `press #1`. I can't read all of the window. Gone: button \"Next\"."
+        // The next page has such a button, too.
+        Stage.change(.Show(next))
+        assert p.say("press {Next}")?.starts_with("Sent: ")
+    }
+}
+
+test "a page that never finishes loading can change as well" {
+    for changes in [true, false] {
+        let f = using("News")
+        let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })
+        let next = f.pressable(page, "AXButton", "Next photo")
+        let photo = f.text(page, "Photo 1 of 9")
+        f.loaded = false
+        let does: Vec<Reaction> = if changes { [on(next, "AXPress", 30, [.Say(photo, "Photo 2 of 9")])] } else { [] }
+        provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+            let p = Person {}
+            let more = if changes { " New since then: text \"Photo 2 of 9\". Gone: text \"Photo 1 of 9\"." } else { "" }
+            assert p.say("press {Next photo}")? == "Sent: `press #1`. The page is still loading.$more"
+            assert p.say("press {Next photo}")?.starts_with(if changes { "Sent: " } else { "I saw no change" })
+        }
+    }
+}
+
+test "a window with too many things can change as well" {
+    for (changes, unreadable) in [(true, false), (false, false), (false, true)] {
+        let f = using("Shop")
+        let more = f.pressable(1, "AXButton", "More")
+        let list = f.titled(1, "AXGroup", "Cart")
+        let count = f.text(list, "1 item")
+        for i in 0..900 {
+            let item = f.text(1, "Item $i")
+            f.els[item.to_u64()].node.frame = .Some(Rect { x: 200.0, y: 10.0, width: 80.0, height: 10.0 })
+        }
+        let then: Vec<Change> = if changes { [.Say(count, "2 items")] } else if unreadable { [.Mute(count, true)] } else { [] }
+        let does = [on(more, "AXPress", 30, move then)].to_vec()
+        provide { std.sys.Clock.Test, Live(f, Script { does }) } {
+            let p = Person {}
+            assert p.say("press {More}")? == "Sent: `press #1`. I can't read all of the window.${if changes { " Some of it has changed." } else { "" }}"
+            assert p.say("press {More}")?.starts_with(if changes { "Sent: " } else { "I saw no change" })
+        }
+    }
+}
+
 test "what didn't take says what else has changed" {
     let f = using("Order")
     let terms = f.valued(1, "AXCheckBox", "Terms", .Number(0.0))
@@ -1183,7 +1318,10 @@ test "some combo boxes take no text, and others show suggestions for it" {
             let script = Script { does: [on(from, "AXValue", 300, move shows)], touch: if touched > 0 { .Some((touched, .Key)) } else { .None } }
             provide { std.sys.Clock.Test, Live(f, script) } {
                 let p = Person {}
-                assert p.say("set {From} \"Paris\"")? == "Worked: #1 says \"Paris\".${if more && other != "elsewhere" { " It shows suggestions, and may only count once one is picked." } else { "" }}"
+                let said = p.say("set {From} \"Paris\"")?
+                // What counts is what the field says in the end.
+                if other.is_empty() && says == "Rome" { assert said.starts_with("Sent: `set #1 \"Paris\"`, but #1 says \"Rome\".") }
+                else { assert said == "Worked: #1 says \"Paris\".${if more && other != "elsewhere" { " It shows suggestions, and may only count once one is picked." } else { "" }}" }
             }
         }
     }
@@ -1472,6 +1610,11 @@ test "a browser's guess doesn't count" {
             assert p.say("press {Gift wrap}")?.starts_with("Sent: `press #1`, and #1 is on")
             assert Stage.log().len() == 2
         }
+    }
+    // What it says a moment later still counts.
+    provide { std.sys.Clock.Test, Live(has_it, Script { does: [guess.clone(), on(BOX, "AXPress", 300, [.Turn(BOX, 0.0)])] }) } {
+        let p = Person {}
+        assert p.say("set {Gift wrap} on")?.starts_with("Sent: `set #1 on`, but #1 is off.")
     }
     // What's expected can turn up for another reason, before the page has answered.
     let wrapped = on(BOX, "AXPress", 100, [.Say(FOR, "Wrapped")])

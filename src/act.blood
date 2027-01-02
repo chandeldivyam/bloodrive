@@ -94,14 +94,14 @@ priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut t
     let p = plan(shown, c)?
     // Filling in the same text again, or picking the same row or choice, does no harm.
     let press: Option<Press> = if p.way is .Press { .Some(press_on(shown.look, p.target, p.name)) } else { .None }
-    if press is .Some(x) { if doubts.question(x) is .Some(q) { if !yes { return Done { outcome: .Ask(q) } } } }
+    if press is .Some(x) { if !yes { if doubts.question(shown.look, x) is .Some(q) { return Done { outcome: .Ask(q) } } } }
 
-    let before = looks_before(shown.look, p, c)?
+    let before = looks_before(shown.look, c)?
     times.look = timer.elapsed_ns().to_f64() / 1.0e6
     let .Some(run) = Hands.begin(BEGIN_MS) else { fail Refused { why: "A key or a mouse button is held down." } }
     defer Hands.end()
     let done = send(shown.look, p, c, run, before, mut times)?
-    if press is .Some(x) { doubts.note(x, done.changed) }
+    if press is .Some(x) { doubts.note(shown.look, x, done.changed) }
     done
 }
 
@@ -233,9 +233,7 @@ priv fn has_state(s: Seen, kind: str) -> bool needs { Ax } {
 /// up has to be new compared to all of these looks.
 priv struct Before { front: Vec<Look> = [], behind: Vec<Look> = [] }
 
-/// If only the target's state counts, there's no need to look.
-priv fn looks_before(shown: Look, p: Plan, c: Command) -> Before needs { Ax, std.sys.Clock } fails { Refused } {
-    if c.expect.is_none() && !(p.goal is .Nothing) { return Before {} }
+priv fn looks_before(shown: Look, c: Command) -> Before needs { Ax, std.sys.Clock } fails { Refused } {
     if c.expect.is_none() { return Before { front: [look_before(shown)?] } }
     let front = looks_at(shown, .None)?
     let under = front[0].behind
@@ -243,7 +241,7 @@ priv fn looks_before(shown: Look, p: Plan, c: Command) -> Before needs { Ax, std
 }
 
 /// What was in front right before anything was sent.
-priv fn Before.last(b: Before, shown: Look) -> Look { if b.front.is_empty() { shown.clone() } else { b.front[b.front.len() - 1].clone() } }
+priv fn Before.last(b: Before) -> Look { b.front[b.front.len() - 1].clone() }
 
 /// Looks at what's in front, or at this window behind it, until two looks in a row are the
 /// same. Then that's how it was between them, so the last one will do. An app can change while
@@ -401,7 +399,7 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     // something the focus first. If it had the focus already, nothing tells us about that.
     let never = p.kind == "password field" || (p.guesses && focused)
     let limit = if blind { WATCH_MS } else if never && c.expect.is_none() { GUESS_MS } else { SEEN_MS }
-    let list = if before.front.is_empty() { [] } else { phrases(before.front[0]) }
+    let list = phrases(before.front[0])
     let changed: Option<u64> = .None
     let found = false
     let got = Later {}
@@ -418,7 +416,8 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         // seems to have stayed, and the next one to be new. So two looks in a row have to prove it.
         // And if it's the text's place that proves it, only what's the same in both of them counts.
         let once = false
-        if !before.front.is_empty() {
+        // What a box or a field says for itself doesn't need that.
+        if blind || c.expect.is_some() {
             match try look_once(shown, .None) {
                 .Ok(l) => {
                     if c.expect is .Some(e) {
@@ -442,15 +441,20 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
         let why = Hands.gate(run)
         let now = timer.elapsed_ms()
         let silent = why == .Some(.Silence) && !Hands.hears()
-        if why is .Some(w) { if w != .Silence || (silent && now >= limit + DEAF_MS) { return Done { outcome: .Sent("`${c.short()}`. ${stop_words(w)}"), changed: got.shows_change(before.last(shown)) } } }
+        if why is .Some(w) { if w != .Silence || (silent && now >= limit + DEAF_MS) { return Done { outcome: .Sent("`${c.short()}`. ${stop_words(w)}"), changed: got.shows_change(before.last()) } } }
         if got.has_quit() { break }
         if !silent {
             if seen is .Some(how) {
                 let ago = since(call)
                 let more = if p.pins.in_page && p.kind == "combo box" && offers_more(p, h, run) { " It shows suggestions, and may only count once one is picked." } else { "" }
                 let rest = std.time.Timer.start()
-                let end = try at_rest(shown, got)
-                return Done { outcome: .Worked("$how$more ($ago ms)"), found: .Some(end), changed: true, rest_ms: rest.elapsed_ms() }
+                got.look = .Some(try at_rest(shown, got))
+                // A page can take it back, such as when its server says no. What's gone by now was still
+                // right when we last saw it.
+                Ax.budget(CHECK_MS)
+                let stays = p.goal is .Nothing || (match try got.target(h) { .Ok(now) => p.holds(now).is_some(), .Err(e) => e == .Gone })
+                if !stays { return sent(shown, p, c, before, got) }
+                return Done { outcome: .Worked("$how$more ($ago ms)"), found: got.look.clone(), changed: true, rest_ms: rest.elapsed_ms() }
             }
             if never && got.sure.is_some() && right { break }
             // If something couldn't be read, the app is still busy.
@@ -466,7 +470,7 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     }
     // With nothing to wait for, the window has been quiet for a moment already.
     if !got.has_quit() && !(blind && got.is_complete()) { got.look = .Some(try at_rest(shown, got)) }
-    Done { outcome: .Sent(so_far(shown, p, c, before, got)), changed: got.shows_change(before.last(shown)), found: got.look.clone() }
+    sent(shown, p, c, before, got)
 }
 
 priv fn Later.has_quit(got: Later) -> bool { got.look is .Some(.Err(.NoApp)) }
@@ -474,7 +478,15 @@ priv fn Later.has_quit(got: Later) -> bool { got.look is .Some(.Err(.NoApp)) }
 priv fn Later.is_complete(got: Later) -> bool { if got.look is .Some(.Ok(l)) { l.is_complete() } else { false } }
 
 /// Whether anything was different from before when we last looked.
-priv fn Later.shows_change(got: Later, before: Look) -> bool { if got.look is .Some(.Ok(l)) { !is_alike(before, l) } else { false } }
+priv fn Later.shows_change(got: Later, before: Look) -> bool { if got.look is .Some(.Ok(l)) { !changes(before, l).is_empty() } else { false } }
+
+/// How the target is now. As far as that goes it's from the last look, so that it fits the list.
+priv fn Later.target(got: Later, h: u32) -> Seen needs { Ax } fails { AxError } {
+    if got.look is .Some(.Ok(l)) {
+        if l.seen.find_index({ s => s.handle == h }) is .Some(i) { return l.seen[i].clone() }
+    }
+    ask_again(h)?
+}
 
 /// Looks until nothing has changed for a moment, so that the list has all that came of it. What never
 /// stops changing gets a second.
@@ -484,13 +496,10 @@ priv fn at_rest(shown: Look, got: Later) -> Look needs { Ax, std.sys.Clock } fai
     loop {
         std.time.sleep(std.time.millis(CALM_MS.to_i64()))
         let now = see(shown.app.pid, Limits {})?
-        if timer.elapsed_ms() >= WATCH_MS || is_alike(before, now) { return now }
+        if timer.elapsed_ms() >= WATCH_MS || phrases(before) == phrases(now) { return now }
         before = now
     }
 }
-
-/// Whether two looks say the same about the same window.
-priv fn is_alike(a: Look, b: Look) -> bool { a.seen[0].handle == b.seen[0].handle && phrases(a) == phrases(b) }
 
 /// Whether a field on a page shows suggestions for what it was told. They can come a moment after the
 /// text. But once the person has touched anything, they can be for something else.
@@ -547,15 +556,17 @@ priv fn since(call: u32) -> str needs { Hands } {
 
 /// What the target says once it says that it worked.
 priv fn reached(p: Plan, h: u32) -> Option<str> needs { Ax } {
-    if p.goal is .Nothing { return .None }
-    let now = ask_again(h) ?? return .None
+    if p.goal is .Nothing { .None } else { p.holds(ask_again(h) ?? return .None) }
+}
+
+priv fn Plan.holds(p: Plan, now: Seen) -> Option<str> needs { Ax } {
     let there = match p.goal {
         .Nothing => false
         .State(wanted) => state_of(now, p.kind) == .Some(wanted.clone())
         .NotState(old) => if state_of(now, p.kind) is .Some(s) { s != old } else { false }
         .Text(t) => if full_text(now, t.text) is .Some(says) { is_same_text(says, t.text) || (!t.almost && is_almost(says, t.text)) } else { false }
         .Choice(name) => tidy(text_of(now)) == name
-        .Alone(e) => is_alone_in(e, h)
+        .Alone(e) => is_alone_in(e, now.handle)
     }
     if there { .Some(p.says(now)) } else { .None }
 }
@@ -638,29 +649,33 @@ priv fn mentions(l: Look, text: str) -> bool {
     side(l, wanted, false, false).lines + side(l, wanted, true, false).lines > 0
 }
 
-/// What we know if we didn't see that it worked.
-priv fn so_far(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> str needs { Ax } {
+/// What we know if we didn't see that it worked. It's all from the last look, as far as that goes.
+priv fn sent(shown: Look, p: Plan, c: Command, before: Before, got: Later) -> Done needs { Ax } {
     Ax.budget(CHECK_MS)
     let out = "`${c.short()}`"
     let h = shown.seen[p.target].handle
-    if !(p.goal is .Nothing) {
-        if reached(p, h) is .Some(says) { out.push(", and $says${if got.guess { ", but the page hasn't confirmed it" } else { "" }}.") }
-        else {
-            let says = match try ask_again(h) { .Ok(now) => p.says(now), .Err(.Gone) => "${p.label} is gone", .Err(_) => "${p.label} doesn't answer" }
-            out.push(", but $says.")
+    if p.kind == "password field" { out.push(". A password field doesn't say what's in it.") }
+    else if p.goal is .Nothing { out.push(".") }
+    else {
+        match try got.target(h) {
+            .Ok(s) => if p.holds(s) is .Some(says) { out.push(", and $says${if got.guess { ", but the page hasn't confirmed it" } else { "" }}.") } else { out.push(", but ${p.says(s)}.") }
+            .Err(.Gone) => out.push(", but ${p.label} is gone.")
+            .Err(_) => out.push(", but ${p.label} doesn't answer.")
         }
     }
-    else if p.kind == "password field" { out.push(". A password field doesn't say what's in it.") }
-    else { out.push(".") }
     let .Some(.Ok(after)) = got.look else {
         if got.look is .Some(.Err(e)) { out.push(" ${if e is .NoApp { "${inert(shown.app.name, MOST_NAME)} has quit." } else { explain(e) }}") }
-        return out
+        return Done { outcome: .Sent(out), found: got.look.clone() }
     }
     if c.expect is .Some(e) { out.push(if got.sure is .Some(how) { " ${capital(how)}" } else { " ${quoted(e.text, MOST_NAME)} ${missed(e, before.front, after)}." }) }
-    let last = before.last(shown)
-    if !last.is_complete() || !after.is_complete() { out.push(" I can't read all of the window.") }
-    for s in changes(last, after) { out.push(" $s") }
-    out
+    let last = before.last()
+    let whole = last.is_complete() && after.is_complete()
+    if after.extent == .Loading { out.push(" The page is still loading.") }
+    else if !whole { out.push(" I can't read all of the window.") }
+    let all = changes(last, after)
+    for s in all { out.push(" $s") }
+    if all.is_empty() && whole { out.push(if shows_all(last) && shows_all(after) { " Nothing has changed in the window since." } else { " Nothing in sight has changed since." }) }
+    Done { outcome: .Sent(out), found: got.look.clone(), changed: !all.is_empty() }
 }
 
 /// As the start of a sentence, if it's one of those that `told` makes.
@@ -695,15 +710,27 @@ priv fn changes(before: Look, after: Look) -> Vec<str> {
     let new = without(now, was)
     let gone = without(was, now)
     let out: Vec<str> = []
-    if before.is_complete() && !new.is_empty() { out.push("New since then: ${some_of(new)}.") }
-    if after.is_complete() && !gone.is_empty() { out.push("Gone: ${some_of(gone)}.") }
-    if !before.is_complete() || !after.is_complete() { return out }
-    if out.is_empty() && now != was { out.push("The same things are in another order now.") }
-    // What's in sight of a long text can have been there before, and what isn't can still be there.
-    if out.is_empty() && phrases(before) != phrases(after) { out.push("Only a long text has changed since, or shows another part of itself.") }
-    if out.is_empty() { out.push(if shows_all(before) && shows_all(after) { "Nothing has changed in the window since." } else { "Nothing in sight has changed since." }) }
+    if has_it_all(before) && !new.is_empty() { out.push("New since then: ${some_of(new)}.") }
+    if has_it_all(after) && !gone.is_empty() { out.push("Gone: ${some_of(gone)}.") }
+    if !out.is_empty() { return out }
+    if has_it_all(before) && has_it_all(after) {
+        if now != was { out.push("The same things are in another order now.") }
+        // What's in sight of a long text can have been there before, and what isn't can still be there.
+        else if phrases(before) != phrases(after) { out.push("Only a long text has changed since, or shows another part of itself.") }
+    }
+    // Both have the first of too many things. If nothing had changed, those would be the same.
+    else if is_cut(before) && is_cut(after) {
+        let n = std.num.min(was.len(), now.len())
+        if was[..n] != now[..n] { out.push("Some of it has changed.") }
+    }
     out
 }
+
+/// Whether a look has all that was there. Some pages never finish loading, and what they've got so far
+/// is all in there.
+priv fn has_it_all(l: Look) -> bool { l.unreadable == 0 && l.extent is .Everything | .Loading | .Empty }
+
+priv fn is_cut(l: Look) -> bool { l.extent == .CutShort && l.unreadable == 0 }
 
 /// A look without what its long texts say.
 priv fn short_texts(l: Look) -> Look {
@@ -712,9 +739,10 @@ priv fn short_texts(l: Look) -> Look {
     out
 }
 
-/// The lines of the list without numbers, and without saying what has the focus.
+/// The title of the window and the lines of the list, without numbers, and without saying what has the
+/// focus.
 priv fn phrases(l: Look) -> Vec<str> {
-    let out: Vec<str> = []
+    let out: Vec<str> = ["window title ${quoted(l.window, MOST_NAME)}"]
     for x in describe(l) {
         if x.handle.is_none() { continue }
         out.push(phrase(Line { depth: 0, kind: x.kind.clone(), name: x.name.clone(), value: x.value.clone(), states: [s.clone() for s in x.states if s != "focused"] }))

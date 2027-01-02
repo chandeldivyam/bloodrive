@@ -12,17 +12,20 @@ pub fn press_on(look: Look, i: u64, name: str) -> Press {
     Press { on: look.seen[i].handle, name: tidy(name), row: if look.entry(i) is .Some(e) { all_words(look, e) } else { "" } }
 }
 
-/// A page can make its button anew any time. Then the same name in the same row is the same one.
-priv fn Press.is_same(a: Press, b: Press) -> bool { a.on == b.on || (!a.name.is_empty() && a.name == b.name && a.row == b.row) }
+/// A page can make its button anew any time. So once an element isn't in the list any more, the same
+/// name in the same row is the same one.
+priv fn Press.is_same(a: Press, b: Press, look: Look) -> bool {
+    a.on == b.on || (!a.name.is_empty() && a.name == b.name && a.row == b.row && !look.seen.any({ s => s.handle == a.on }))
+}
 
-/// What to ask before making this press. `.None` if it's fine.
-pub fn Doubts.question(d: Doubts, press: Press) -> Option<str> {
-    if !d.all.any({ x => x.is_same(press) }) { return .None }
+/// What to ask before making this press, when this is what's in the window. `.None` if it's fine.
+pub fn Doubts.question(d: Doubts, look: Look, press: Press) -> Option<str> {
+    if !d.all.any({ x => x.is_same(press, look) }) { return .None }
     .Some("I saw no change after ${if press.name.is_empty() { "that" } else { quoted(press.name, MOST_NAME) }}. Press it again?")
 }
 
 /// Takes note of a press, and of whether anything has changed since.
-pub fn Doubts.note(mut d: Doubts, press: Press, changed: bool) {
-    d.all.retain({ x => !x.is_same(press) })
+pub fn Doubts.note(mut d: Doubts, look: Look, press: Press, changed: bool) {
+    d.all.retain({ x => !x.is_same(press, look) })
     if !changed { d.all.push(press.clone()) }
 }

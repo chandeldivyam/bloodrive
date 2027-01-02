@@ -63,11 +63,11 @@ Not sent: You didn't say yes.
 
 There are only three outcomes:
 
-- **Worked** means that the thing itself shows it: the box is ticked, the field says the text, or the popup shows the choice.
+- **Worked** means that the thing itself shows it, also once the window has come to rest: the box is ticked, the field says the text, or the popup shows the choice.
 - **Sent** means that it went out. What has changed since then is listed, and the new list shows the rest. Whether that's what you wanted is for you to judge.
 - **Not sent** means that what you asked for didn't go out, and why. If a part of it did, it says so.
 
-Right before anything is sent, it checks that everything around it still is as in the list you saw. If the row belongs to someone else by now, or a dialog lies over the button, nothing goes out. And if nothing at all has changed after a press, the very same press asks you first. Otherwise someone could get a message twice because their app was slow.
+Right before anything is sent, it checks that everything around it still is as in the list you saw. If the row belongs to someone else by now, or a dialog lies over the button, nothing goes out. And if it has seen no change after a press, the very same press asks you first. Otherwise someone could get a message twice because their app was slow.
 
 **You can stop it at any time.** Any key, click or scrolling ends what it's doing, and so does moving the pointer more than a little. That usually takes less than a millisecond, or about 5 in a password field, because that hides the keyboard from every app. If bloodrive itself can't tell any more whether you touch anything, it stops as well: after 50 milliseconds, or after 15 in a password field. If you tap a key for an even shorter time there, it can take half a second. For this, `act` also needs Input Monitoring access: System Settings > Privacy & Security > Input Monitoring.
 
