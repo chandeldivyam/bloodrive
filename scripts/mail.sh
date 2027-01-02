@@ -25,6 +25,18 @@ sleep 2
 curl -sS --max-time 5 "imaps://imap.bloodrive.test/INBOX" --user ada:secret -X "STATUS INBOX (MESSAGES)"
 
 open -a Mail; p=$(pid Mail); sleep 8
+{
+xcrun clang -fobjc-arc -O1 -framework Cocoa scripts/fill.m -o "$out/fill"
+xcrun swiftc -parse-as-library -O scripts/fields.swift -o "$out/fields" && "$out/fields" > "$out/fields.log" & sleep 45; f=$(pgrep -x fields)
+echo "## Mail"
+for way in value focus+value focus+value+confirm focus+insert; do "$out/fill" "$p" $way user@example.com ada@bloodrive.test Continue; "$out/fill" "$p" focus+insert user@example.com "" Continue; done
+for field in Email Plain Secret Name Note; do
+    echo "## $field"
+    for way in value focus+value focus+value+confirm focus+insert; do "$out/fill" "$f" $way $field "$way" Continue; tail -1 "$out/fields.log"; done
+done
+"$out/webarea" "$f" > "$out/fields.tree.txt"; screencapture -x "$out/fields.png"; kill "$f"
+} 2>&1 | tee "$out/fill.txt"
+open -a Mail; sleep 1
 /usr/bin/python3 mailbox/setup.py .build/bloodrive "$p" "$out/setup" 2>&1 | tee "$out/setup.txt"
 tree setup "$p"
 go new "$p" <<'EOF'

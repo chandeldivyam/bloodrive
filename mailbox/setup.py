@@ -25,7 +25,9 @@ for turn in range(14):
         text = next((t for p, t in ANSWERS if re.search(p, name + (" password" if kind == "password field" else ""), re.I)), "ada@bloodrive.test")
         if f'= "{text}"' in rest or "filled in" in rest:
             continue
-        print(f'> set {name or "(no name)"}:', a.say(f'set {number} "{text}"', "yes")[0], flush=True)
+        if "=" in rest:  # the wrong one
+            a.say(f'set {number} ""', "yes")
+        print(f'> type {name or "(no name)"}:', a.say(f'type {number} "{text}"', "yes")[0], flush=True)
     a.list, _ = a.look()
     for b in BUTTONS:
         m = re.search(rf'^ *(#\d+) button "{b}"(.*)$', a.list, re.M)
