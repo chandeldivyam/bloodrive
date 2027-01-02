@@ -13,25 +13,24 @@ pub struct Entry { handle: u32, words: str }
 /// nor a new list nor a no changes that.
 pub struct Doubts { all: Vec<Doubt> = [] }
 
-/// `whose` is what the window said then about whom it's for, and `entries` are those that were in the
-/// list.
-priv struct Doubt { press: Press, whose: Vec<str>, entries: Vec<Entry> }
+/// `saw` is everything the window said right before it, and `entries` are those that were in the list.
+priv struct Doubt { press: Press, saw: Option<Vec<str>>, entries: Vec<Entry> }
 
-/// What tells whom a button is for, other than its own row: the window's title, the page's address,
-/// every name and text outside of lists, and which rows are selected. What's typed in a field doesn't
-/// count.
-priv fn whose(look: Look) -> Vec<str> {
+/// Everything the window says, in its fields and lists as well, and what's selected. Many apps use one
+/// button for everyone, and whom it's for can be in any of that. `.None` if we can't see all of it, or
+/// if something is selected that's out of sight.
+priv fn all_said(look: Look) -> Option<Vec<str>> {
+    if !look.is_complete() || look.unsettled { return .None }
     let out = [look.window.clone()].to_vec()
-    for i in 0..look.seen.len() {
-        let s = look.seen[i]
-        for h in s.chosen { out.push("#$h") }
-        if s.node.selected { out.push("#${s.handle}") }
-        if look.entry(i).is_some() { continue }
-        out.push(s.address.clone())
-        out.push(name_of(s))
-        if !is_field(s.node) { out.push(tidy(text_of(s))) }
+    for s in look.seen {
+        for h in s.chosen {
+            if !look.seen.any({ x => x.handle == h }) { return .None }
+            out.push("#$h")
+        }
+        if s.value is .Unknown { return .None }
+        out.push("${name_of(s)}\n${text_of(s)}\n${s.address}${if s.node.selected { "\nselected" } else { "" }}")
     }
-    out
+    .Some(out)
 }
 
 /// What pressing element `i` is, if it's called `name`.
@@ -46,10 +45,17 @@ priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
 
 /// Takes note of a press in this window that we can't tell about.
 pub fn Doubts.note(mut d: Doubts, look: Look, move press: Press) {
-    let whose = whose(look)
-    // The older one about the same button says nothing new, if it's for the same one.
-    d.all.retain({ x => !x.press.is_of_same(press) || x.press.name != press.name || x.press.words() != press.words() || x.whose != whose })
-    d.all.push(Doubt { press, whose, entries: entries_of(look) })
+    let saw = all_said(look)
+    // An older one about the same says nothing new.
+    d.all.retain({ x => x.press.name != press.name || !x.is_about(press, saw) })
+    d.all.push(Doubt { press, saw, entries: entries_of(look) })
+}
+
+/// Whether it's about this very button, and the window said the same then.
+priv fn Doubt.is_about(d: Doubt, p: Press, now: Option<Vec<str>>) -> bool {
+    if !d.press.is_of_same(p) { return false }
+    if d.saw is .Some(was) { if now is .Some(says) { return was == says } }
+    false
 }
 
 priv fn entries_of(look: Look) -> Vec<Entry> {
@@ -70,16 +76,14 @@ pub fn Doubts.question(d: Doubts, press: Press) -> Option<str> {
 
 /// Settles what someone said yes to, once we've seen the press work. `look` is from right before it.
 /// What it only could have done again stays: that "Send Later" works says nothing about "Send". And
-/// many apps use one Send button for every chat, so everything that tells whom it's for has to say the
-/// same. If a page has made the button anew, it may be for someone else, and the doubt stays.
+/// so does everything that may have been for someone else, because the window said anything else then
+/// or the page has made the button anew.
 pub fn Doubts.settle(mut d: Doubts, look: Look, press: Press) {
-    let whose = whose(look)
-    d.all.retain({ x => !x.press.is_of_same(press) || std.text.lower(x.press.name) != std.text.lower(press.name) || x.press.words() != press.words() || x.whose != whose })
+    let saw = all_said(look)
+    d.all.retain({ x => std.text.lower(x.press.name) != std.text.lower(press.name) || !x.is_about(press, saw) })
 }
 
 priv fn Press.is_of_same(a: Press, b: Press) -> bool { a.on == b.on && a.choice == b.choice }
-
-priv fn Press.words(p: Press) -> str { if p.entry is .Some(e) { e.words.clone() } else { "" } }
 
 priv fn named(name: str) -> str { if name.is_empty() { "something without a name" } else { quoted(name, MOST_NAME) } }
 

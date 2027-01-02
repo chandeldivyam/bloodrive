@@ -83,7 +83,7 @@ Right before anything is sent, it checks that everything around it still is as i
 - When a row is used again for an entry that says almost the same, it can look as if the row itself had changed. And a feed that gives each article an address and a title of its own while it scrolls can look like another page.
 - A slideshow that doesn't say that it's a list can move on by itself while we wait. Then it can look as if what it showed before was gone.
 - If something next to a text never stops moving, we can't tell whether that text is new.
-- After an unclear press, it asks before anything that could do the same again. That ends once you've said yes and it has worked, with the very same button and the same names and texts around it. So if a page makes its buttons anew, or a chat has gone on meanwhile, it asks more often than it would have to.
+- After an unclear press, it asks before anything that could do the same again. That ends once you've said yes and it has worked, but only for the very same button, in a window that said exactly the same both times. In a chat, which has gone on by then, or on a page that makes its buttons anew, it keeps asking.
 - What can only be clicked or typed into has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs and the address bar of a browser, and password fields in Safari.
 - A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
 - If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at, and the outcome is unclear.

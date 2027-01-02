@@ -114,11 +114,14 @@ test "only the same thing is settled" {
     assert asks(d, look, "Remove", "Ada")
     d.settle(look, press_in(look, "Remove", "Ada"))
     assert !asks(d, look, "Remove", "Ada")
-    // Two popups can have the same choices.
+    // Two popups can have the same choices, and one popup has several.
+    d.note(look, Press { on: 2, choice: true, name: "Move" })
     d.note(look, Press { on: 2, choice: true, name: "Copy" })
+    assert d.all.len() == 2
+    d.settle(look, Press { on: 2, choice: true, name: "Move" })
     for other in [Press { on: 3, choice: true, name: "Copy" }, Press { on: 2, choice: true, name: "Move" }] {
         d.settle(look, other)
-        assert !d.all.is_empty()
+        assert d.all.len() == 1
     }
     d.settle(look, Press { on: 2, choice: true, name: "copy" })
     assert d.all.is_empty()
@@ -128,23 +131,45 @@ test "a yes only settles what was for the same one" {
     let look = chat("", "", 10)
     for (from, to, settles) in [
         ("", "", true)
-        // Someone has written something in a chat.
-        ("11 text Ada", "11 text Ada: Hi!", true)
-        // The app uses the same button for every chat.
+        // The app uses the same button for every chat. Whose it is can be anywhere.
         ("4 text Ada", "4 text Bob", false)
         ("1 window Chat", "1 window Bob", false)
         ("chat.example/ada", "chat.example/bob", false)
         ("5 field Message Ada", "5 field Message Bob", false)
+        ("7 field To = Ada", "7 field To = Bob", false)
+        ("9 text Ada", "9 text Bob", false)
+        ("9 text Ada", "9 text Ada\n                12 text Bob", false)
+        // The list uses the selected row for someone else.
+        ("11 text Ada", "11 text Bob", false)
         // The page has made the button anew.
-        ("2 button Send", "9 button Send", false)
+        ("2 button Send", "99 button Send", false)
     ] {
         let d = Doubts {}
         d.note(look, press_in(look, "Send", ""))
         let later = chat(from, to, 10)
-        // What's typed there doesn't count.
-        later.seen[3].value = .Text { text: "Hi", spoken: "" }
         d.settle(later, press_in(later, "Send", ""))
         assert asks(d, look, "Send", "") != settles
+    }
+    // Something that says it with a number, such as which of two buttons is on.
+    let to_bob = look.clone()
+    to_bob.seen[1].value = .Number(1.0)
+    // If we can't see whose it is, it may be someone else's: a part that couldn't be read or that was
+    // changing, a value that we don't understand, or a selected row that isn't in sight.
+    let torn = look.clone()
+    torn.unreadable = 1
+    let changing = look.clone()
+    changing.unsettled = true
+    let strange = look.clone()
+    strange.seen[3].value = .Unknown
+    let scrolled = chat("", "", 30)
+    for (first, second) in [
+        (look.clone(), to_bob), (torn.clone(), look.clone()), (look.clone(), torn.clone()), (torn.clone(), torn)
+        (changing.clone(), changing), (strange.clone(), strange), (scrolled.clone(), scrolled)
+    ] {
+        let d = Doubts {}
+        d.note(first, press_in(first, "Send", ""))
+        d.settle(second, press_in(second, "Send", ""))
+        assert asks(d, look, "Send", "")
     }
     // The same sheet, over another window.
     let over_bob = Look { window: "Bob", ..look.clone() }
@@ -158,7 +183,7 @@ test "a yes only settles what was for the same one" {
         let d = Doubts {}
         d.note(look, press_in(look, "Send", ""))
         let bob = chat("", "", if by_list { 20 } else { 10 })
-        if !by_list { bob.seen[8].node.selected = true }
+        if !by_list { bob.seen[11].node.selected = true }
         // Another try for Bob doesn't make us forget the one for Ada.
         d.note(bob, press_in(bob, "Send", ""))
         assert d.all.len() == 2
@@ -176,6 +201,9 @@ priv fn chat(from: str, to: str, chosen: u32) -> Look {
           6 page chat.example/ada
             4 text Ada
             5 field Message Ada
+            7 field To = Ada
+            8 list
+              9 text Ada
             2 button Send
             3 table 0 2
               10 row
@@ -184,7 +212,8 @@ priv fn chat(from: str, to: str, chosen: u32) -> Look {
                 21 text Bob
         """
     let look = sketch(if from.is_empty() { window } else { std.text.replace(window, from, to) })
-    look.seen[5].chosen = [chosen]
+    let table = look.seen.find_index({ s => s.handle == 3 }) ?? 0
+    look.seen[table].chosen = [chosen]
     look
 }
 
