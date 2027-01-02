@@ -795,6 +795,54 @@ priv const SCENES: str = """
       2 button@0,0,300,20 Rename
       3 text@0,20,300,20 Projects
       4 field@0,40,300,20 = Atlas
+    = Chrome renames a button of its own while the page changes | came | Archive is open | itself
+    1 window Shop
+      2 group@0,0,900,46
+        3 field@180,11,500,24 Address
+        4 button@700,6,160,34 Sign In to Chrome?
+      5 group@0,46,900,500
+        6 page@0,46,900,500 https://shop.example = Shop
+          7 heading@8,54,880,18 Shop
+          8 group@8,80,880,21
+            9 button@8,80,50,21 Save
+            10 button@60,80,96,21 Open archive
+            11 button@158,80,53,21 Cover
+          12 text@8,110,80,16 3 unread
+    >>
+    1 window Shop
+      2 group@0,0,900,46
+        3 field@180,11,640,24 Address
+        4 button@840,6,34,34 You
+      5 group@0,46,900,500
+        6 page@0,46,900,500 https://shop.example = Shop
+          7 heading@8,54,880,18 Shop
+          8 group@8,80,880,21
+            9 button@8,80,50,21 Save
+            10 button@60,80,106,21 Archive is open
+            11 button@168,80,53,21 Cover
+          12 text@8,110,80,16 3 unread
+    = the same while the page scrolls | came | Budget | none
+    1 window Shop
+      2 group@0,0,900,46
+        3 field@180,11,500,24 Address
+        4 button@700,6,160,34 Sign In to Chrome?
+      5 group@0,46,900,60
+        6 page@0,46,900,60 https://shop.example = Shop
+          7 LIST@0,46,900,60
+            10 ROW@46 Post 10
+            11 ROW@66 Post 11
+            12 ROW@86 Post 12
+    >>
+    1 window Shop
+      2 group@0,0,900,46
+        3 field@180,11,640,24 Address
+        4 button@840,6,34,34 You
+      5 group@0,46,900,60
+        6 page@0,46,900,60 https://shop.example = Shop
+          7 LIST@0,46,900,60
+            11 ROW@46 Post 11
+            12 ROW@66 Post 12
+            13 ROW@86 Budget
     """
 
 test "scenes" {
@@ -830,4 +878,4 @@ priv fn said_by(before: str, after: str, text: str, came_up: bool) -> str {
     }
 }
 
-priv const COUNT: u64 = 51
+priv const COUNT: u64 = 53

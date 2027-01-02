@@ -217,18 +217,18 @@ priv fn says_more(s: Side, page: u64, k: u64) -> bool {
 }
 
 /// Whether what element `i` says certainly wasn't at that place in the other look. We go from the
-/// element outwards, up to the window itself. What's in `known` is compared already.
+/// element outwards, up to its page or the window itself. What's in `known` is compared already.
 priv fn is_new(a: Side, b: Side, i: u64, mut known: Vec<Both>) -> bool {
     let twin = a.twin(b, i)
     // It said that before.
     if twin is .Some(j) { if b.marks.contains(j) { return false } }
-    let same = i == 0 && twin.is_some()
+    let same = (i == 0 && twin.is_some()) || is_same_page(a, b, i)
     let unknown = false
     let empty = false
     let at = i
     loop {
         if !empty && a.is_moving_itself(b, at) { return false }
-        if at == 0 { return same && !unknown }
+        if at == 0 || is_same_page(a, b, at) { return same && !unknown }
         let around = a.look.seen[at].parent
         if a.twin(b, around) is .Some(j) {
             if !known.any({ c => c.i == around }) { known.push(compare(a, b, around, j)) }
@@ -247,6 +247,14 @@ priv fn is_new(a: Side, b: Side, i: u64, mut known: Vec<Both>) -> bool {
         }
         at = around
     }
+}
+
+/// Whether element `i` is a page that's in both looks, at the same address. Then it doesn't matter
+/// what goes on around it. Chrome changes a button next to the address bar whenever it likes.
+priv fn is_same_page(a: Side, b: Side, i: u64) -> bool {
+    let s = a.look.seen[i]
+    if s.node.role != "AXWebArea" || s.address.is_empty() { return false }
+    if b.place.get_cloned(s.handle) is .Some(j) { b.look.seen[j].address == s.address } else { false }
 }
 
 /// Whether element `i` itself wasn't the same in the look right before, in either of the two.
