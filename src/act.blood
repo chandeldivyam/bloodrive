@@ -424,7 +424,9 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     needs { Ax, Hands, std.sys.Clock } {
     let timer = std.time.Timer.start()
     let h = shown.seen[p.target].handle
-    let blind = c.expect.is_none() && p.goal is .Nothing
+    // A line break at the end mostly sends the text, and then the field doesn't say it for long.
+    let sends = if c.what is .Type(text) { text.ends_with("\n") } else { false }
+    let blind = c.expect.is_none() && (sends || p.goal is .Nothing)
     // A password field doesn't say what's in it. Chromium shows at once which state a box
     // should get, and the page's answer comes together with the focus, because a press gives
     // something the focus first. If it had the focus already, nothing tells us about that.

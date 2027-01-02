@@ -59,7 +59,7 @@ I saw no change after "Empty trash". Press it again? (yes or no) no
 Not sent: You didn't say yes.
 ```
 
-`set #4 on` ticks a box, and `set #5 "Hello"` fills in a field or picks from a popup. `type "Hello"` types to whatever has the focus, and `key cmd+s` presses a key there. `.build/bloodrive` without anything else lists all of it.
+`set #4 on` ticks a box, and `set #5 "Hello"` fills in a field or picks from a popup. `type "Hello"` types to whatever has the focus, `type #5 "Hello"` at the end of a field, and `key cmd+s` presses a key. `.build/bloodrive` without anything else lists all of it.
 
 There are only three outcomes:
 
@@ -87,7 +87,7 @@ Right before anything is sent, it checks that everything around it still is as i
 - In the app that bloodrive itself runs in, such as your terminal, it presses no keys.
 - A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
 - If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at.
-- Firefox and VS Code haven't been tested.
+- We've tried Firefox only briefly, and VS Code not at all.
 
 ### Expecting a text
 
