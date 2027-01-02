@@ -434,8 +434,6 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     let limit = if blind { if quick { GUESS_MS } else { WATCH_MS } } else if never && c.expect.is_none() { GUESS_MS } else if p.goal is .Typed(_) { TYPED_MS } else { SEEN_MS }
     let list = noticed(before.front[0], c)
     let changed: Option<u64> = .None
-    // Before that, the text itself shows up, and that isn't what the line break has done.
-    let typed_only = sends
     let found = false
     let got = Later {}
     loop {
@@ -465,8 +463,8 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
                     }
                     let now = noticed(l, c)
                     if now != list {
-                        if !typed_only || !is_unsent(l, h, text) { changed = .Some(timer.elapsed_ms()) }
-                        typed_only = false
+                        // While the field still has all of it, the line break hasn't done anything yet.
+                        if !sends || !is_unsent(l, h, text) { changed = .Some(timer.elapsed_ms()) }
                         list = now
                     }
                     got.look = .Some(.Ok(l.clone()))

@@ -233,11 +233,14 @@ priv fn cut_off(typed: u64, total: u64, why: str) -> Refused {
 priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let all = Span { from: 0, count: length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." } }
     if all.count > 0 && !select(run, h, all)? { fail Refused { why: "I couldn't select what's in ${p.label}." } }
-    if !text.is_empty() { return type_out(look, p, run, h, text)? }
-    still_there(look, h, 0, 0)?
-    let last = Hands.key(run, DELETE_KEY, 0)
-    if stopped(last) is .Some(why) { fail Refused { why: stop_words(why) } }
-    last
+    // In a field with one line, Return leaves what's selected.
+    if text.is_empty() || with_line_ends(text).starts_with("\n") {
+        still_there(look, h, 0, 0)?
+        let last = Hands.key(run, DELETE_KEY, 0)
+        if stopped(last) is .Some(why) { fail Refused { why: stop_words(why) } }
+        if text.is_empty() { return last }
+    }
+    type_out(look, p, run, h, text)?
 }
 
 /// Puts the caret at the end of what's in field `h`.
