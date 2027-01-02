@@ -209,7 +209,7 @@ test "typing needs a field that has the focus" {
     let f = writing()
     let send = f.pressable(1, "AXButton", "Send")
     let page = f.add(1, Node { role: "AXWebArea", title: "Inbox", frame: .Some(Rect { y: 200.0, width: 800.0, height: 300.0 }) })
-    let instead = "Say which field it's for, such as set #3 \"text\"."
+    let instead = "Say which field it's for, such as type #3 \"text\"."
     let myself = "I'm running in Notes myself, so I press no keys there."
     // Of the window itself and the button, the button has the focus for a space to press it.
     for (at, ours, line, says) in [
@@ -254,6 +254,57 @@ test "a key goes to whatever has the focus, or to the whole window" {
         Stage.change(.Focus(2))
         assert p.tell("key cmd+w", false)? == "Not sent: Something else has the keyboard now."
         assert Stage.log() == ["key cmd+s"]
+    }
+}
+
+/// Calculator has a place for its digits, and makes that anew once someone asks for it. Neither is in
+/// the list. Nor is a field that's new.
+priv fn calculating() -> Fake {
+    let f = Fake { ahead: .Some(1), ..using("Calculator") }
+    f.pressable(1, "AXButton", "7")
+    let digits = f.add(0, Node { role: "AXScrollArea" })
+    f.add(0, Node { role: "AXUnknown" })
+    f.field(0, "", "")
+    f.focus(digits)
+    f
+}
+
+test "a key goes to something that isn't in the list, too" {
+    let (seven, digits, anew, field) = (2u32, 3u32, 4u32, 5u32)
+    for (to, goes) in [(digits, true), (anew, true), (1, true), (field, false), (seven, false)] {
+        provide { std.sys.Clock.Test, Live(calculating(), Script {}) } {
+            let p = Person {}
+            p.look()?
+            Stage.change(.Focus(to))
+            assert p.tell("key 7", false)? == (if goes { "Sent: `key 7`. Nothing has changed in the window since." } else { "Not sent: Something else has the keyboard now." })
+        }
+    }
+    provide { std.sys.Clock.Test, Live(calculating(), Script {}) } {
+        let p = Person {}
+        assert p.say("type \"7\"")? == "Not sent: Nothing in the list has the focus. Say which field it's for, such as type #3 \"text\"."
+    }
+}
+
+test "only a menu takes the keys from the window that has them" {
+    for (layer, says) in [(0i32, "Worked: #2 says \"Hi\"."), (101, "Not sent: Notes has opened another window.")] {
+        provide { std.sys.Clock.Test, Live(writing(), Script {}) } {
+            let p = Person {}
+            p.look()?
+            Stage.change(.Window(7, layer))
+            assert p.tell("type \"Hi\"", false)? == says
+        }
+    }
+}
+
+test "after a key that only moves the focus, there's nothing more to wait for" {
+    for (key, moves, most) in [("tab", true, 200u64), ("tab", false, 1200)] {
+        provide { std.sys.Clock.Test, Live(writing(), Script { does: if moves { [on(3, "key tab", 20, [.Focus(2)])].to_vec() } else { nothing() } }) } {
+            let p = Person {}
+            p.look()?
+            let start = ms()
+            p.tell("key $key", false)?
+            assert (ms() - start <= 200) == moves && ms() - start <= most
+        }
     }
 }
 
@@ -376,6 +427,45 @@ test "a field that only takes keys is typed into" {
             let p = Person {}
             assert p.say("set {Address} \"$site\"")? == "Not sent: $says"
         }
+    }
+}
+
+test "a text can go to the end of any field" {
+    let (to, body, send) = (2u32, 3u32, 4u32)
+    for (line, old, says, log) in [
+        // It gets the focus first, and keeps what's in there.
+        ("type #1 \", Bob\"", "", "Worked: #1 says \"Ada, Bob\".", "AXFocused To, AXSelectedTextRange To, types , Bob")
+        ("type #2 \"\\n- milk\"", "Groceries\n- eggs", "Worked: #2 says \"Groceries\\n- eggs\\n- milk\".", "AXSelectedTextRange Message, key return, types - milk")
+        // There's nothing in there, or only what Safari says of an empty box on a page.
+        ("type #2 \"Hi\"", "", "Worked: #2 says \"Hi\".", "types Hi"), ("type #2 \"Hi\"", "\n", "Worked: #2 says \"Hi\\n\".", "types Hi")
+        ("type #3 \"Hi\"", "", "Not sent: #3 takes no text. It's a button.", ""), ("type #1 \"\"", "", "Not sent: There's nothing to type.", "")
+    ] {
+        let f = written(old)
+        f.pressable(1, "AXButton", "Send")
+        // Its caret is at the start. And a native field selects all once it gets the focus.
+        f.els[body.to_u64()].selected = .Some(Span { from: 0, count: 0 })
+        f.els[to.to_u64()].selected = .Some(Span { from: 0, count: 3 })
+        provide { std.sys.Clock.Test, Live(f, Script {}) } {
+            let p = Person {}
+            assert p.say(line)? == says
+            assert std.text.join(Stage.log(), ", ") == log
+        }
+    }
+    // Its caret can't be moved, or it doesn't get the focus.
+    for (secret, wait, says) in [(true, 0u64, "I couldn't get to the end of what's in #1."), (false, 9000, "Something else has the keyboard now.")] {
+        let f = writing()
+        if secret { f.els[to.to_u64()].secret = ["AXSelectedTextRange"] }
+        provide { std.sys.Clock.Test, Live(f, Script { page: .Some(wait) }) } {
+            let p = Person {}
+            assert p.say("type #1 \", Bob\"")? == "Not sent: $says"
+            assert !std.text.join(Stage.log(), ", ").contains("types")
+        }
+    }
+    // The same text in the same field asks first, whichever way it's said.
+    provide { std.sys.Clock.Test, Live(writing(), Script { does: [on(body, "type", 0, [])] }) } {
+        let p = Person {}
+        assert p.say("type #2 \"Hi\"")? == "Sent: `type #2 \"Hi\"`, but #2 is empty. Nothing has changed in the window since."
+        assert p.say("type \"Hi\"")? == "I saw no change after typing \"Hi\". Type it again?"
     }
 }
 

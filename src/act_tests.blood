@@ -621,6 +621,15 @@ test "nothing is sent if anything that tells whose it is has changed" {
             assert Stage.log().is_empty()
         }
     }
+    // It can take macOS a moment to show the window itself. This one has the same place and size.
+    let late = Fake { shown: [], ..contacts() }
+    late.els[1].node.frame = .Some(Rect { width: 300.0, height: 200.0 })
+    provide { std.sys.Clock.Test, Live(late, Script {}) } {
+        let p = Person {}
+        p.look()?
+        Stage.change(.Window(1, 0))
+        assert p.tell("press {Call}", false)?.starts_with("Sent: ")
+    }
     // The rows are sorted anew, and the app only moves their names.
     provide { std.sys.Clock.Test, Live(contacts(), Script {}) } {
         let p = Person {}

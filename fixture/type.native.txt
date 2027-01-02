@@ -26,3 +26,8 @@ Sent: `key shift+tab`. Now field "Search" has the focus.
 > type "letters"
 Worked: {Search} says "letters".
 ~ typed Search = letters
+
+# It goes on at the end of another field, which gets the focus for that.
+> type {Name} " Jr."
+Worked: {Name} says "Grace Hopper Jr.".
+~ typed Name = Grace Hopper Jr.

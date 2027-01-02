@@ -23,21 +23,22 @@ pub struct Typing { text: str, from: u64 }
 /// focus in the list.
 priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let look = shown.look
-    let focus = focus_of(look)
-    let target = if focus is .Some(f) { look.seen.find_index({ s => s.handle == f }) ?? 0 } else { 0 }
+    // What has it may not be in the list. A key goes there all the same, such as in Calculator.
+    let listed = look.seen.find_index({ s => look.focus == .Some(s.handle) })
+    let target = listed ?? 0
     let h = look.seen[target].handle
     let line = if shown.lines.find_index({ l => l.handle == .Some(h) }) is .Some(n) { shown.lines[n].clone() } else { Line { depth: 0, kind: "" } }
-    let label = if focus.is_none() { "The window" } else if line.number > 0 { "#${line.number}" } else { "What has the focus" }
+    let label = if target == 0 { "The window" } else if line.number > 0 { "#${line.number}" } else { "What has the focus" }
     let way: Way = .Press
     if c.what is .Key(k) {
         let (place, held) = Ax.layout().press(k) ?? fail Refused { why: "This keyboard has no key for ${k.told()}." }
         way = .Key(place, held)
     }
     if c.what is .Type(text) {
-        let instead = "Say which field it's for, such as set #3 \"text\"."
+        let instead = "Say which field it's for, such as type #3 \"text\"."
         if text.is_empty() { fail Refused { why: "There's nothing to type." } }
         if look.front == .Menu { fail Refused { why: "A menu is open. Press the item you want." } }
-        if focus.is_none() { fail Refused { why: "Nothing in the list has the focus. $instead" } }
+        if listed.is_none() { fail Refused { why: "Nothing in the list has the focus. $instead" } }
         // A space would press it.
         if line.kind is "button" | "link" | "checkbox" | "switch" | "toggle" | "radio button" | "popup" | "tab" | "slider" | "stepper" | "disclosure triangle" {
             fail Refused { why: "$label has the focus, and it's a ${line.kind}. $instead" }
@@ -45,16 +46,8 @@ priv fn plan_keys(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused
         way = .Type(text.clone())
     }
     let pins = pin(look, shown.lines, target, label, c.whom, true)?
-    Plan { target, label, kind: line.kind.clone(), name: line.name.clone(), way, goal: .Nothing, pins, guesses: false, to: focus }
+    Plan { target, label, kind: line.kind.clone(), name: line.name.clone(), way, goal: .Nothing, pins, guesses: false, to: look.focus }
 }
-
-/// What has the focus. `.None` if nothing in the window does.
-priv fn focus_of(look: Look) -> Option<u32> {
-    .Some(look.seen[look.seen.find_index({ s => s.node.focused && !is_backdrop(s.node) })?].handle)
-}
-
-/// A window or a page. If it has the focus, nothing in there does.
-priv fn is_backdrop(n: Node) -> bool { n.role is "AXApplication" | "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu" | "AXWebArea" }
 
 /// Sends what goes to whatever has the keyboard. So first, that has to be the right thing. Everything
 /// around it has just been checked, and from here on, only this and the gate decide.
@@ -72,18 +65,27 @@ priv fn use_keyboard(shown: Look, p: Plan, c: Command, run: u32, before: Before)
             take_keyboard(shown, p.to, FRONT_MS)?
             let from = caret(h)
             let call = type_out(shown, run, h, text)?
-            let goal: Goal = .Nothing
-            if p.kind is "field" | "search field" | "text box" | "combo box" { if from is .Some(at) { goal = .Typed(Typing { text: as_typed(text), from: at }) } }
-            watch(shown, Plan { goal, ..p.clone() }, c, run, call, before, false)
+            watch(shown, Plan { goal: typed_at(p.kind, text, from), ..p.clone() }, c, run, call, before, false)
         }
-        .TypeOver(text) => {
+        .TypeOver(text) | .TypeOn(text) => {
             if !has_focus(h) { if stopped(Hands.set_flag(run, h, c"AXFocused", true)) is .Some(why) { fail Refused { why: stop_words(why) } } }
             take_keyboard(shown, .Some(h), FOCUS_MS)?
-            let call = type_over(shown, p, run, h, text)?
-            watch(shown, p, c, run, call, before, false)
+            if p.way is .TypeOver(_) {
+                let call = type_over(shown, p, run, h, text)?
+                return watch(shown, p, c, run, call, before, false)
+            }
+            let from = to_end(shown, p, run, h)?
+            let call = type_out(shown, run, h, text)?
+            watch(shown, Plan { goal: typed_at(p.kind, text, .Some(from)), ..p.clone() }, c, run, call, before, false)
         }
         _ => fail Refused { why: "That doesn't need the keyboard." }
     }
+}
+
+/// What has to come of typing into such a field: the text at this place. A password field can't tell.
+priv fn typed_at(kind: str, text: str, from: Option<u64>) -> Goal {
+    let at = from ?? return .Nothing
+    if kind is "field" | "search field" | "text box" | "combo box" { .Typed(Typing { text: as_typed(text), from: at }) } else { .Nothing }
 }
 
 /// Brings the window to the front, unless it's there already.
@@ -147,9 +149,12 @@ priv fn misplaced(look: Look, to: Option<u32>) -> Option<str> needs { Ax } {
         }
     }
     if now == to { return .None }
-    if to.is_none() {
+    // If the list didn't say what has the focus, that can be anything else that isn't in there, and isn't
+    // for writing. Calculator makes such a thing anew once someone asks for it.
+    if to.is_none() || !look.has(to ?? 0) {
         let h = now ?? return .None
-        if is_backdrop(Ax.read(h) ?? return .Some("I can't tell what has the keyboard.")) { return .None }
+        let n = Ax.read(h) ?? return .Some("I can't tell what has the keyboard.")
+        if is_backdrop(n) || !(takes_text(n) || look.has(h)) { return .None }
     }
     .Some("Something else has the keyboard now.")
 }
@@ -200,16 +205,7 @@ priv fn cut_off(typed: u64, total: u64, why: str) -> Refused {
 /// Replaces all that's in field `h`.
 priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
     let all = Span { from: 0, count: length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." } }
-    if all.count > 0 {
-        if stopped(Hands.select_text(run, h, all)) is .Some(why) { fail Refused { why: stop_words(why) } }
-        let timer = std.time.Timer.start()
-        Ax.budget(FRONT_MS)
-        while selected(h) != .Some(all) {
-            if timer.elapsed_ms() >= FRONT_MS { fail Refused { why: "I couldn't select what's in ${p.label}." } }
-            std.time.sleep(std.time.millis(5))
-        }
-        still_there(look, h, 0, 0)?
-    }
+    if all.count > 0 && !select(look, run, h, all)? { fail Refused { why: "I couldn't select what's in ${p.label}." } }
     let last = if text.is_empty() { Hands.key(run, DELETE_KEY, 0) } else { type_out(look, run, h, text)? }
     if stopped(last) is .Some(why) { fail Refused { why: stop_words(why) } }
     if text.is_empty() { return last }
@@ -219,6 +215,30 @@ priv fn type_over(look: Look, p: Plan, run: u32, h: u32, text: str) -> u32 needs
     Ax.budget(CHECK_MS)
     if (selected(h) ?? return last).count > 0 && misplaced(look, .Some(h)).is_none() { last = Hands.key(run, DELETE_KEY, 0) }
     last
+}
+
+/// Puts the caret at the end of what's in field `h`, and returns that place.
+priv fn to_end(look: Look, p: Plan, run: u32, h: u32) -> u64 needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    let end = length_of(h) ?? fail Refused { why: "${p.label} doesn't say what's in it now." }
+    // Safari says that an empty box on a page has a line break.
+    if end == 1 && (Ax.text(h, Span { from: 0, count: 1 }) ?? "") == "\n" { if caret(h) is .Some(at) { return at } }
+    if !select(look, run, h, Span { from: end, count: 0 })? { fail Refused { why: "I couldn't get to the end of what's in ${p.label}." } }
+    end
+}
+
+/// Selects a part of the text in field `h`, and returns whether it is now.
+priv fn select(look: Look, run: u32, h: u32, part: Span) -> bool needs { Ax, Hands, std.sys.Clock } fails { Refused } {
+    Ax.budget(FRONT_MS)
+    if selected(h) == .Some(part) { return true }
+    if stopped(Hands.select_text(run, h, part)) is .Some(why) { fail Refused { why: stop_words(why) } }
+    let timer = std.time.Timer.start()
+    Ax.budget(FRONT_MS)
+    while selected(h) != .Some(part) {
+        if timer.elapsed_ms() >= FRONT_MS { return false }
+        std.time.sleep(std.time.millis(5))
+    }
+    still_there(look, h, 0, 0)?
+    true
 }
 
 /// How many characters are in a field. Native password fields say that, and nothing else.

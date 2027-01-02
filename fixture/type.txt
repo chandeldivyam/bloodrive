@@ -45,6 +45,11 @@ Sent: `type "123456"`, but {Code} says "123". New since then: field "Code" = "12
 ~ typed Code = 123
 ~ typed Number = 456
 
+# It goes on at the end of another field, which gets the focus for that.
+> type {Letter} ", Ada"
+Worked: {Letter} says "Ciao, Ada".
+~ typed Letter = Ciao, Ada
+
 # A shortcut, and the same one again.
 > key cmd+s
 Sent: `key cmd+s`. New since then: text "Saved". Gone: text "Draft".

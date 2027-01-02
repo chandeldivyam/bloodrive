@@ -1572,3 +1572,33 @@ test "in the background, a text box says itself that it has the focus" {
         provide { std.sys.Clock.Test, Ax.Fake(f) } { assert [s.handle for s in see(0, Limits {})?.seen if s.node.focused] == says }
     }
 }
+
+test "a field that's in none of the windows is listed while it has the focus" {
+    let f = app_with("Main")
+    f.titled(1, "AXImage", "untitled folder")
+    // The Finder has one to change a name in.
+    let name = f.field(0, "", "untitled folder")
+    f.els[name.to_u64()].node.focused = true
+    provide { std.sys.Clock.Test, Ax.Fake(f.clone()) } {
+        assert listed()? == """
+            #1 image "untitled folder"
+            #2 field with no name = "untitled folder" · focused
+
+            """
+    }
+    // Something else there is only worth knowing about. And what's behind an open sheet isn't in the list.
+    f.els[name.to_u64()].node.role = "AXUnknown"
+    provide { std.sys.Clock.Test, Ax.Fake(f) } {
+        let l = see(0, Limits {})?
+        assert l.focus == .Some(name) && !l.has(name)
+    }
+    let g = app_with("Documents")
+    let to = g.field(1, "To", "")
+    g.els[to.to_u64()].node.focused = true
+    g.text(g.add(1, Node { role: "AXSheet", frame: .Some(Rect { width: 300.0, height: 200.0 }) }), "Saving…")
+    g.shown = [OnScreen { number: 1, frame: Rect { width: 800.0, height: 600.0 } }, OnScreen { number: 2, frame: Rect { width: 300.0, height: 200.0 } }]
+    provide { std.sys.Clock.Test, Ax.Fake(g) } {
+        let l = see(0, Limits {})?
+        assert l.front == .Sheet && l.focus == .Some(to) && !l.has(to)
+    }
+}
