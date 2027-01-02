@@ -83,7 +83,7 @@ Right before anything is sent, it checks that everything around it still is as i
 - Of a text with more than 2,000 characters, we read only what's in sight.
 - A clock that ticks or a new number of unread messages counts as a change, too. So after that, the same press doesn't ask. And next to a clock that shows seconds, [nothing can be pressed yet](https://github.com/chandeldivyam/bloodrive/issues/26), because the text there is never the same as in the list.
 - What can only be clicked has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs of a browser, menus that a page draws itself, and a field that should only get the focus.
-- The body of a message in Mail isn't in the list, so nothing can be typed there yet.
+- The body of a message in Mail is one text box in the list. The links in it have no numbers of their own.
 - In the app that bloodrive itself runs in, such as your terminal, it presses no keys.
 - A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
 - If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at.

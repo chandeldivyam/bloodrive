@@ -16,6 +16,8 @@ bloodrive is under the [MIT licence](LICENSE). These parts started out in other 
 | How a text can come back a little different | `normalizeAXText`, there | `plain_text` in `src/act.blood` |
 | An address takes the place of the old one | `typesAsKeys` and `selectWholeText`, there | `type_over` in `src/keyboard.blood` |
 | Which key goes to the end of a text | `macDocumentEnds` in `app/Sources/FreefallCore/EventPlan.swift` | `to_end` in `src/keyboard.blood` |
+| The body of a message in Mail is a page that can be edited | `MailComposeBody.swift` and `MailBodyFocus.swift` in `app/Sources/FreefallClient` | `is_writable` in `mac/ax.m` |
+| What's written in such a page | `WebAreaText.swift`, there | `page_text` in `mac/ax.m` |
 | Whether a text has arrived, and how long to wait for it | `textLanded` in `app/Sources/FreefallClient/InputFocus.swift` | `Typing.has_arrived` and `watch` in `src/keyboard.blood` and `src/act.blood` |
 | A name that ends in "…" | `normalizedName` in `app/Sources/FreefallClient/LiveSupport.swift` | `without_dots` in `src/choose.blood` |
 | Reports of modifier keys that haven't changed | `InputArbiter` in `app/Sources/FreefallCore/Safety.swift` | `on_input` in `mac/hands.m` |
@@ -52,7 +54,7 @@ SOFTWARE.
 |---|---|---|
 | Counting what the person presses, so that even the shortest tap is noticed | `strokes` and `clicks` in `app/native.js` | `count_presses` and `count_clicks` in `mac/hands.m` |
 | Which characters go out together, so that macOS makes no full stop of two spaces, and how long to wait after them | `macText` and `macRest` in `app/input-guard.js`, with their tests | `split_up` and `rest_after` in `src/typing.blood` |
-| Which key has a letter on this keyboard | `findKey` in `app/mac-keys.js` | `Layout.press` in `src/keys.blood` |
+| Which key has a letter on this keyboard, and what five keyboards type | `findKey` in `app/mac-keys.js`, and `test/mac-keys.test.js` | `Layout.find` in `src/keys.blood`, and `LAYOUTS` in `src/keys_tests.blood` |
 | The names of keys | `aliases` in `app/commands.js` | `ALIASES` in `src/keys.blood` |
 | How to bring a window to the front, and how long the app needs to notice | `bringForward` in `app/controls/forward-mac.js` | `come_forward` in `src/keyboard.blood` |
 
