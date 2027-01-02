@@ -69,7 +69,7 @@ There are only three outcomes:
 
 Right before anything is sent, it checks that everything around it still is as in the list you saw. If the row belongs to someone else by now, or a dialog lies over the button, nothing goes out. And it never does again what may have worked already, unless you say yes.
 
-**You can stop it at any time.** Any key, click or scrolling ends what it's doing, and so does moving the pointer more than a little. That usually takes 1 or 2 milliseconds, or 20 to 30 in a password field, because that hides the keyboard from every app. If bloodrive itself can't tell any more whether you touch anything, it stops as well, after 50. For this, `act` also needs Input Monitoring access: System Settings > Privacy & Security > Input Monitoring.
+**You can stop it at any time.** Any key, click or scrolling ends what it's doing, and so does moving the pointer more than a little. That usually takes less than a millisecond, or about 5 in a password field, because that hides the keyboard from every app. If bloodrive itself can't tell any more whether you touch anything, it stops as well: after 50 milliseconds, or after 15 in a password field. If you tap a key for an even shorter time there, it can take half a second. For this, `act` also needs Input Monitoring access: System Settings > Privacy & Security > Input Monitoring.
 
 ## Known gaps
 
@@ -81,7 +81,9 @@ Right before anything is sent, it checks that everything around it still is as i
 - Some lists hold nothing but the rows in sight, or use a row again once it's out of sight. At the end of such a list, a new row can't be told from one that was scrolled to, so that's unclear. The same goes for text on a page behind a dialog that has just closed.
 - Some lists name only the rows that are still ahead. At the end of such a list, a row that has scrolled out of sight can look as if it had been deleted.
 - When a row is used again for an entry that says almost the same, it can look as if the row itself had changed. And a feed that gives each article an address and a title of its own while it scrolls can look like another page.
+- A slideshow that doesn't say that it's a list can move on by itself while we wait. Then it can look as if what it showed before was gone.
 - If something next to a text never stops moving, we can't tell whether that text is new.
+- After an unclear press, it asks before anything that could do the same again. That ends once you've said yes and it has worked, with the very same button and the same names and texts around it. So if a page makes its buttons anew, or a chat has gone on meanwhile, it asks more often than it would have to.
 - What can only be clicked or typed into has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs and the address bar of a browser, and password fields in Safari.
 - A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
 - If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at, and the outcome is unclear.
