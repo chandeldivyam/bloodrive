@@ -252,14 +252,10 @@ void bd_end(void) {
     os_unfair_lock_unlock(&g_gate_lock);
 }
 
-// OPEN, or why calls of this run can't go out any more. `ago` is for how many milliseconds.
-uint32_t bd_gate(uint32_t run, double *ago) {
+// OPEN, or why calls of this run can't go out any more.
+uint32_t bd_gate(uint32_t run) {
     uint64_t now;
-    uint32_t why = pass(run, &now);
-    os_unfair_lock_lock(&g_gate_lock);
-    *ago = why && run == g_gate.run ? (double)(now - g_gate.closed) / 1e6 : 0;
-    os_unfair_lock_unlock(&g_gate_lock);
-    return why;
+    return pass(run, &now);
 }
 
 // Whether we can hear the person right now. This opens nothing that has closed.
@@ -270,11 +266,11 @@ int32_t bd_hears(void) {
     return yes;
 }
 
-// A call to another app. Guarded by g_calls_lock.
+// A call to another app. What the app answers isn't kept, because that's no proof of anything.
+// Guarded by g_calls_lock.
 @interface Call : NSObject {
     @public uint32_t state, why;
-    int32_t error;
-    uint64_t sent, returned;
+    uint64_t sent;
 }
 @end
 @implementation Call
@@ -282,10 +278,9 @@ int32_t bd_hears(void) {
 
 // What bd_call reports. Matches `CallFacts` in src/mac.blood.
 typedef struct {
-    double sent_ago, returned_ago;  // in milliseconds
+    double ago;    // for how many milliseconds it has been out
     uint32_t state;
-    uint32_t why;   // what closed the gate, if the call was refused
-    int32_t error;  // what the app answered, if it has returned
+    uint32_t why;  // what closed the gate, if the call was refused
 } BDCall;
 
 static NSMutableArray<Call *> *g_calls;
@@ -295,7 +290,7 @@ id bd_element(uint32_t h);  // in ax.m
 
 // Makes a call on a thread of its own, because a press that opens a dialog can take until the
 // dialog is closed. Returns the call's number.
-static uint32_t make_call(uint32_t run, uint32_t h, AXError (^what)(AXUIElementRef e)) {
+static uint32_t make_call(uint32_t run, uint32_t h, void (^what)(AXUIElementRef e)) {
     id element = bd_element(h);
     Call *c = [Call new];
     os_unfair_lock_lock(&g_calls_lock);
@@ -316,11 +311,9 @@ static uint32_t make_call(uint32_t run, uint32_t h, AXError (^what)(AXUIElementR
             c->sent = when;
             os_unfair_lock_unlock(&g_calls_lock);
             if (why) return;
-            AXError error = what(e);
+            what(e);
             os_unfair_lock_lock(&g_calls_lock);
             c->state = CALL_RETURNED;
-            c->error = error;
-            c->returned = now_ns();
             os_unfair_lock_unlock(&g_calls_lock);
         }
     });
@@ -330,7 +323,7 @@ static uint32_t make_call(uint32_t run, uint32_t h, AXError (^what)(AXUIElementR
 uint32_t bd_press(uint32_t run, uint32_t h, const char *action) {
     @autoreleasepool {
         NSString *name = @(action);
-        return make_call(run, h, ^(AXUIElementRef e) { return AXUIElementPerformAction(e, (__bridge CFStringRef)name); });
+        return make_call(run, h, ^(AXUIElementRef e) { AXUIElementPerformAction(e, (__bridge CFStringRef)name); });
     }
 }
 
@@ -338,7 +331,7 @@ uint32_t bd_set_flag(uint32_t run, uint32_t h, const char *attribute, int32_t on
     @autoreleasepool {
         NSString *name = @(attribute);
         return make_call(run, h, ^(AXUIElementRef e) {
-            return AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, on ? kCFBooleanTrue : kCFBooleanFalse);
+            AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, on ? kCFBooleanTrue : kCFBooleanFalse);
         });
     }
 }
@@ -348,7 +341,7 @@ uint32_t bd_set_text(uint32_t run, uint32_t h, const char *attribute, const uint
         NSString *name = @(attribute);
         NSString *value = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
         return make_call(run, value ? h : UINT32_MAX, ^(AXUIElementRef e) {
-            return AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, (__bridge CFStringRef)value);
+            AXUIElementSetAttributeValue(e, (__bridge CFStringRef)name, (__bridge CFStringRef)value);
         });
     }
 }
@@ -357,9 +350,8 @@ uint32_t bd_set_text(uint32_t run, uint32_t h, const char *attribute, const uint
 void bd_call(uint32_t number, BDCall *out) {
     os_unfair_lock_lock(&g_calls_lock);
     Call *c = number < g_calls.count ? g_calls[number] : nil;
-    *out = (BDCall){ .state = c ? c->state : CALL_REFUSED, .why = c ? c->why : STOP_ENDED, .error = c ? c->error : 0 };
-    if (out->state != CALL_WAITING && c) out->sent_ago = (double)(now_ns() - c->sent) / 1e6;
-    if (out->state == CALL_RETURNED) out->returned_ago = (double)(now_ns() - c->returned) / 1e6;
+    *out = (BDCall){ .state = c ? c->state : CALL_REFUSED, .why = c ? c->why : STOP_ENDED };
+    if (c && c->state >= CALL_SENT) out->ago = (double)(now_ns() - c->sent) / 1e6;
     os_unfair_lock_unlock(&g_calls_lock);
 }
 

@@ -20,6 +20,8 @@ pub enum Change {
     /// A window with this number comes up, at this layer, fades, or goes away.
     Window(u32, i32), Fade(u32), Close(u32)
     Restart
+    /// It doesn't answer until then.
+    Freeze(u64)
 }
 
 /// How the app and the person behave while someone uses the app.
@@ -76,6 +78,7 @@ priv fn Running.apply(mut r: Running, c: Change) {
         .Fade(number) => for i in 0..r.f.shown.len() { if r.f.shown[i].number == number { r.f.shown[i].alpha = 0.5 } }
         .Close(number) => r.f.shown.retain({ w => w.number != number })
         .Restart => r.f.started += 1
+        .Freeze(till) => r.f.frozen = till
     }
 }
 
@@ -954,6 +957,30 @@ test "it says why a text doesn't count" {
         assert p.say("set {Name} \"Al\" expect no \"Enter a\"")?.starts_with("Unclear: `set #2 \"Al\"` was sent, and #2 says \"Al\". \"Enter a\" is still there. New since then: ")
         // The field says so, and that's enough. The text only has to be there, or be gone.
         assert p.say("set {Name} \"Alexandra\" expect \"longer\"")? == "Worked: #2 says \"Alexandra\", and \"longer\" is there."
+    }
+}
+
+/// A window in which both things do the same, 10 ms after they're pressed.
+priv fn settings(then: Change) -> (Fake, Script) {
+    let f = using("Settings")
+    let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+    f.els[sync.to_u64()].can.push("AXPress")
+    let save = f.pressable(1, "AXButton", "Save")
+    (f, Script { does: [on(sync, "AXPress", 10, [then.clone()]), on(save, "AXPress", 10, [then.clone()])] })
+}
+
+test "an app that hangs or quits doesn't pass for one in which nothing happens" {
+    for c in [(Change.Freeze(60_000), "is not responding"), (Change.Restart, "has quit")] {
+        let s = settings(c.0)
+        provide { std.sys.Clock.Test, Live(s.0, s.1) } {
+            let p = Person {}
+            assert p.say("press {Save} expect \"Saved\"")? == "Unclear: `press #2` was sent. Notes ${c.1}."
+        }
+    }
+    let s = settings(.Freeze(60_000))
+    provide { std.sys.Clock.Test, Live(s.0, s.1) } {
+        let p = Person {}
+        assert p.say("set {Sync} on")? == "Unclear: `set #1 on` was sent, but #1 doesn't answer."
     }
 }
 

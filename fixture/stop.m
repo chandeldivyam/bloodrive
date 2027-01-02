@@ -347,14 +347,13 @@ static uint32_t reason_for(const char *input) {
     return STOP_SILENCE;
 }
 
-// Whether a call was still going on at some time, or had just been made.
+// Whether a call had gone out right before some time.
 static BOOL busy_at(uint64_t when, uint32_t from) {
     BOOL busy = NO;
     os_unfair_lock_lock(&g_calls_lock);
     for (NSUInteger n = from; n < g_calls.count; n++) {
         Call *c = g_calls[n];
-        if (c->state < CALL_SENT || c->sent > when) continue;
-        busy |= c->state == CALL_SENT || c->returned > when || ms_between(c->sent, when) < 50;
+        busy |= c->state >= CALL_SENT && c->sent <= when && ms_between(c->sent, when) < 20;
     }
     os_unfair_lock_unlock(&g_calls_lock);
     return busy;
@@ -460,7 +459,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     if (!over) problem(@"the gate never closed");
     else if (took > MOST_MS) problem([NSString stringWithFormat:@"the gate closed only after %.1f ms", took]);
     if (over && why != reason_for(input)) problem([NSString stringWithFormat:@"the gate closed for reason %u", why]);
-    if (!silent && !early && !busy_at(start, from)) problem(@"there was nothing left to stop");
+    if (s->work == PRESSING && !silent && !early && !busy_at(start, from)) problem(@"there was nothing left to stop");
     // The input has to come in the way a person's does. Password fields hide the keyboard from
     // every program, and elsewhere we can hear it.
     if (reason_for(input) == STOP_KEY) {

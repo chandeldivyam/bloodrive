@@ -188,15 +188,15 @@ priv fn looks_before(shown: Look, p: Plan, c: Command) -> Vec<Look> needs { Ax, 
     if front.seen[0].handle != shown.seen[0].handle { fail Refused { why: "Something else is in front now." } }
     let behind = front.behind
     let out = [front]
-    if behind.is_some() { if look_once(shown, behind) is .Some(l) { out.push(l) } }
+    if behind.is_some() { if (try look_once(shown, behind)) is .Ok(l) { out.push(l) } }
     out
 }
 
 /// One quick look, without waiting for anything.
-priv fn look_once(shown: Look, only: Option<u32>) -> Option<Look> needs { Ax } {
-    let app = Ax.app(shown.app.pid) ?? return .None
-    if app.started != shown.app.started { return .None }
-    try look(move app, Limits {}, only)
+priv fn look_once(shown: Look, only: Option<u32>) -> Look needs { Ax } fails { SeeError } {
+    let app = Ax.app(shown.app.pid) ?? fail .NoApp
+    if app.started != shown.app.started { fail .NoApp }
+    look(move app, Limits {}, only)?
 }
 
 /// Checks, and sends. Before the first call is out, it can still be refused.
@@ -303,6 +303,7 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec
     let timer = std.time.Timer.start()
     let blind = c.expect.is_none() && p.goal is .Nothing
     let after: Option<Look> = .None
+    let lost: Option<SeeError> = .None
     let list = if before.is_empty() { [] } else { phrases(before[0]) }
     let changed: Option<u64> = .None
     let guessed: Option<u64> = .None
@@ -319,14 +320,17 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec
         let seen: Option<str> = .None
         if c.expect.is_none() { if state is .Some(s) { seen = .Some("$s.") } }
         if !before.is_empty() {
-            if look_once(shown, .None) is .Some(l) {
-                if c.expect is .Some(e) {
-                    seen = proven(before, l, e)
-                    if seen.is_none() { seen = seen_with(state, l, e) }
+            match try look_once(shown, .None) {
+                .Ok(l) => {
+                    if c.expect is .Some(e) {
+                        seen = proven(before, l, e)
+                        if seen.is_none() { seen = seen_with(state, l, e) }
+                    }
+                    let now = phrases(l)
+                    if now != list { list = now; changed = .Some(timer.elapsed_ms()) }
+                    after = .Some(l.clone())
                 }
-                let now = phrases(l)
-                if now != list { list = now; changed = .Some(timer.elapsed_ms()) }
-                after = .Some(l)
+                .Err(e) => { after = .None; lost = .Some(e) }
             }
         }
         // Only what happens before the person touches anything counts, so this comes last. If we
@@ -346,7 +350,7 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Vec
         // Looking keeps the app busy, so there's a longer pause each time.
         std.time.sleep(std.time.millis(std.num.min(5 + now / 10, 100).to_i64()))
     }
-    .Unclear(so_far(shown, p, c, before, after))
+    .Unclear(so_far(shown, p, c, before, after, lost))
 }
 
 /// Whether at least `least` milliseconds have passed since this was first asked.
@@ -424,19 +428,27 @@ priv fn mentions(l: Look, text: str) -> bool {
     side(l, wanted, false).lines + side(l, wanted, true).lines > 0
 }
 
-/// What we know if we didn't see that it worked.
-priv fn so_far(shown: Look, p: Plan, c: Command, before: Vec<Look>, after: Option<Look>) -> str needs { Ax } {
+/// What we know if we didn't see that it worked. Without a look at the window `after` that,
+/// `lost` says why there's none.
+priv fn so_far(shown: Look, p: Plan, c: Command, before: Vec<Look>, after: Option<Look>, lost: Option<SeeError>) -> str needs { Ax } {
+    Ax.budget(CHECK_MS)
     let out = "`${c.short()}` was sent"
     let h = shown.seen[p.target].handle
     if !(p.goal is .Nothing) {
         if reached(p, h) is .Some(says) { out.push(", and $says.") }
-        else { out.push(", but ${if (try ask_again(h)) is .Ok(now) { p.says(now) } else { "${p.label} is gone" }}.") }
+        else {
+            let says = match try ask_again(h) { .Ok(now) => p.says(now), .Err(.Gone) => "${p.label} is gone", .Err(_) => "${p.label} doesn't answer" }
+            out.push(", but $says.")
+        }
     }
     else if p.kind == "password field" { out.push(". A password field doesn't say what's in it.") }
     else if c.expect.is_none() { out.push(". You didn't say what to expect, so I can't tell whether it worked.") }
     else { out.push(".") }
     if before.is_empty() { return out }
-    let .Some(last) = after else { out.push(" There's no window to read any more."); return out }
+    let .Some(last) = after else {
+        if lost is .Some(e) { out.push(" ${if e is .NoApp { "${inert(shown.app.name, MOST_NAME)} has quit." } else { explain(e) }}") }
+        return out
+    }
     if c.expect is .Some(e) { out.push(" ${quoted(e.text, MOST_NAME)} ${missed(e, before[0], last)}.") }
     if !before[0].is_complete() || !last.is_complete() { out.push(" I can't read all of the window.") }
     out.push(" ${changes(before[0], last)}")
