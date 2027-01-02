@@ -51,10 +51,9 @@ priv fn choice_in(window: OnScreen, menu: u32, wanted: str) -> Choice needs { Ax
 }
 
 /// A name in small letters, and without the dots that say that more will be asked.
-pub fn without_dots(name: str) -> str {
+priv fn without_dots(name: str) -> str {
     let low = std.text.lower(name)
-    let out = std.text.trim_end(std.text.strip_suffix(low, "…") ?? std.text.strip_suffix(low, "...") ?? low)
-    if out.is_empty() { low } else { out }
+    std.text.trim_end(std.text.strip_suffix(low, "…") ?? std.text.strip_suffix(low, "...") ?? low)
 }
 
 pub const CLOSED: str = "Its menu has closed, or another one is open now."

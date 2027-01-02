@@ -1,341 +1,40 @@
 namespace bloodrive
 
-/// Whether pressing what's called `name` needs a yes. `row` is what the row around it says.
-priv fn asks(d: Doubts, look: Look, name: str, row: str) -> bool { d.question(press_in(look, name, row)).is_some() }
-
-/// A press on the element called `name`, in the row with this text if there's one.
-priv fn press_in(look: Look, name: str, row: str) -> Press {
-    let found: Option<Press> = .None
-    for i in 1..look.seen.len() {
-        let p = press_on(look, i, name_of(look.seen[i]))
-        let there = if p.entry is .Some(e) { e.words.starts_with(row) && !row.is_empty() } else { row.is_empty() }
-        if p.name == name && there && found.is_none() { found = .Some(move p) }
-    }
-    assert found.is_some()
-    found ?? Press { on: 0, name: "" }
-}
-
-test "nothing that could do an unclear press again goes out without a yes" {
+test "only the very same press asks, and only if nothing has changed" {
     let look = sketch("""
         1 window Chat
           2 button Send
           3 button Send Message
-          4 button Cancel
-          5 button resend all
-          6 button
-        """)
-    let d = Doubts {}
-    assert !asks(d, look, "Send", "")
-    d.note(look, press_in(look, "Send", ""))
-    assert d.question(press_in(look, "Send", "")) == .Some("I can't tell whether \"Send\" worked. Press it again?")
-    assert d.question(press_in(look, "Send Message", ""))
-        == .Some("I can't tell whether \"Send\" worked, and \"Send Message\" could do the same. Press it?")
-    assert asks(d, look, "resend all", "")
-    assert d.question(press_in(look, "", "")) == .Some("I can't tell whether \"Send\" worked, and something without a name could do the same. Press it?")
-    assert !asks(d, look, "Cancel", "")
-
-    // The other way round, it's the same.
-    let e = Doubts {}
-    e.note(look, press_in(look, "Send Message", ""))
-    assert asks(e, look, "Send Message", "") && asks(e, look, "Send", "") && !asks(e, look, "Cancel", "")
-
-    // The page has made the button anew, or calls it something longer. A choice in a menu
-    // can do the same.
-    let later = sketch("""
-        1 window Chat
-          12 button Send
-          13 button Send now
-          14 button Cancel
-        """)
-    assert asks(d, later, "Send", "") && asks(d, later, "Send now", "") && !asks(d, later, "Cancel", "")
-    assert d.question(Press { on: 9, choice: true, name: "Send" }).is_some()
-    assert d.question(Press { on: 9, choice: true, name: "Save" }).is_none()
-
-    // The dots at the end can be written in two ways. But "…" alone isn't a part of every name.
-    let dots = sketch("""
-        1 window Chat
-          2 button Send…
-          3 button …
-          4 button Cancel
-        """)
-    let g = Doubts {}
-    g.note(dots, press_in(dots, "…", ""))
-    assert !asks(g, dots, "Cancel", "")
-    g.note(dots, press_in(dots, "Send…", ""))
-    assert g.question(Press { on: 9, choice: true, name: "Send..." }).is_some()
-    assert !asks(g, dots, "Cancel", "")
-
-    // The same button, whatever it's called now.
-    let renamed = sketch("""
-        1 window Chat
-          2 button Sending…
-        """)
-    assert asks(d, renamed, "Sending…", "")
-}
-
-test "what someone said yes to is settled once it has worked, and not before" {
-    let look = sketch("""
-        1 window Chat
-          2 button Send
-          3 button Delete
-        """)
-    let d = Doubts {}
-    d.note(look, press_in(look, "Send", ""))
-    d.note(look, press_in(look, "Delete", ""))
-    // Another try is unclear as well.
-    d.note(look, press_in(look, "Send", ""))
-    assert d.all.len() == 2 && asks(d, look, "Send", "")
-    d.settle(look, press_in(look, "Send", ""))
-    assert !asks(d, look, "Send", "") && asks(d, look, "Delete", "")
-}
-
-test "only the same thing is settled" {
-    let look = sketch("""
-        1 window Mail
-          2 button Send
-          3 button Send Later
-          4 button Delete
-          5 button Delete
+          4 button
+          5 button
           6 table 0 2
             10 row
               11 text Ada
-              12 button Remove
-            20 row
-              21 text Bob
-              22 button Remove
-        """)
-    let d = Doubts {}
-    d.note(look, press_in(look, "Send", ""))
-    assert asks(d, look, "Send Later", "")
-    d.settle(look, press_in(look, "Send Later", ""))
-    assert asks(d, look, "Send", "")
-    d.settle(look, press_in(look, "Send", ""))
-    assert !asks(d, look, "Send", "")
-    // The first of two that are called the same.
-    d.note(look, press_in(look, "Delete", ""))
-    d.settle(look, press_on(look, 4, "Delete"))
-    assert asks(d, look, "Delete", "")
-    d.settle(look, press_on(look, 3, "Delete"))
-    assert !asks(d, look, "Delete", "")
-    // In a list, the row has to be the same, and to say the same. The app can use its rows
-    // for something else.
-    d.note(look, press_in(look, "Remove", "Ada"))
-    d.settle(look, press_in(look, "Remove", "Bob"))
-    assert asks(d, look, "Remove", "Ada")
-    let reused = look.clone()
-    reused.seen[7].value = .Text { text: "Cleo", spoken: "" }
-    d.settle(reused, press_in(reused, "Remove", "Cleo"))
-    assert asks(d, look, "Remove", "Ada")
-    d.settle(look, press_in(look, "Remove", "Ada"))
-    assert !asks(d, look, "Remove", "Ada")
-    // Two popups can have the same choices, and one popup has several.
-    d.note(look, Press { on: 2, choice: true, name: "Move" })
-    d.note(look, Press { on: 2, choice: true, name: "Copy" })
-    assert d.all.len() == 2
-    d.settle(look, Press { on: 2, choice: true, name: "Move" })
-    for other in [Press { on: 3, choice: true, name: "Copy" }, Press { on: 2, choice: true, name: "Move" }] {
-        d.settle(look, other)
-        assert d.all.len() == 1
-    }
-    d.settle(look, Press { on: 2, choice: true, name: "copy" })
-    assert d.all.is_empty()
-}
-
-test "a yes only settles what was for the same one" {
-    let look = chat("", "", 10)
-    for (from, to, settles) in [
-        ("", "", true)
-        // The app uses the same button for every chat. Whose it is can be anywhere.
-        ("4 text Ada", "4 text Bob", false)
-        ("1 window Chat", "1 window Bob", false)
-        ("chat.example/ada", "chat.example/bob", false)
-        ("5 field Message Ada", "5 field Message Bob", false)
-        ("7 field To = Ada", "7 field To = Bob", false)
-        ("9 text Ada", "9 text Bob", false)
-        ("9 text Ada", "9 text Ada\n                12 text Bob", false)
-        // The list uses the selected row for someone else.
-        ("11 text Ada", "11 text Bob", false)
-        // Someone else with the same name.
-        ("9 text Ada", "12 text Ada", false)
-        // The page has made the button anew.
-        ("2 button Send", "99 button Send", false)
-    ] {
-        let d = Doubts {}
-        d.note(look, press_in(look, "Send", ""))
-        let later = chat(from, to, 10)
-        d.settle(later, press_in(later, "Send", ""))
-        assert asks(d, look, "Send", "") != settles
-    }
-    // Something that says it with a number, such as which of two buttons is on.
-    let to_bob = look.clone()
-    to_bob.seen[1].value = .Number(1.0)
-    // Two people with the same name, each in a row that says itself that it's selected.
-    let ada = look.clone()
-    ada.seen[8].chosen = []
-    ada.seen[9].node.selected = true
-    let other_ada = ada.clone()
-    other_ada.seen[9].handle = 30
-    // If we can't see whose it is, it may be someone else's: a part that couldn't be read or that was
-    // changing, a value that we don't understand, or a selected row that isn't in sight.
-    let torn = look.clone()
-    torn.unreadable = 1
-    let changing = look.clone()
-    changing.unsettled = true
-    let strange = look.clone()
-    strange.seen[3].value = .Unknown
-    let scrolled = chat("", "", 30)
-    for (first, second) in [
-        (look.clone(), to_bob), (ada, other_ada), (torn.clone(), look.clone()), (look.clone(), torn.clone()), (torn.clone(), torn)
-        (changing.clone(), changing), (strange.clone(), strange), (scrolled.clone(), scrolled)
-    ] {
-        let d = Doubts {}
-        d.note(first, press_in(first, "Send", ""))
-        d.settle(second, press_in(second, "Send", ""))
-        assert asks(d, look, "Send", "")
-    }
-    // The list uses the same row and the same text for the next one, and counts it.
-    let next = look.clone()
-    next.seen[8].order = .Some(Order { from: 1, total: 2 })
-    // What one text ends with isn't what the next one begins with.
-    let east = look.clone()
-    east.seen[2].node.title = "Ada\nEast"
-    east.seen[2].node.description = "West"
-    let west = look.clone()
-    west.seen[2].node.title = "Ada"
-    west.seen[2].node.description = "East\nWest"
-    for (first, second) in [(look.clone(), next), (east, west)] {
-        let d = Doubts {}
-        d.note(first, press_in(first, "Send", ""))
-        d.settle(second, press_in(second, "Send", ""))
-        assert asks(d, look, "Send", "")
-    }
-    // Or only one of the other texts tells who it is.
-    for k in 0..5 {
-        let other = look.clone()
-        let who = "ada@two.example"
-        match k {
-            0 => { other.seen[2].node.title = who.clone() }
-            1 => { other.seen[2].node.description = who.clone() }
-            2 => { other.seen[2].node.placeholder = who.clone() }
-            3 => { other.seen[2].node.help = who.clone() }
-            _ => { other.seen[2].value = .Text { text: "Ada", spoken: who.clone() } }
-        }
-        let d = Doubts {}
-        d.note(look, press_in(look, "Send", ""))
-        d.settle(other, press_in(other, "Send", ""))
-        assert asks(d, look, "Send", "")
-    }
-    // The same sheet, over another window.
-    let over_bob = Look { window: "Bob", ..look.clone() }
-    let d = Doubts {}
-    d.note(look, press_in(look, "Send", ""))
-    d.settle(over_bob, press_in(over_bob, "Send", ""))
-    assert asks(d, look, "Send", "")
-    // Only the selected row tells whose chat it is. Some lists say which one that is, and some rows
-    // say so themselves.
-    for by_list in [true, false] {
-        let d = Doubts {}
-        d.note(look, press_in(look, "Send", ""))
-        let bob = chat("", "", if by_list { 20 } else { 10 })
-        if !by_list { bob.seen[11].node.selected = true }
-        // Another try for Bob doesn't make us forget the one for Ada.
-        d.note(bob, press_in(bob, "Send", ""))
-        assert d.all.len() == 2
-        d.settle(bob, press_in(bob, "Send", ""))
-        assert d.all.len() == 1 && asks(d, look, "Send", "")
-        d.settle(look, press_in(look, "Send", ""))
-        assert d.all.is_empty()
-    }
-}
-
-/// A chat with something else in one place, and with this row selected.
-priv fn chat(from: str, to: str, chosen: u32) -> Look {
-    let window = """
-        1 window Chat
-          6 page chat.example/ada
-            4 text Ada
-            5 field Message Ada
-            7 field To = Ada
-            8 list
-              9 text Ada
-            2 button Send
-            3 table 0 2
-              10 row
-                11 text Ada
-              20 row
-                21 text Bob
-        """
-    let look = sketch(if from.is_empty() { window } else { std.text.replace(window, from, to) })
-    let table = look.seen.find_index({ s => s.handle == 3 }) ?? 0
-    look.seen[table].chosen = [chosen]
-    look
-}
-
-test "a row that's used for someone else leaves the first doubt" {
-    let look = sketch("""
-        1 window Contacts
-          3 table 0 1
-            10 row
-              11 text Ada
-              12 button Delete
-        """)
-    // Ada has gone to another row, and Bob is in hers.
-    let later = sketch("""
-        1 window Contacts
-          3 table 0 2
-            10 row
-              11 text Bob
-              12 button Delete
-            20 row
-              21 text Ada
-              22 button Delete
-        """)
-    let d = Doubts {}
-    d.note(look, press_in(look, "Delete", "Ada"))
-    d.note(later, press_in(later, "Delete", "Bob"))
-    assert asks(d, later, "Delete", "Ada") && asks(d, later, "Delete", "Bob")
-}
-
-test "after something without a name, anything needs a yes" {
-    let look = sketch("""
-        1 window Chat
-          2 button
-          3 button Cancel
-        """)
-    let d = Doubts {}
-    d.note(look, press_in(look, "", ""))
-    assert d.question(press_in(look, "", "")) == .Some("I can't tell whether something without a name worked. Press it again?")
-    assert asks(d, look, "Cancel", "")
-}
-
-test "delete in another row is something else if that row was there before" {
-    let look = sketch("""
-        1 window Contacts
-          2 button Delete
-          3 table 0 2
-            10 row
-              11 text Ada
               12 button Delete
             20 row
               21 text Bob
               22 button Delete
         """)
+    let send = press_on(look, 1, "Send")
     let d = Doubts {}
-    d.note(look, press_in(look, "Delete", "Ada"))
-    assert asks(d, look, "Delete", "Ada") && !asks(d, look, "Delete", "Bob")
-    // This one could delete whichever is selected.
-    assert asks(d, look, "Delete", "")
+    assert d.question(send).is_none()
+    d.note(send, true)
+    assert d.question(send).is_none()
+    d.note(send, false)
+    d.note(send, false)
+    assert d.all.len() == 1 && d.question(send) == .Some("I saw no change after \"Send\". Press it again?")
+    assert d.question(press_on(look, 2, "Send Message")).is_none()
+    // The page has made the button anew, or calls it something else.
+    assert d.question(Press { on: 99, name: "Send" }).is_some() && d.question(Press { on: 2, name: "Sending…" }).is_some()
+    // Once it has done something, it's fine again.
+    d.note(send, true)
+    assert d.question(send).is_none()
 
-    // Ada has come back in a new row, and Bob's row shows Cleo now.
-    let later = sketch("""
-        1 window Contacts
-          3 table 0 2
-            30 row
-              31 text Ada
-              32 button Delete
-            20 row
-              21 text Cleo
-              22 button Delete
-        """)
-    assert asks(d, later, "Delete", "Ada") && asks(d, later, "Delete", "Cleo")
+    // Something without a name is only the same if it's the same element.
+    d.note(press_on(look, 3, ""), false)
+    assert d.question(press_on(look, 3, "")) == .Some("I saw no change after that. Press it again?")
+    assert d.question(press_on(look, 4, "")).is_none()
+    // Delete in another row is something else.
+    d.note(press_on(look, 8, "Delete"), false)
+    assert d.question(press_on(look, 8, "Delete")).is_some() && d.question(press_on(look, 11, "Delete")).is_none()
 }

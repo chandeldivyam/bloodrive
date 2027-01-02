@@ -37,7 +37,7 @@ It reads one window and sends nothing anywhere. It prints everything it can read
 
 ### Doing something
 
-`act` lets you play the model. It shows the list, you give a command, it says what came of that, and then it shows the list again (left out here):
+`act` lets you play the model. It shows the list, you give a command, it says what came of that and what has changed, and then it shows the new list (left out here):
 
 ```
 Mail · window "Inbox" · everything visible
@@ -48,14 +48,14 @@ Mail · window "Inbox" · everything visible
   #5 button "Delete"
 #6 button "Empty trash"
 
-> press #3 expect no "Lunch on Friday?"
-Worked: "Lunch on Friday?" is gone. (13 ms)
+> press #3
+Sent: `press #3`. Gone: text "Ada · Lunch on Friday?", button "Delete".
 
-> press #6 expect "Trash is empty"
-Unclear: `press #6` was sent. "Trash is empty" hasn't turned up. Nothing has changed in the window since.
+> press #6
+Sent: `press #6`. Nothing has changed in the window since.
 
-> press #6 expect "Trash is empty"
-I can't tell whether "Empty trash" worked. Press it again? (yes or no) no
+> press #6
+I saw no change after "Empty trash". Press it again? (yes or no) no
 Not sent: You didn't say yes.
 ```
 
@@ -63,11 +63,11 @@ Not sent: You didn't say yes.
 
 There are only three outcomes:
 
-- **Worked** means that we saw it happen while the command ran. That a text is there isn't enough. An old message that scrolls into sight looks just like one that has been sent, so its place has to show that it's new.
-- **Unclear** means that something was sent, and we can't tell whether it worked. It says what has changed since.
-- **Not sent** means that nothing at all was sent, so it's safe to try again.
+- **Worked** means that the thing itself shows it: the box is ticked, the field says the text, or the popup shows the choice.
+- **Sent** means that it went out. What has changed since then is listed, and the new list shows the rest. Whether that's what you wanted is for you to judge.
+- **Not sent** means that what you asked for didn't go out, and why. If a part of it did, it says so.
 
-Right before anything is sent, it checks that everything around it still is as in the list you saw. If the row belongs to someone else by now, or a dialog lies over the button, nothing goes out. And it never does again what may have worked already, unless you say yes.
+Right before anything is sent, it checks that everything around it still is as in the list you saw. If the row belongs to someone else by now, or a dialog lies over the button, nothing goes out. And if nothing at all has changed after a press, the very same press asks you first. Otherwise someone could get a message twice because their app was slow.
 
 **You can stop it at any time.** Any key, click or scrolling ends what it's doing, and so does moving the pointer more than a little. That usually takes less than a millisecond, or about 5 in a password field, because that hides the keyboard from every app. If bloodrive itself can't tell any more whether you touch anything, it stops as well: after 50 milliseconds, or after 15 in a password field. If you tap a key for an even shorter time there, it can take half a second. For this, `act` also needs Input Monitoring access: System Settings > Privacy & Security > Input Monitoring.
 
@@ -75,21 +75,25 @@ Right before anything is sent, it checks that everything around it still is as i
 
 - Some apps describe little or nothing of their windows to macOS. Pictures without a description aren't listed.
 - Chrome and Electron apps tell only a screen reader which boxes are ticked, and only a screen reader can press anything on their pages. When a window needs it, we ask them to treat us like one. That takes two to five seconds the first time. It's put back at the end, unless bloodrive crashes or gets killed.
-- Chrome and Electron apps show a box as ticked before their page has agreed to it. Once the page has answered, the box has the focus, so we wait for that. If it had the focus already, nothing tells us, and the outcome is unclear.
+- Chrome and Electron apps show a box as ticked before their page has agreed to it. Once the page has answered, the box has the focus, so we wait for that. If it had the focus already, nothing tells us.
 - Browsers stop describing a page once another window has covered all of it for a few seconds. You'll see `page not ready`.
 - In Safari, a list that scrolls inside a page doesn't say that it goes on.
-- Some lists hold nothing but the rows in sight, or use a row again once it's out of sight. At the end of such a list, a new row can't be told from one that was scrolled to, so that's unclear. The same goes for text on a page behind a dialog that has just closed.
-- Some lists name only the rows that are still ahead. At the end of such a list, a row that has scrolled out of sight can look as if it had been deleted.
-- When a row is used again for an entry that says almost the same, it can look as if the row itself had changed. And a feed that gives each article an address and a title of its own while it scrolls can look like another page.
-- A slideshow or a player that doesn't say that it's a list can move on by itself while we wait. Then it can look as if what it showed before was gone, or as if what it shows now was the answer to a command.
-- A page that closes or goes on to another address doesn't prove that a text on it was deleted, because it can still be there. So `expect no` is unclear then.
-- If something next to a text never stops moving, we can't tell whether that text is new.
-- Of a text with more than 2,000 characters, we read only what's in sight. What turns up there can have been there before, so that's unclear.
-- After an unclear press, it asks before anything that could do the same again. That ends once you've said yes and it has worked, but only for the very same button, and only if nothing else in the window has changed in between. In a chat, which has gone on by then, or on a page that makes its buttons anew, it keeps asking.
+- Of a text with more than 2,000 characters, we read only what's in sight.
+- A clock that ticks or a new number of unread messages counts as a change, too. So after that, the same press doesn't ask. And next to a clock that shows seconds, [nothing can be pressed yet](https://github.com/chandeldivyam/bloodrive/issues/26), because the text there is never the same as in the list.
 - What can only be clicked or typed into has to wait for [the next step](https://github.com/chandeldivyam/bloodrive/issues/11), such as the tabs and the address bar of a browser, menus that a page draws itself, and password fields in Safari.
 - A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
-- If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at, and the outcome is unclear.
+- If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at.
 - Firefox and VS Code haven't been tested.
+
+### Expecting a text
+
+`press #3 expect no "Lunch on Friday?"` also proves that the text has gone, and `expect "text"` that a new one has come. An old message that scrolls into sight looks just like one that has been sent, so its place has to show that it's new. [We're going to measure](https://github.com/chandeldivyam/bloodrive/issues/25) whether this helps a model, and until then it stays as it is. It can be wrong here:
+
+- Some lists name only the rows that are still ahead. At the end of such a list, a row that has scrolled out of sight can look as if it had been deleted.
+- When a row is used again for an entry that says almost the same, it can look as if the row itself had changed. And a feed that gives each article an address and a title of its own while it scrolls can look like another page.
+- A slideshow or a player that doesn't say that it's a list can move on by itself while we wait. Then what it shows now can look like the answer to a command.
+
+It can't tell, and says so, at the end of lists that hold nothing but the rows in sight or use them again, on a page behind a dialog that has just closed, next to something that never stops moving, and if a page closes or goes on to another address.
 
 ## Licence
 

@@ -1,110 +1,28 @@
 namespace bloodrive
 
-/// A press of element `on`, and the row it's in. Or it's of a choice in the menu that `on` opens.
-/// Those come and go, so they count by name.
-pub struct Press { on: u32, choice: bool = false, name: str, entry: Option<Entry> = .None }
+/// A press of element `on`, and what the row around it says.
+pub struct Press { on: u32, name: str, row: str = "" }
 
-/// An entry of a list, such as a row, and what's written in it.
-@derive(Eq)
-pub struct Entry { handle: u32, words: str }
-
-/// The presses of which we can't tell whether they worked. Nothing that could do one of them
-/// again goes out without a yes, or someone could get the same message twice. Neither time
-/// nor a new list nor a no changes that.
-pub struct Doubts { all: Vec<Doubt> = [] }
-
-/// `saw` is everything the window said right before it, and `entries` are those that were in the list.
-priv struct Doubt { press: Press, saw: Option<Vec<str>>, entries: Vec<Entry> }
-
-/// Everything that's in the window and what it says, in its fields and lists as well, and what's selected.
-/// Many apps use one button for everyone, and whom it's for can be in any of that. Two people can even
-/// have the same name, so it has to be the same element, too. `.None` if we can't see all of it, or if
-/// something is selected that's out of sight.
-priv fn all_said(look: Look) -> Option<Vec<str>> {
-    if !look.is_complete() || look.unsettled { return .None }
-    let out = [look.window.clone()].to_vec()
-    for s in look.seen {
-        for h in s.chosen {
-            if !look.seen.any({ x => x.handle == h }) { return .None }
-            out.push("#$h")
-        }
-        let (value, spoken) = match s.value {
-            .Text { text, spoken } => (text.clone(), spoken.clone())
-            .Number(n) => ("$n", "")
-            .None => ("", "")
-            .Unknown => return .None
-        }
-        // A list can use the same row and the same text for the next entry, and only count it differently.
-        let first = if s.order is .Some(o) { o.from } else { 0 }
-        let n = s.node
-        out.push("#${s.handle} ${n.selected} $first")
-        for text in move [n.title.clone(), n.description.clone(), n.placeholder.clone(), n.help.clone(), s.address.clone(), value, spoken].to_vec() { out.push(text) }
-    }
-    .Some(out)
-}
+/// The presses after which nothing had changed in the window. The very same one again needs a yes, or
+/// someone could get a message twice because their app was slow.
+pub struct Doubts { all: Vec<Press> = [] }
 
 /// What pressing element `i` is, if it's called `name`.
 pub fn press_on(look: Look, i: u64, name: str) -> Press {
-    Press { on: look.seen[i].handle, name: tidy(name), entry: entry_at(look, i) }
+    Press { on: look.seen[i].handle, name: tidy(name), row: if look.entry(i) is .Some(e) { all_words(look, e) } else { "" } }
 }
 
-priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
-    let e = look.entry(i) ?? return .None
-    .Some(Entry { handle: look.seen[e].handle, words: all_words(look, e) })
-}
+/// A page can make its button anew any time. Then the same name in the same row is the same one.
+priv fn Press.is_same(a: Press, b: Press) -> bool { a.on == b.on || (!a.name.is_empty() && a.name == b.name && a.row == b.row) }
 
-/// Takes note of a press in this window that we can't tell about.
-pub fn Doubts.note(mut d: Doubts, look: Look, move press: Press) {
-    let saw = all_said(look)
-    // An older one about the same says nothing new.
-    d.all.retain({ x => x.press.name != press.name || !x.is_about(press, saw) })
-    d.all.push(Doubt { press, saw, entries: entries_of(look) })
-}
-
-/// Whether it's about this very button, and the window said the same then.
-priv fn Doubt.is_about(d: Doubt, p: Press, now: Option<Vec<str>>) -> bool {
-    if !d.press.is_of_same(p) { return false }
-    if d.saw is .Some(was) { if now is .Some(says) { return was == says } }
-    false
-}
-
-priv fn entries_of(look: Look) -> Vec<Entry> {
-    let out: Vec<Entry> = []
-    for i in 1..look.seen.len() { if look.entry(i) == .Some(i) { if entry_at(look, i) is .Some(e) { out.push(e) } } }
-    out
-}
-
-/// What to ask before making this press. `.None` if it can't do anything again.
+/// What to ask before making this press. `.None` if it's fine.
 pub fn Doubts.question(d: Doubts, press: Press) -> Option<str> {
-    let last: Option<str> = .None
-    for x in d.all { if x.could_be(press) { last = .Some(x.press.name.clone()) } }
-    let name = last ?? return .None
-    let doubt = "I can't tell whether ${named(name)} worked"
-    if name == press.name { return .Some("$doubt. Press it again?") }
-    .Some("$doubt, and ${named(press.name)} could do the same. Press it?")
+    if !d.all.any({ x => x.is_same(press) }) { return .None }
+    .Some("I saw no change after ${if press.name.is_empty() { "that" } else { quoted(press.name, MOST_NAME) }}. Press it again?")
 }
 
-/// Settles what someone said yes to, once we've seen the press work. `look` is from right before it.
-/// What it only could have done again stays: that "Send Later" works says nothing about "Send". And
-/// so does everything that may have been for someone else, because the window said anything else then
-/// or the page has made the button anew.
-pub fn Doubts.settle(mut d: Doubts, look: Look, press: Press) {
-    let saw = all_said(look)
-    d.all.retain({ x => without_dots(x.press.name) != without_dots(press.name) || !x.is_about(press, saw) })
-}
-
-priv fn Press.is_of_same(a: Press, b: Press) -> bool { a.on == b.on && a.choice == b.choice }
-
-priv fn named(name: str) -> str { if name.is_empty() { "something without a name" } else { quoted(name, MOST_NAME) } }
-
-/// Whether a press could do again what this one may have done. That goes by the name, because
-/// a page can make a new button any time. Something without a name could be anything.
-priv fn Doubt.could_be(d: Doubt, p: Press) -> bool {
-    if !p.choice && d.press.is_of_same(p) { return true }
-    let (a, b) = (without_dots(d.press.name), without_dots(p.name))
-    if !a.contains(b) && !b.contains(a) { return false }
-    // Delete in another row is about something else. That row has to have been there already,
-    // saying the same, or it may be the first one made anew.
-    if d.press.entry is .Some(mine) { if p.entry is .Some(e) { return e.handle == mine.handle || !d.entries.contains(e) } }
-    true
+/// Takes note of a press, and of whether anything has changed since.
+pub fn Doubts.note(mut d: Doubts, press: Press, changed: bool) {
+    d.all.retain({ x => !x.is_same(press) })
+    if !changed { d.all.push(press.clone()) }
 }

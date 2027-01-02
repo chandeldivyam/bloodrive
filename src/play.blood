@@ -13,9 +13,11 @@ pub fn play(pid: i32, timing: bool) -> u8 needs { Ax, Hands, Terminal, std.sys.S
     let typed = Typed {}
     let numbers = Numbers {}
     let doubts = Doubts {}
+    // How the window looked after the last command. What has changed comes from the same look.
+    let last: Option<Result<Look, SeeError>> = .None
     loop {
         let shown: Option<Shown> = .None
-        match try see_to_use(app, Limits {}) {
+        match last ?? try see_to_use(app, Limits {}) {
             .Ok(look) => {
                 // Our terminal will be in front from now on.
                 app = look.app.pid
@@ -29,6 +31,7 @@ pub fn play(pid: i32, timing: bool) -> u8 needs { Ax, Hands, Terminal, std.sys.S
                 if e is .NotAllowed | .NoApp { return 1 }
             }
         }
+        last = .None
         // Until there's something that can be done. An empty line looks again.
         loop {
             let line = typed.ask("\n> ")? ?? return 0
@@ -36,13 +39,14 @@ pub fn play(pid: i32, timing: bool) -> u8 needs { Ax, Hands, Terminal, std.sys.S
             let command = parse_command(line) catch { Misread { why } => { std.sys.Stdio.write_out("$why\n")?; continue } }
             let .Some(s) = shown else { break }
             let times = Times {}
-            let outcome = act(s, command, false, mut doubts, mut times)
-            if outcome is .Ask(question) {
+            let done = act(s, command, false, mut doubts, mut times)
+            if done.outcome is .Ask(question) {
                 let answer = typed.ask("$question (yes or no) ")? ?? return 0
-                outcome = if tidy(answer) == "yes" { act(s, command, true, mut doubts, mut times) } else { .NotSent("You didn't say yes.") }
+                done = if tidy(answer) == "yes" { act(s, command, true, mut doubts, mut times) } else { Done { outcome: .NotSent("You didn't say yes.") } }
             }
-            std.sys.Stdio.write_out("${outcome.told()}\n\n")?
-            if timing { std.sys.Stdio.eprintln("look ${plain(times.look)} ms, check ${plain(times.check)} ms, command to call ${plain(times.to_call)} ms") }
+            std.sys.Stdio.write_out("${done.outcome.told()}\n\n")?
+            last = done.found
+            if timing { std.sys.Stdio.eprintln("look ${plain(times.look)} ms, check ${plain(times.check)} ms, command to call ${plain(times.to_call)} ms, outcome to list ${done.rest_ms} ms") }
             // What was typed ahead was meant for another list.
             if std.sys.Stdio.is_tty(0) { typed.text.clear(); Terminal.forget() }
             break
@@ -54,7 +58,7 @@ pub fn play(pid: i32, timing: bool) -> u8 needs { Ax, Hands, Terminal, std.sys.S
 pub fn Outcome.told(o: Outcome) -> str {
     match o {
         .Worked(how) => "Worked: $how"
-        .Unclear(what) => "Unclear: $what"
+        .Sent(what) => "Sent: $what"
         .NotSent(why) => "Not sent: $why"
         .Ask(question) => question.clone()
     }
