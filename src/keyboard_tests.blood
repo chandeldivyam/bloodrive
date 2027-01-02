@@ -106,14 +106,16 @@ test "after a line break, it goes on only in a new line" {
         let p = Person {}
         assert p.say("type \"It's teh\\nend\"")? == "Sent: `type \"It's teh\\nend\"`, but #2 says \"It's the\\nend\". New since then: text box \"Message\" = \"It's the\\nend\". Gone: text box \"Message\" · empty."
     }
-    // A line break at the end is for sending, and nothing comes after that. What was typed is there first, so
-    // that alone doesn't count. Other fields keep their text, such as one for searching.
+    // A line break at the end is for sending, and nothing comes after that. What was typed is there first, and
+    // can also make a button for sending show up. Other fields keep their text, such as one for searching.
     for (after, does, says, most) in [
         (30u64, Change.Say(body, ""), "is empty. New since then: text \"You: Hi\".", 500u64)
         (400, Change.Say(body, ""), "is empty. New since then: text \"You: Hi\".", 900)
-        (60, Change.Say(body, "Hi"), "says \"Hi\". New since then: text box \"Message\" = \"Hi\", text \"You: Hi\". Gone: text box \"Message\" · empty.", 500)
+        (60, Change.Say(body, "Hi"), "says \"Hi\". New since then: text box \"Message\" = \"Hi\", text \"You: Hi\". Gone: text box \"Message\" · empty.", 1100)
     ] {
-        provide { std.sys.Clock.Test, Live(chatting(), Script { does: [on(body, "key return", after, [does.clone(), .Show(sent)])] }) } {
+        let f = chatting()
+        let send = f.hide(f.text(1, "Press Return to send"))
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(body, "types Hi", after / 4, [.Show(send)]), on(body, "key return", after, [does.clone(), .Show(sent), .Hide(send)])] }) } {
             let p = Person {}
             p.look()?
             let start = ms()
@@ -465,6 +467,7 @@ test "a field that only takes keys is typed into" {
         ("set {Address} \"$site\"", [on(bar, "types $site", 30, [.Insert(bar, "/home"), .Mark(bar, 11, 5)])].to_vec(), "Worked: #1 says \"$site\".", ["types $site", "key delete"].to_vec())
         ("set {Address} \"\"", nothing(), "Worked: #1 is empty.", ["key delete"].to_vec())
         ("set {Address} \"\"", [on(bar, "AXSelectedTextRange", 0, [.Focus(page)])].to_vec(), "Not sent: Something else has the keyboard now.", Vec.new())
+        ("set {Address} \"\\n\"", nothing(), "Sent: `set #1 \"\\n\"`. New since then: field \"Address\" · empty. Gone: field \"Address\" = \"example.org/old\".", ["key delete", "key return"].to_vec())
         // A line break goes there, and not to what the browser has added.
         ("set {Address} \"$site\\n\"", [on(bar, "types $site", 30, [.Insert(bar, "/home"), .Mark(bar, 11, 5)])].to_vec(), "Sent: `set #1 \"$site\\n\"`. New since then: field \"Address\" = \"$site\". Gone: field \"Address\" = \"example.org/old\".", ["types $site", "key delete", "key return"].to_vec())
         ("set {Address} \"$site\\n\"", [on(bar, "types $site", 30, [.Insert(bar, "/home"), .Mark(bar, 11, 5), .Focus(page)])].to_vec(), "Not sent: 11 of 12 characters were typed. Something else has the keyboard now.", ["types $site"].to_vec())
