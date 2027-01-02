@@ -136,7 +136,7 @@ pub fn check(look: Look, p: Pins, choice: Option<Choice>) needs { Ax, std.sys.Cl
     }
     for x in p.pins { check_one(look, p, x, choice.is_some())? }
     for i in p.from..p.to { check_selection(look, look.seen[i])? }
-    check_entry(look, p)?
+    check_rows(look, p)?
     if choice is .Some(c) { check_choice(c)? } else { check_place(look, p, asked, timer)? }
 }
 
@@ -213,11 +213,25 @@ priv fn check_selection(look: Look, s: Seen) needs { Ax } fails { Refused } {
     }
 }
 
-/// The target has to be in the same row still. What's written there says whose it is.
-priv fn check_entry(look: Look, p: Pins) needs { Ax } fails { Refused } {
-    let e = look.entry(p.target) ?? return
-    if !is_inside(look.seen[p.target].handle, look.seen[e].handle) { fail Refused { why: "${p.label} isn't in the same row any more." } }
+/// Everything has to be in the same row still: the target, what's written next to it, and what
+/// tells which row is selected. An app can sort its list and only move the names.
+priv fn check_rows(look: Look, p: Pins) needs { Ax } fails { Refused } {
+    let asked: Map<u64, bool> = Map.new()
+    for x in p.pins {
+        if x.i != p.target && !says_anything(look.seen[x.i]) { continue }
+        // A row can have a list in it, with rows of its own.
+        let at = x.i
+        while look.row_around(at) is .Some(row) {
+            if asked.contains(at) { break }
+            asked.insert(at, true)
+            if !is_inside(look.seen[at].handle, look.seen[row].handle) { fail Refused { why: "${x.called} isn't in the same row any more." } }
+            at = row
+        }
+    }
 }
+
+/// The entry of a list that element `i` is in, and not the one that it is.
+priv fn Look.row_around(l: Look, i: u64) -> Option<u64> { l.entry(if l.entry(i) == .Some(i) { l.seen[i].parent } else { i }) }
 
 /// Whether an element is another one, or inside it.
 pub fn is_inside(h: u32, outer: u32) -> bool needs { Ax } {

@@ -443,6 +443,15 @@ test "nothing is sent if anything that tells whose it is has changed" {
             assert Stage.log().is_empty()
         }
     }
+    // The rows are sorted anew, and the app only moves their names.
+    provide { std.sys.Clock.Test, Live(contacts(), Script {}) } {
+        let p = Person {}
+        p.look()?
+        Stage.change(.Move(FIRST_NOTE, SECOND))
+        Stage.change(.Move(SECOND_NOTE, FIRST))
+        assert p.tell("press {Delete}", false)? == "Not sent: \"First\" isn't in the same row any more."
+        assert Stage.log().is_empty()
+    }
     // Other rows may change or go away, and something else may have the focus.
     let harmless: Vec<(Change, str)> = [
         (.Say(SECOND_NOTE, "Third"), "press {Delete}"), (.Hide(SECOND), "press {Call}"), (.Hide(FIRST), "press {Call}")
@@ -883,6 +892,30 @@ priv const BOX: u32 = 3
 priv const FOR: u32 = 4
 priv const NOTE: u32 = 5
 priv const OVER: u32 = 6
+
+test "a list in a row has to stay in that row" {
+    // Each person has buttons of their own, which are a list, too.
+    let f = using("People")
+    let people = f.titled(1, "AXList", "People")
+    let rows: Vec<u32> = []
+    let tools: Vec<u32> = []
+    for who in ["Ada", "Bob"] {
+        let row = f.add(people, Node { role: "AXGroup" })
+        f.text(row, who)
+        let buttons = f.add(row, Node { role: "AXList" })
+        f.pressable(buttons, "AXButton", "Call $who")
+        rows.push(row)
+        tools.push(buttons)
+    }
+    for (moves, said) in [(true, "Not sent: #2 isn't in the same row any more."), (false, "Unclear: `press #2` was sent.")] {
+        provide { std.sys.Clock.Test, Live(f, Script {}) } {
+            let p = Person {}
+            p.look()?
+            if moves { Stage.change(.Move(tools[0], rows[1])); Stage.change(.Move(tools[1], rows[0])) }
+            assert p.tell("press {Call Ada}", false)?.starts_with(said)
+        }
+    }
+}
 
 test "a browser's guess doesn't count" {
     // The browser shows it as ticked at once. Later, the page says that it isn't, or that it is.
