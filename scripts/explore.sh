@@ -44,6 +44,9 @@ key plus
 key 3
 key return
 key cmd+c
+type "4*5="
+key escape
+key 9
 EOF
 kill "$p"
 
@@ -51,6 +54,8 @@ open -a Notes; p=$(pid Notes); sleep 6
 go notes "$p" <<'EOF'
 press {Continue}
 wait 2
+press {Cancel}
+wait 1
 key cmd+n
 type "Packing\nSocks\nPassport"
 wait 1
@@ -83,10 +88,14 @@ boxes() {
     for b in Input Area Paragraphs Breaks Lines "Last line empty" Empty "Empty paragraph" Bold "No role"; do echo "type {$b} \" and Bob\""; done
     for b in Area Paragraphs Breaks Lines "Last line empty" "Empty paragraph" "No role"; do echo "type {$b} \"\\nBye\""; done
     echo "wait 1"
+    echo "type {$1} \"${address#http://}/type.html\n\""
+    echo "wait 2"
+    echo "set {$1} \"${address#http://}/explore.html\n\""
+    echo "wait 2"
 }
-echo "== Safari" >> "$out/web.log"; open -a Safari "$address/explore.html"; p=$(pid Safari); sleep 6; boxes | go safari "$p"; kill "$p"
+echo "== Safari" >> "$out/web.log"; open -a Safari "$address/explore.html"; p=$(pid Safari); sleep 6; boxes "smart search field" | go safari "$p"; kill "$p"
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --guest --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir="$out/chrome.data" "$address/explore.html" > /dev/null 2>&1 &
-p=$!; sleep 6; echo "== Chrome" >> "$out/web.log"; boxes | go chrome "$p"; kill "$p"
+p=$!; sleep 6; echo "== Chrome" >> "$out/web.log"; boxes "Address and search bar" | go chrome "$p"; kill "$p"
 
 mkdir -p "$out/firefox.data"
 cat > "$out/firefox.data/user.js" <<'EOF'
@@ -98,7 +107,8 @@ EOF
 /Applications/Firefox.app/Contents/MacOS/firefox --no-remote --profile "$out/firefox.data" "$address/type.html" > /dev/null 2>&1 &
 p=$!; sleep 10; echo "== Firefox" >> "$out/web.log"
 go firefox "$p" <<'EOF'
-set {Title} "Trip"
+type {Title} "Trip"
+set {Title} "Journey"
 type {Title} " to Rome"
 key tab
 type "hunter2"
@@ -109,6 +119,7 @@ type "Hi Eve\nAre you there?"
 type "Are you there?\n"
 key tab
 type "123456"
+type {Mail} "\n\nSee you\nBob"
 key cmd+s
 EOF
 kill "$p"
