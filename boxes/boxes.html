@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Boxes</title>
+<style> body { font: 13px/18px system-ui; margin: 8px } p, div { margin: 2px 0 } [contenteditable] { border: 1px solid; min-height: 18px } </style>
+<p><label>Input <input value="Hi Ada"></label></p>
+<p><label>Area <textarea rows="3">Hi
+Ada</textarea></label></p>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Paragraphs"><p>Hi</p><p>Ada</p></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Breaks">Hi<br>Ada</div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Lines"><div>Hi</div><div>Ada</div></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Last line empty"><div>Hi</div><div><br></div></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Empty"></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Empty paragraph"><p><br></p></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Bold"><p>Hi <b>Ada</b></p></div>
+<div contenteditable aria-label="No role"><p>Hi</p></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Chat"></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Mail"><div><br></div><div><br></div><div>--</div><div>Sent from my Mac</div></div>
+<script>
+  // In a chat, Return sends.
+  document.querySelector('[aria-label=Chat]').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.target.textContent = '' } })
+</script>
