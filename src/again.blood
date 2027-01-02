@@ -1,8 +1,8 @@
 namespace bloodrive
 
-/// A press of element `on`, and the row it's in. Or it's of a choice in the menu that `on`
-/// opens. Those come and go, so they count by name.
-pub struct Press { on: u32, choice: bool = false, name: str, entry: Option<Entry> = .None }
+/// A press of element `on`, where that is in its window, and the row it's in. Or it's of a choice
+/// in the menu that `on` opens. Those come and go, so they count by name.
+pub struct Press { on: u32, choice: bool = false, name: str, at: Option<Rect> = .None, entry: Option<Entry> = .None }
 
 /// An entry of a list, such as a row, and what's written in it.
 @derive(Eq)
@@ -13,12 +13,20 @@ pub struct Entry { handle: u32, words: str }
 /// nor a new list nor a no changes that.
 pub struct Doubts { all: Vec<Doubt> = [] }
 
-/// `entries` are those that were in the list when it was pressed.
-priv struct Doubt { press: Press, entries: Vec<Entry> }
+/// `entries` are those that were in the list when it was pressed, and `all` is everything that was
+/// in sight.
+priv struct Doubt { press: Press, entries: Vec<Entry>, all: Vec<u32> }
 
 /// What pressing element `i` is, if it's called `name`.
 pub fn press_on(look: Look, i: u64, name: str) -> Press {
-    Press { on: look.seen[i].handle, name: tidy(name), entry: entry_at(look, i) }
+    Press { on: look.seen[i].handle, name: tidy(name), at: spot_of(look, i), entry: entry_at(look, i) }
+}
+
+/// Where an element is in its window, wherever that is on screen.
+priv fn spot_of(look: Look, i: u64) -> Option<Rect> {
+    let f = look.seen[i].node.frame ?? return .None
+    let window = look.seen[0].node.frame ?? return .None
+    .Some(Rect { x: f.x - window.x, y: f.y - window.y, ..f })
 }
 
 priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
@@ -28,9 +36,9 @@ priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
 
 /// Takes note of a press in this window that we can't tell about.
 pub fn Doubts.note(mut d: Doubts, look: Look, move press: Press) {
-    // The older one about the same button says nothing new.
-    d.all.retain({ x => !x.press.is_of_same(press) || x.press.name != press.name })
-    d.all.push(Doubt { press, entries: entries_of(look) })
+    // The older one about the same button says nothing new, if it's in a row that says the same.
+    d.all.retain({ x => !x.press.is_of_same(press) || x.press.name != press.name || x.press.words() != press.words() })
+    d.all.push(Doubt { press, entries: entries_of(look), all: [s.handle for s in look.seen] })
 }
 
 priv fn entries_of(look: Look) -> Vec<Entry> {
@@ -55,13 +63,17 @@ pub fn Doubts.gone(d: Doubts) -> Vec<u32> needs { Ax } { [x.press.on for x in d.
 /// Settles what someone said yes to, once we've seen the press work. What it only could have
 /// done again stays: that "Send Later" works says nothing about "Send". `gone` are the things
 /// that weren't there any more before this press.
-pub fn Doubts.settle(mut d: Doubts, press: Press, gone: Vec<u32>) { d.all.retain({ x => !x.press.is_again(press, gone) }) }
+pub fn Doubts.settle(mut d: Doubts, press: Press, gone: Vec<u32>) { d.all.retain({ x => !x.is_again(press, gone) }) }
 
-/// Whether the later press was of the same thing. A page can make a button anew at any time.
-/// So if the first one is gone, it's the one that's called the same, in a row that says the same.
-priv fn Press.is_again(first: Press, later: Press, gone: Vec<u32>) -> bool {
-    if std.text.lower(first.name) != std.text.lower(later.name) || first.words() != later.words() { return false }
-    first.is_of_same(later) || (first.choice == later.choice && gone.contains(first.on))
+/// Whether the later press was of the same thing, which is called the same and is in a row that
+/// says the same. A page can make a button anew at any time. But another one can be called the
+/// same, like one for an answer in a thread. So it has to have taken the place of the first one.
+priv fn Doubt.is_again(d: Doubt, later: Press, gone: Vec<u32>) -> bool {
+    let first = d.press
+    if std.text.lower(first.name) != std.text.lower(later.name) || first.words() != later.words() || first.choice != later.choice { return false }
+    if first.on == later.on { return true }
+    let (at, now) = (first.at ?? return false, later.at ?? return false)
+    gone.contains(first.on) && !d.all.contains(later.on) && is_same_place(at, now)
 }
 
 priv fn Press.is_of_same(a: Press, b: Press) -> bool { a.on == b.on && a.choice == b.choice }

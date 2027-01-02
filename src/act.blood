@@ -414,8 +414,8 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
                         let came = proven(before, l, e)
                         got.sure = .None
                         if came.is_some() && got.came.is_some() { if got.look is .Some(last) { got.sure = proven(before, l.without_moving(last), e) } }
-                        once = enough(c, state, came, before, l, e).is_some()
-                        if once && found { seen = enough(c, state, got.sure, before, l, e) }
+                        once = enough(p, c, state, came, before, l, e).is_some()
+                        if once && found { seen = enough(p, c, state, got.sure, before, l, e) }
                         got.came = came
                     }
                     let now = phrases(l)
@@ -451,16 +451,23 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
 
 /// Whether the last look shows that it worked, and how. `state` is what the target says if
 /// it's as it should be, and `came` is the proof of what was expected.
-priv fn enough(c: Command, state: Option<str>, came: Option<str>, before: Before, after: Look, e: Expect) -> Option<str> {
-    if c.what is .Press { if came.is_some() { return came.clone() } }
+priv fn enough(p: Plan, c: Command, state: Option<str>, came: Option<str>, before: Before, after: Look, e: Expect) -> Option<str> {
+    // Something that's set has to say so itself, whatever else has happened. And if a row isn't the
+    // only one that's selected, what comes next could be done to all of them.
+    if c.what is .Press && !(p.goal is .Alone(_)) { if came.is_some() { return came.clone() } }
     let says = state ?? return .None
-    // Something that's set has to say so itself, whatever else has happened.
     if came is .Some(how) { return .Some("$says, and $how") }
-    // Pressing a row can change so much next to it that there's nothing left to compare with.
+    // Selecting a row can change so much next to it that there's nothing left to compare with.
     // But then the row says that it's selected, and nothing in sight had this text before.
-    if !(c.what is .Press) || e.gone || !mentions(after, e.text) { return .None }
+    if !p.selects_row() || e.gone || !mentions(after, e.text) { return .None }
     for b in before.front { if !b.is_complete() || mentions(b, e.text) { return .None } }
     .Some("$says, and ${quoted(e.text, MOST_NAME)} is there.")
+}
+
+/// Whether it's a press on a row that isn't selected yet.
+priv fn Plan.selects_row(p: Plan) -> bool {
+    let selects = match p.goal { .Alone(_) => true, .NotState(was) => was == "not selected", _ => false }
+    selects && p.kind is "row" | "option" | "cell"
 }
 
 /// How many milliseconds ago a call went out.

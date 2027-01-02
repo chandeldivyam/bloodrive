@@ -131,6 +131,54 @@ test "only the same thing is settled" {
     assert d.all.is_empty()
 }
 
+test "only what has taken the place of a button that's gone is that button" {
+    // One of them is for an answer in a thread.
+    let look = sketch("""
+        1 window@10,10,800,600 Chat
+          2 button@700,500,60,30 Send
+          3 button@400,500,60,30 Send
+        """)
+    let second = press_on(look, 2, "Send")
+    for (later, settles) in [
+        // It was there along with the first one.
+        (second.clone(), false)
+        // It's new, and somewhere else.
+        (press_in(sketch("1 window@10,10,800,600 Chat\n  9 button@400,500,60,30 Send"), "Send", ""), false)
+        // The page has made the first one anew. The window can have moved meanwhile.
+        (press_in(sketch("1 window@50,0,800,600 Chat\n  9 button@740,490,60,30 Send"), "Send", ""), true)
+    ] {
+        let d = Doubts {}
+        d.note(look, press_in(look, "Send", ""))
+        d.settle(later, [2])
+        assert asks(d, look, "Send", "") != settles
+    }
+}
+
+test "a row that's used for someone else leaves the first doubt" {
+    let look = sketch("""
+        1 window Contacts
+          3 table 0 1
+            10 row
+              11 text Ada
+              12 button Delete
+        """)
+    // Ada has gone to another row, and Bob is in hers.
+    let later = sketch("""
+        1 window Contacts
+          3 table 0 2
+            10 row
+              11 text Bob
+              12 button Delete
+            20 row
+              21 text Ada
+              22 button Delete
+        """)
+    let d = Doubts {}
+    d.note(look, press_in(look, "Delete", "Ada"))
+    d.note(later, press_in(later, "Delete", "Bob"))
+    assert asks(d, later, "Delete", "Ada") && asks(d, later, "Delete", "Bob")
+}
+
 test "after something without a name, anything needs a yes" {
     let look = sketch("""
         1 window Chat

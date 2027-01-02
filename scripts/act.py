@@ -33,7 +33,8 @@ import sys
 import time
 
 BUSY = re.compile(r"Stopped, because I couldn't tell any more whether you touch anything\.|"
-                  r"^Not sent: .* doesn't answer\.", re.M)
+                  r"^Not sent: .* doesn't answer\.|"
+                  r"^Unclear: .* got the focus, but the text wasn't sent\. .* doesn't answer\.", re.M)
 
 
 def now():
