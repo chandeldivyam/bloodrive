@@ -4,7 +4,11 @@ import SwiftUI
 func did(_ s: String) { print(s); fflush(stdout) }
 
 struct Fields: View {
-    @State var email = "", secret = "", name = "", note = "", plain = ""
+    @State var email = ""
+    @State var secret = ""
+    @State var name = ""
+    @State var note = ""
+    @State var plain = ""
     var body: some View {
         VStack(alignment: .leading) {
             TextField("Email", text: $email).textFieldStyle(.roundedBorder).onChange(of: email) { did("email = \(email)") }
