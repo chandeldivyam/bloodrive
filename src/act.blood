@@ -458,8 +458,8 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
                             let says = p.holds(now) ?? return sent(shown, p, c, before, got)
                             if c.expect.is_none() { how = "$says." }
                         }
-                        // What's gone by now was still right when we last saw it.
-                        .Err(e) => if e != .Gone || !got.shows_change(before.last()) { return sent(shown, p, c, before, got) }
+                        // If it's gone by now, that alone doesn't say whether it still counts.
+                        .Err(e) => if e != .Gone || c.expect.is_none() || !got.shows_change(before.last()) { return sent(shown, p, c, before, got) }
                     }
                 }
                 return Done { outcome: .Worked("$how$more ($ago ms)"), found: got.look.clone(), changed: true, rest_ms: rest.elapsed_ms() }
@@ -742,13 +742,14 @@ priv fn has_it_all(l: Look) -> bool { l.unreadable == 0 && l.extent is .Everythi
 
 priv fn is_cut(l: Look) -> bool { l.extent == .CutShort && l.unreadable == 0 }
 
-/// A look in which each tab is called what it was before. Chrome adds to that by itself, such as how much
-/// memory a page takes. If a tab shows another page, the rest of the window tells.
+/// A look in which a browser's tabs are called what they were before. Chrome adds to them by itself, such as
+/// how much memory a page takes. If a tab shows another page, the rest of the window tells.
 priv fn with_old_tabs(l: Look, before: Look) -> Look {
     let out = l.clone()
+    if web_page(l).is_none() { return out }
     for i in 0..out.seen.len() {
         let now = out.seen[i].node
-        if now.subrole != "AXTabButton" { continue }
+        if now.subrole != "AXTabButton" || is_in_page(l, l.seen[i]) { continue }
         let h = out.seen[i].handle
         let n = before.seen.find_index({ s => s.handle == h }) ?? continue
         let was = before.seen[n].node
@@ -777,10 +778,13 @@ priv fn phrases(l: Look) -> Vec<str> {
     out
 }
 
+priv fn web_page(l: Look) -> Option<u64> {
+    l.seen.find_index({ s => s.node.role == "AXWebArea" && (s.address.starts_with("https://") || s.address.starts_with("http://")) })
+}
+
 /// The title of the page in a window, if it's from the web, because browsers add to the window's.
 priv fn title_told(l: Look) -> str {
-    let page = l.seen.find_index({ s => s.node.role == "AXWebArea" && (s.address.starts_with("https://") || s.address.starts_with("http://")) }) ?? return l.window.clone()
-    let title = name_of(l.seen[page])
+    let title = name_of(l.seen[web_page(l) ?? return l.window.clone()])
     if title.is_empty() { l.window.clone() } else { title }
 }
 

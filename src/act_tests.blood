@@ -692,7 +692,7 @@ test "a page can take it back" {
         for (then, says) in [
             (Change.Turn(2, 0.0), "Sent: `$short`, but #1 is off. Nothing has changed in the window since."),
             (Change.Freeze(60_000), "Sent: `$short`, but #1 doesn't answer."),
-            (Change.Hide(2), "Worked: #1 is on."),
+            (Change.Hide(2), "Sent: `$short`, but #1 is gone. Gone: checkbox \"Sync\" · off."),
         ].to_vec() {
             let f = using("Settings")
             let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
@@ -707,18 +707,39 @@ test "a page can take it back" {
     }
 }
 
-test "if it's gone by the end, the window has to have changed" {
+test "if it's gone by the end, the rest of the window tells" {
     // A page shows at once that it's on, and then draws it again the way the server has it.
-    for (now, says) in [(0.0f64, "Sent: `press #1`, but #1 is gone. Nothing has changed in the window since."), (1.0, "Worked: #1 is on.")] {
+    for (now, error, says) in [
+        (0.0f64, false, "Nothing has changed in the window since."), (0.0, true, "New since then: text \"Could not save\".")
+        (1.0, false, "New since then: checkbox \"Sync\" · on. Gone: checkbox \"Sync\" · off.")
+    ] {
         let f = using("Settings")
         let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
         let other = f.hide(f.valued(1, "AXCheckBox", "Sync", .Number(now)))
+        let failed = f.hide(f.text(1, "Could not save"))
         for h in [sync, other] { f.els[h.to_u64()].can.push("AXPress") }
         f.els[other.to_u64()].node.frame = f.els[sync.to_u64()].node.frame
-        provide { std.sys.Clock.Test, Live(f, Script { does: [on(sync, "AXPress", 10, [.Turn(sync, 1.0)]), on(sync, "AXPress", 75, [.Hide(sync), .Show(other)])] }) } {
+        let then: Vec<Change> = [.Hide(sync), .Show(other), .Show(if error { failed } else { other })]
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(sync, "AXPress", 10, [.Turn(sync, 1.0)]), on(sync, "AXPress", 75, then)] }) } {
             let p = Person {}
-            assert p.say("press {Sync}")? == says
-            if now == 0.0 { assert p.say("press {Sync}")? == "I saw no change after \"Sync\". Press it again?" }
+            assert p.say("press {Sync}")? == "Sent: `press #1`, but #1 is gone. $says"
+            if now == 0.0 && !error { assert p.say("press {Sync}")? == "I saw no change after \"Sync\". Press it again?" }
+        }
+    }
+    // What was asked for still counts, unless the window ends up as it was.
+    for (back, says) in [(false, "Worked: \"Saved\" appeared."), (true, "Sent: `press #1`, but #1 is gone. \"Saved\" appeared. Nothing has changed in the window since.")] {
+        let f = using("Settings")
+        let sync = f.valued(1, "AXCheckBox", "Sync", .Number(0.0))
+        let other = f.hide(f.valued(1, "AXCheckBox", "Sync", .Number(0.0)))
+        for h in [sync, other] { f.els[h.to_u64()].can.push("AXPress") }
+        f.text(1, "Keeps your files on all of your Macs.")
+        let saved = f.hide(f.text(1, "Saved"))
+        f.text(1, "Version 2.1")
+        let then: Vec<Change> = [.Hide(sync)]
+        if back { then = [.Hide(sync), .Show(other), .Hide(saved)] }
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(sync, "AXPress", 10, [.Turn(sync, 1.0), .Show(saved)]), on(sync, "AXPress", 75, then)] }) } {
+            let p = Person {}
+            assert p.say("press {Sync} expect \"Saved\"")? == says
         }
     }
 }
@@ -833,6 +854,21 @@ test "what a browser adds to a tab or a title is no change" {
         // A new tab or another page is one.
         assert p.say("press {Terms}")? == "Sent: `press #3`. New since then: tab \"Terms\"."
         assert p.say("press {Next}")? == "Sent: `press #4`. New since then: window title \"Shop, page 2\". Gone: window title \"Shop\"."
+    }
+}
+
+test "any other tab with a new name is a change" {
+    // An app's own tabs, and those on a page.
+    for in_page in [false, true] {
+        let f = Fake { browser: in_page, ..using("Mail") }
+        let page = f.add(1, Node { role: if in_page { "AXWebArea" } else { "AXGroup" }, title: "Mail", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
+        if in_page { f.els[page.to_u64()].address = "https://mail.example" }
+        let tab = f.add(page, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Inbox (2)" })
+        let read = f.pressable(page, "AXButton", "Mark read")
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(read, "AXPress", 30, [.Say(tab, "Inbox (1)")])] }) } {
+            let p = Person {}
+            assert p.say("press {Mark read}")? == "Sent: `press #2`. New since then: tab \"Inbox (1)\". Gone: tab \"Inbox (2)\"."
+        }
     }
 }
 
