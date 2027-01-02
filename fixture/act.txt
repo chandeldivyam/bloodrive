@@ -6,8 +6,10 @@ Worked: {Gift wrap} is off.
 ~ change Gift wrap = off
 > set {Gift wrap} off
 Not sent: {Gift wrap} is already off.
+# It has the focus by now, so Chromium doesn't say when the page has answered.
 > press {Gift wrap}
-Worked: {Gift wrap} is on.
+(Chrome) Unclear: `press {Gift wrap}` was sent, and {Gift wrap} is on, but the page hasn't confirmed it.
+(Safari) Worked: {Gift wrap} is on.
 ~ change Gift wrap = on
 > set {Wi-Fi} off
 Worked: {Wi-Fi} is off.

@@ -19,8 +19,8 @@ side is fine, and a "…" at its end stands for anything.
 
 LOG has one line for everything that happened in the app. The first one can be its pid.
 
-On a virtual Mac, macOS is sometimes too busy to hear anyone who would want to stop it. Then
-bloodrive sends nothing more, and the command is given again.
+On a virtual Mac, macOS is sometimes too busy to hear anyone who would want to stop it, or an
+app is too busy to answer. Then bloodrive sends nothing, and the command is given again.
 """
 import difflib
 import http.server
@@ -32,7 +32,8 @@ import subprocess
 import sys
 import time
 
-BUSY = "Stopped, because I couldn't tell any more whether you touch anything."
+BUSY = re.compile(r"Stopped, because I couldn't tell any more whether you touch anything\.|"
+                  r"^Not sent: .* doesn't answer\.", re.M)
 
 
 def now():
@@ -127,11 +128,17 @@ class Act:
             if opened:
                 # Nobody was asked the first time.
                 out = (out[0].split("\n")[-1], *out[1:])
-            if BUSY not in out[0] or "had already been sent" in out[0]:
+            if not BUSY.search(out[0]) or "had already been sent" in out[0]:
                 break
             self.busy += 1
-            opened |= "nothing was chosen" in out[0]
-            others = re.findall(r'menu item "(.*?)"', self.list)
+            others = self.choices()
+            if "nothing was chosen" in out[0]:
+                # The popup was pressed, and its menu may still be about to open.
+                opened, end = True, time.time() + 2
+                while not others and time.time() < end:
+                    time.sleep(0.1)
+                    self.list, _ = self.look()
+                    others = self.choices()
             if others:
                 # The menu is open. Choosing what was chosen before closes it again.
                 chosen = re.search(r'= "(.*?)"', before)[1]
@@ -141,6 +148,16 @@ class Act:
                 self.wait_for(1, 1)
                 self.effects()
         return out
+
+    def choices(self):
+        """What's in the menu that's open."""
+        return re.findall(r'menu item "(.*?)"', self.list)
+
+    def look(self):
+        """A new list, without doing anything."""
+        self.p.stdin.write(b"\n")
+        self.p.stdin.flush()
+        return self.until(b"\n> ")
 
     def once(self, command, answer):
         names = {self.number(n): n for n in re.findall(r"\{(.*?)\}", command)}
@@ -201,7 +218,7 @@ def steps(program, pid, log, file, kind, *more):
     if diff:
         print("\n".join(diff))
     if act.busy:
-        print(f"{act.busy} commands were given again, because macOS was too busy to hear anyone.")
+        print(f"{act.busy} commands were given again, because macOS or the app was too busy.")
     sys.exit(1 if diff else 0)
 
 

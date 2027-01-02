@@ -54,8 +54,14 @@ look() {
         tries=$((tries + 1))
         sleep 0.5
     done
-    .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time" || { fail "$1" "couldn't be read"; show "$out/$1.time"; }
-    { head -1 "$out/$1.txt" | grep -q '· everything visible$' && ! grep -q incomplete "$out/$1.time"; } || fail "$1" "a later look was incomplete"
+    local again
+    for again in once twice; do
+        .build/bloodrive see --pid "$2" --times "$3" > "$out/$1.txt" 2> "$out/$1.time" || { fail "$1" "couldn't be read"; show "$out/$1.time"; break; }
+        if head -1 "$out/$1.txt" | grep -q '· everything visible$' && ! grep -q incomplete "$out/$1.time"; then break; fi
+        # An app can be too busy to answer for a moment. If that's so again, it's our fault.
+        if [ $again = once ]; then echo "$1: a later look was incomplete, so once more. $(head -1 "$out/$1.time")"
+        else fail "$1" "a later look was incomplete, twice"; fi
+    done
     printf '%-14s first %7.1f ms (try %d), then %s\n' "$1" \
         "$(grep -oE '[0-9.]+ ms' "$out/$1.first.time" | head -1 | tr -d ' ms')" "$tries" \
         "$(grep -oE "$later" "$out/$1.time")" | tee -a "$out/times.txt"

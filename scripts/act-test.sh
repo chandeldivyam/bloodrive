@@ -126,8 +126,8 @@ for app in webkit ${electron:+electron}; do
     wait "${running[@]}"
 done
 
-# For the times nothing else may go on. In Chromium, pressing something that has the focus
-# already takes longer to be certain about, so two boxes take turns.
+# For the times nothing else may go on. In Chromium, nothing tells us that the page has answered
+# if the box had the focus already, so two boxes take turns.
 for app in ${apps/alert/}; do
     start $app $app-times
     if [ $app = native ]; then
