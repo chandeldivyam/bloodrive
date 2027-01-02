@@ -99,7 +99,7 @@ test "after a line break, it goes on only in a new line" {
         p.look()?
         let start = ms()
         assert p.tell("type \"(c) Ada\\n\"", false)?.starts_with("Sent: `type \"(c) Ada\\n\"`, but #2 says \"© Ada\\n\".")
-        assert ms() - start < 2000
+        assert ms() - start < 1000
     }
     // macOS corrects a word once Return is pressed.
     provide { std.sys.Clock.Test, Live(writing(), Script { does: [on(body, "key return", 20, [.Say(body, "It's the\n")])] }) } {
