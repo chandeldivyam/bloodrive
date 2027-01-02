@@ -75,6 +75,7 @@ Right before anything is sent, it checks that everything around it still is as i
 
 - Some apps describe little or nothing of their windows to macOS. Pictures without a description aren't listed.
 - Chrome and Electron apps tell only a screen reader which boxes are ticked, and only a screen reader can press anything on their pages. When a window needs it, we ask them to treat us like one. That takes two to five seconds the first time. It's put back at the end, unless bloodrive crashes or gets killed.
+- Chrome and Electron apps show a box as ticked before their page has agreed to it. Once the page has answered, the box has the focus, so we wait for that. If it had the focus already, nothing tells us, and the outcome is unclear.
 - Browsers stop describing a page once another window has covered all of it for a few seconds. You'll see `page not ready`.
 - In Safari, a list that scrolls inside a page doesn't say that it goes on.
 - Some lists hold nothing but the rows in sight, or use a row again once it's out of sight. At the end of such a list, a new row can't be told from one that was scrolled to, so that's unclear. The same goes for text on a page behind a dialog that has just closed.
