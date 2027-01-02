@@ -190,7 +190,7 @@ layer Ax.Mac: Ax needs { Shim } {
         let text = Vec.filled<u8>(ROOM, 0)
         expect_ok(Shim.read(h, mut f, mut text.items.slice_mut(0, ROOM)))?
         Node {
-            role: text_at(text, 0, f.end_role)
+            role: if f.flags & 64 != 0 { "AXTextArea" } else { text_at(text, 0, f.end_role) }
             subrole: text_at(text, f.end_role, f.end_subrole)
             title: text_at(text, f.end_subrole, f.end_title)
             description: text_at(text, f.end_title, f.end_description)
@@ -202,6 +202,7 @@ layer Ax.Mac: Ax needs { Shim } {
             open: if f.flags & 8 != 0 { .Some(true) } else if f.flags & 16 != 0 { .Some(false) } else { .None }
             characters: if f.flags & 32 != 0 { .Some(f.characters.to_u64()) } else { .None }
             level: f.level
+            written_page: f.flags & 64 != 0
             parent: if f.parent == NONE { .None } else { .Some(f.parent) }
         }
     }

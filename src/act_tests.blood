@@ -149,8 +149,12 @@ priv fn Running.strike(mut r: Running, run: u32, key: str, text: str, now: u64) 
     if key.is_empty() { let all = r.log[r.log.len() - 1].clone(); r.react(h, all, now) }
     // What the script has for this key comes instead of what it usually does.
     if r.script.does.any({ x => x.to == h && x.what == what }) { return number }
-    if key == "cmd+down" {
-        if r.f.els[h.to_u64()].value is .Text { text: all, .. } { r.due.push(Due { at: now, change: .Mark(h, all.utf16_count(), 0) }); r.settle(now) }
+    if key is "cmd+down" | "cmd+a" {
+        if r.f.els[h.to_u64()].value is .Text { text: all, .. } {
+            let end = all.utf16_count()
+            r.due.push(Due { at: now, change: if key == "cmd+a" { .Mark(h, 0, end) } else { .Mark(h, end, 0) } })
+            r.settle(now)
+        }
         return number
     }
     if key == "return" && r.f.els[h.to_u64()].node.role == "AXTextArea" { typed = "\n" }

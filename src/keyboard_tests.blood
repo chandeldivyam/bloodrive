@@ -552,6 +552,46 @@ test "a text can go to the end of any field" {
     }
 }
 
+/// A reply, as in Mail. All of its page can be written in, and it says neither how long its text is nor
+/// where the caret is.
+priv fn replying(browser: bool, text: str) -> Fake {
+    let f = Fake { browser, ahead: .Some(1), ..using("Re: Lunch") }
+    f.field(1, "Subject", "Re: Lunch")
+    let page = f.valued(1, "AXTextArea", "", words(text))
+    f.els[page.to_u64()].node.written_page = true
+    f.els[page.to_u64()].secret = ["AXSelectedTextRange"]
+    f.els[page.to_u64()].selected = .Some(Span { from: 0, count: 0 })
+    f
+}
+
+test "a page that someone can write in is a text box" {
+    for browser in [false, true] {
+        for (line, old, now, log) in [
+            ("type #2 \"Hi Eve,\\n\\nsure!\"", "", "Hi Eve,\\n\\nsure!", "key cmd+down, types Hi Eve,, key return, key return, types sure!")
+            ("type #2 \"\\nAda\"", "Sure!", "Sure!\\nAda", "key cmd+down, key return, types Ada")
+            ("set #2 \"No.\"", "Sure!", "No.", "key cmd+a, types No."), ("set #2 \"No.\"", "", "No.", "types No.")
+            ("set #2 \"\"", "Sure!", "", "key cmd+a, key delete")
+        ] {
+            provide { std.sys.Clock.Test, Live(replying(browser, old), Script {}) } {
+                let p = Person {}
+                let wanted = if now.is_empty() { "Worked: #2 is empty." } else { "Worked: #2 says \"$now\"." }
+                assert p.say(line)? == wanted
+                let all = Stage.log()
+                all.retain({ l => l.starts_with("types ") || l.starts_with("key ") })
+                assert std.text.join(all, ", ") == log
+            }
+        }
+    }
+    // In a reply, the caret is at the top, above what it answers.
+    let f = replying(false, "\nOn Friday, Eve wrote:\nLunch?")
+    f.focus(3)
+    provide { std.sys.Clock.Test, Live(f, Script {}) } {
+        let p = Person {}
+        assert p.say("type \"Sure!\"")? == "Worked: #2 says \"Sure!\\nOn Friday, Eve wrote:\\nLunch?\"."
+        assert Stage.log() == ["types Sure!"]
+    }
+}
+
 test "a password can be sent right away" {
     let password: u32 = 4
     let f = browsing()
