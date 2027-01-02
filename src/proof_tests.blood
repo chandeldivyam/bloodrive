@@ -2,8 +2,8 @@ namespace bloodrive
 
 /// A made-up look, written as an indented list. Each line has a handle, what it is, and what
 /// it says: `3 text Hi`. `4 ~` is something that's there and out of sight. A field or a
-/// popup is `5 field Name = value`, and a page has its address. `6 table 4 100` has 100 rows, and 4
-/// of them come before the first one that's listed. `7 row@40` is 40 points from the top, and
+/// popup is `5 field Name = value`, and a page is `5 page address = title`. `6 table 4 100` has 100
+/// rows, and 4 of them come before the first one that's listed. `7 row@40` is 40 points from the top, and
 /// `8 group@600,20,150,30` says how far from the left, and how wide and high it is. Without
 /// that, every line in sight is 20 points below the last one, and what's inside something that
 /// has a place goes from left to right in there.
@@ -83,7 +83,7 @@ priv fn made_of(handle: u32, parent: u64, kind: str, words: str) -> Seen {
     let parts = words.split(" = ")
     match kind {
         "text" => s.value = .Text { text: words.clone(), spoken: "" }
-        "page" => s.address = words.clone()
+        "page" => { s.address = parts[0].clone(); if parts.len() > 1 { s.node.title = parts[1].clone() } }
         "field" | "popup" => {
             s.node.title = parts[0].clone()
             s.value = .Text { text: if parts.len() > 1 { parts[1].clone() } else { "" }, spoken: "" }
@@ -888,9 +888,13 @@ test "something else can change at the same time" {
           5 group@600,20,150,30
             18 text Sent
         """
-    assert came(before, after, "OK") == ITSELF
+    // These are all plain groups, so the conversation could be one of several rows, used again for
+    // another entry that says almost the same.
+    assert came(before, after, "OK") == .None
     // This lies over the rest, so it isn't one of several rows.
     assert came(before, after, "Sent") == ITSELF
+    // A list is something else than what's around it.
+    assert came(before.replace("4 group", "4 list"), after.replace("4 group", "4 list"), "OK") == ITSELF
 }
 
 test "a label that changes together with the list below it" {
@@ -1239,7 +1243,7 @@ test "a dialog on a page hides everything else" {
 test "another page" {
     let first = """
         1 window Shop
-          2 page shop.example/cart
+          2 page shop.example/cart = Cart
             3 text Your cart
             4 button Pay
             5 ~
@@ -1256,7 +1260,7 @@ test "another page" {
     // Many pages change their address and stay. What was out of sight before isn't new.
     let same = """
         1 window Shop
-          2 page shop.example/thanks
+          2 page shop.example/thanks = Your order
             4 button Pay
             5 text Help
             6 text Thank you
@@ -1264,6 +1268,8 @@ test "another page" {
         """
     assert came(first, same, "Thank you") == .Some(.With("page"))
     assert came(first, same, "Help") == .None
+    // Others only say in the address how far someone has read, and count the rest in the title.
+    assert came(first, std.text.replace(same, "Your order", "(2) Cart"), "Thank you") == .None
 }
 
 test "a page that's loaded again" {

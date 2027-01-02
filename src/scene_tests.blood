@@ -3,6 +3,8 @@ namespace bloodrive
 /// Small windows before and after something has happened. The first line of each says what it's
 /// about, whether a text has come or went away, which one, and what proves it: `none`, `itself`, or
 /// what it opened or closed with. `sketch` in proof_tests.blood explains how a window is written.
+/// One with a `LIST` of `ROW`s is tried as a list, as a table and with plain groups. And what can't
+/// be proven in one direction can't be proven in the other.
 priv const SCENES: str = """
     = a shelf that scrolls sideways | came | Bridge | none
     1 window Store
@@ -662,6 +664,128 @@ priv const SCENES: str = """
         21 text@0,140,300,20 One
         22 text@0,160,300,20 Two
         23 text@0,180,300,20 Three
+    = a task row that's used for another task | came | Budget | none
+    1 window Tasks
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,60
+          4 text@0,0,200,20 Review
+          5 button@0,40,80,20 Complete
+        6 ROW@0,60,300,60
+          7 text@0,60,200,20 Plan
+          8 button@0,100,80,20 Complete
+    >>
+    1 window Tasks
+      2 LIST@0,0,300,120
+        6 ROW@0,0,300,60
+          7 text@0,0,200,20 Plan
+          8 button@0,40,80,20 Complete
+        3 ROW@0,60,300,60
+          4 text@0,60,200,20 Review
+          9 text@0,80,200,20 Budget
+          5 button@0,100,80,20 Complete
+    = the next email from the same person, below a date that stays | came | Budget | none
+    1 window Mail
+      2 LIST@0,0,300,60
+        10 text@0 Today
+        3 ROW@20
+          4 text Team
+          5 text Re: Plan
+          6 text 10:05
+          7 text Lunch
+        8 ROW@40 Other
+    >>
+    1 window Mail
+      2 LIST@0,0,300,60
+        10 text@0 Today
+        3 ROW@20
+          4 text Team
+          5 text Re: Plan
+          6 text 10:05
+          7 text Budget
+        8 ROW@40 Third
+    = the same, and that row is higher | came | Budget | none
+    1 window Mail
+      2 LIST@0,0,300,100
+        10 text@0 Today
+        3 ROW@0,20,300,60
+          4 text Team
+          5 text Re: Plan
+          6 text 10:05
+          7 text Lunch
+        8 ROW@80 Other
+    >>
+    1 window Mail
+      2 LIST@0,0,300,100
+        10 text@0 Today
+        3 ROW@0,20,300,60
+          4 text Team
+          5 text Re: Plan
+          6 text 10:05
+          7 text Budget
+        8 ROW@80 Third
+    = a forum whose address and title follow the scrolling | went | Budget | none
+    1 window Forum
+      2 page@0,0,300,60 forum.example/10 = (3) Topic
+        3 LIST@0,0,300,60
+          10 ROW@0 Budget
+          11 ROW@20 Post 11
+          12 ROW@40 Post 12
+    >>
+    1 window Forum
+      2 page@0,0,300,60 forum.example/11 = (2) Topic
+        3 LIST@0,0,300,60
+          11 ROW@0 Post 11
+          12 ROW@20 Post 12
+          13 ROW@40 Post 13
+    = the same in a flat list | went | Budget | none
+    1 window Forum
+      2 page@0,0,300,60 forum.example/10 = Topic
+        3 list@0,0,300,60
+          10 text@0 Budget
+          11 text@20 Post 11
+          12 text@40 Post 12
+    >>
+    1 window Forum
+      2 page@0,0,300,60 forum.example/11 = Topic
+        3 list@0,0,300,60
+          11 text@0 Post 11
+          12 text@20 Post 12
+          13 text@40 Post 13
+    = room for only one row | came | Budget | none
+    1 window Mail
+      2 LIST@0,0,300,20
+        3 ROW@0
+          4 text Ada
+          5 text Lunch
+    >>
+    1 window Mail
+      2 LIST@0,0,300,20
+        6 ROW@0
+          7 text Bob
+          8 text Budget
+    = rows that come in another order after scrolling | came | Budget | none
+    1 window Mail
+      3 ~
+      4 ROW@0,20,300,20
+        14 text Rent
+      5 ROW@0,40,300,20
+        15 text Lunch
+      6 ROW@0,60,300,20
+        16 text Flight
+      8 ROW@0,80,300,20
+        18 text Train
+    >>
+    1 window Mail
+      3 ROW@0,40,300,20
+        13 text Hotel
+      4 ROW@0,60,300,20
+        14 text Rent
+      5 ~
+      6 ROW@0,80,300,20
+        16 text Flight
+      8 ~
+      7 ROW@0,20,300,20
+        17 text Budget
     = a field without a name that comes up with the text in it | came | Atlas | itself
     1 window Main
       2 button@0,0,300,20 Rename
@@ -680,14 +804,30 @@ test "scenes" {
         let parts = std.text.splitn(scene, "\n", 2)
         if parts.len() < 2 { continue }
         let about = [std.text.trim(x) for x in parts[0].split("|")]
-        let looks = parts[1].split("\n>>\n")
-        let proof = if about[1] == "came" { came(looks[0], looks[1], about[2]) } else { went(looks[0], looks[1], about[2]) }
-        let said = match proof { .Some(.Itself) => "itself", .Some(.With(kind)) => kind.clone(), .None => "none" }
-        if said != about[3] { wrong.push("${about[0]}: $said") }
+        let lists: Vec<(str, str)> = if parts[1].contains("LIST") || parts[1].contains("ROW") { [("list", "group"), ("table", "row"), ("group", "group")] } else { [("", "")] }
+        for (list, row) in lists {
+            let looks = parts[1].replace("LIST", list).replace("ROW", row).split("\n>>\n")
+            let came_up = about[1] == "came"
+            let said = said_by(looks[0], looks[1], about[2], came_up)
+            if said != about[3] { wrong.push("${about[0]} $list: $said") }
+            if about[3] == "none" {
+                let back = said_by(looks[1], looks[0], about[2], !came_up)
+                if back != "none" { wrong.push("${about[0]} $list, the other way round: $back") }
+            }
+        }
         count += 1
     }
     assert wrong == []
     assert count == COUNT
 }
 
-priv const COUNT: u64 = 44
+/// What proves that a text has come, or that it has gone.
+priv fn said_by(before: str, after: str, text: str, came_up: bool) -> str {
+    match if came_up { came(before, after, text) } else { went(before, after, text) } {
+        .Some(.Itself) => "itself"
+        .Some(.With(kind)) => kind.clone()
+        .None => "none"
+    }
+}
+
+priv const COUNT: u64 = 51
