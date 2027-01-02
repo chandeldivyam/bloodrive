@@ -1,6 +1,6 @@
 // A small app for the live tests: native controls, a web page, or a frozen app.
 //
-//   fixture native | sheet | alert | menu | web PAGE | late PAGE | stall PAGE MS | frozen
+//   fixture native | sheet | alert | menu | web PAGE | late PAGE | stall PAGE MS | frozen | typing [PAGE]
 //   fixture tells PID
 //
 // PAGE is a file, or an address that starts with http.
@@ -11,16 +11,19 @@
 // process for two seconds, that many milliseconds after it starts, and prints "stopped" and
 // "went on" when that has really happened. "tells" isn't a window: it prints whether an app
 // says which boxes are ticked. Chrome and Electron do that only for a screen reader.
+// "typing" is the native window or a page that can take the keyboard. It only opens on a virtual Mac,
+// and says what a field got once nothing more has come for a moment.
 //
 // What should come out is in the .txt files next to this one.
 //
 // It prints its pid once its window is up, and then what happens to the native controls, one
-// line each: "31415.926535 press Delete". It quits after two minutes. Its windows can't take
-// the keyboard, so it's safe to run on a Mac someone is using.
+// line each: "31415.926535 press Delete". It quits after two minutes. But for "typing", its windows
+// can't take the keyboard, so it's safe to run on a Mac someone is using.
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #include <libproc.h>
 #include <sys/proc.h>
+#include <sys/sysctl.h>
 
 enum { ROWS = 3000 };
 
@@ -28,11 +31,14 @@ static void after(int64_t ms, dispatch_block_t what) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), what);
 }
 
+// Whether the windows can take the keyboard.
+static BOOL takesKeys = NO;
+
 @interface QuietWindow : NSWindow
 @end
 @implementation QuietWindow
-- (BOOL)canBecomeKeyWindow { return NO; }
-- (BOOL)canBecomeMainWindow { return NO; }
+- (BOOL)canBecomeKeyWindow { return takesKeys; }
+- (BOOL)canBecomeMainWindow { return takesKeys; }
 @end
 
 static QuietWindow *window(NSString *title, NSRect frame) {
@@ -78,7 +84,12 @@ static void did(NSString *what) {
 - (void)pick:(NSPopUpButton *)p { did([NSString stringWithFormat:@"change %@ = %@", p.accessibilityLabel, p.titleOfSelectedItem]); }
 - (void)controlTextDidChange:(NSNotification *)n {
     NSTextField *f = n.object;
-    did([NSString stringWithFormat:@"input %@ = %@", f.accessibilityLabel ?: f.placeholderString, f.stringValue]);
+    NSString *name = f.accessibilityLabel ?: f.placeholderString;
+    if (!takesKeys) return did([NSString stringWithFormat:@"input %@ = %@", name, f.stringValue]);
+    // How often it has changed.
+    f.tag++;
+    NSInteger now = f.tag;
+    after(500, ^{ if (f.tag == now) did([NSString stringWithFormat:@"typed %@ = %@", name, f.stringValue]); });
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { (void)table; return ROWS; }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
@@ -288,6 +299,23 @@ static WKWebView *webContent(NSString *path, NSRect frame, BOOL late) {
     return web;
 }
 
+static BOOL onVirtualMac(void) {
+    int yes = 0;
+    size_t size = sizeof yes;
+    return !sysctlbyname("kern.hv_vmm_present", &yes, &size, NULL, 0) && yes == 1;
+}
+
+// What an app that takes the keyboard has: a place in the Dock, and a menu for its shortcuts.
+static void takeKeys(NSApplication *app) {
+    takesKeys = YES;
+    app.activationPolicy = NSApplicationActivationPolicyRegular;
+    app.mainMenu = [NSMenu new];
+    [app.mainMenu addItem:[NSMenuItem new]];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    app.mainMenu.itemArray[0].submenu = edit;
+}
+
 static id attribute(id element, NSString *name) {
     CFTypeRef v = NULL;
     AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, (__bridge CFStringRef)name, &v);
@@ -317,6 +345,10 @@ int main(int argc, char **argv) {
         NSString *mode = argc > 1 ? @(argv[1]) : @"native";
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
+        if ([mode isEqual:@"typing"]) {
+            if (!onVirtualMac()) { fprintf(stderr, "this takes the keyboard, so it only runs on a virtual Mac\n"); return 1; }
+            takeKeys(app);
+        }
         hands = [Hands new];
         NSRect frame = NSMakeRect(80, 80, 640, 500);
         QuietWindow *other = window(@"Other window", NSMakeRect(740, 80, 200, 100));
@@ -336,7 +368,7 @@ int main(int argc, char **argv) {
         // A page that stalls has to be looked at while it's loading.
         after(stalls ? 0 : 500, ^{
             // Stop rather than run while holding someone's keyboard.
-            if (app.active || app.keyWindow) { fprintf(stderr, "the test window took the keyboard\n"); exit(1); }
+            if (!takesKeys && (app.active || app.keyWindow)) { fprintf(stderr, "the test window took the keyboard\n"); exit(1); }
             printf("%d\n", getpid());
             fflush(stdout);
             up = YES;

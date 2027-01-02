@@ -151,8 +151,21 @@ static void hang(void) {
 }
 - (void)controlTextDidChange:(NSNotification *)n {
     NSTextField *f = n.object;
+    if ([f.accessibilityLabel isEqual:@"Letter"]) {
+        // The person's letter is a q, and we never type one.
+        static NSUInteger before;
+        NSUInteger length = [f.stringValue stringByReplacingOccurrencesOfString:@"q" withString:@""].length;
+        did(length == before ? @"(typed)" : [NSString stringWithFormat:@"typed %lu", (unsigned long)length]);
+        before = length;
+        return;
+    }
     // Nobody but the person types into the password field.
     did([f isKindOfClass:NSSecureTextField.class] ? @"(typed)" : [@"text " stringByAppendingString:f.stringValue]);
+}
+// Esc would offer words, or leave the field.
+- (BOOL)control:(NSControl *)c textView:(NSTextView *)v doCommandBySelector:(SEL)what {
+    (void)c, (void)v;
+    return what == @selector(cancelOperation:) || what == @selector(complete:);
 }
 @end
 
@@ -174,7 +187,9 @@ static int target(void) {
     slow.accessibilityLabel = @"Slow";
     NSSecureTextField *password = [NSSecureTextField new];
     password.accessibilityLabel = @"Password";
-    for (NSTextField *f in @[slow, password]) {
+    NSTextField *letter = [NSTextField textFieldWithString:@""];
+    letter.accessibilityLabel = @"Letter";
+    for (NSTextField *f in @[slow, password, letter]) {
         f.delegate = behind;
         [f.widthAnchor constraintEqualToConstant:120].active = YES;
         [all addObject:f];
@@ -187,8 +202,8 @@ static int target(void) {
     [w makeKeyAndOrderFront:nil];
     [w makeFirstResponder:nil];
     [app activateIgnoringOtherApps:YES];
-    // Told "go", it stops hanging. "password" gives that field the focus, and "nothing" takes
-    // it away again.
+    // Told "go", it stops hanging. "password" and "letter" give that field the focus, and "nothing"
+    // takes it away again.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         char what[16];
         while (scanf("%15s", what) == 1) {
@@ -196,12 +211,14 @@ static int target(void) {
                 dispatch_semaphore_signal(g_go);
                 continue;
             }
-            BOOL secret = !strcmp(what, "password");
+            NSString *told = [NSString stringWithFormat:@"(%s)", what];
+            NSTextField *field = !strcmp(what, "password") ? password : !strcmp(what, "letter") ? letter : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (secret) [app activateIgnoringOtherApps:YES];
-                if (secret) [w makeKeyAndOrderFront:nil];
-                [w makeFirstResponder:secret ? password : nil];
-                password.stringValue = @"";
+                if (field) [app activateIgnoringOtherApps:YES];
+                if (field) [w makeKeyAndOrderFront:nil];
+                password.stringValue = letter.stringValue = @"";
+                [w makeFirstResponder:field];
+                did(told);
             });
         }
         exit(0);
@@ -290,7 +307,7 @@ static BOOL finish(uint32_t call) {
     return c.state != CALL_REFUSED;
 }
 
-typedef enum { PRESSING, HANGING, FILLING } Work;
+typedef enum { PRESSING, HANGING, FILLING, TYPING } Work;
 
 // Does something until the gate closes.
 static void work(Work kind, uint32_t run) {
@@ -300,6 +317,10 @@ static void work(Work kind, uint32_t run) {
         finish(note(@"text 12345", bd_set_text(run, SLOW, "AXValue", (const uint8_t *)"12345", 5)));
     }
     if (kind == PRESSING) for (int i = 0; finish(press(run, i % 2 ? B : A)); i++) {}
+    // A long text, split up as `split_up` does it: 60 characters right after each other, and then a rest.
+    if (kind == TYPING) for (int i = 1; finish(note([NSString stringWithFormat:@"typed %d", i * 12], bd_type(run, (const uint8_t *)"Hello, Ada! ", 12))); i++) {
+        if (i % 5 == 0) usleep(12000);
+    }
 }
 
 // When the gate was closed, and why. This only looks, because asking could close it.
@@ -338,6 +359,7 @@ static const struct Situation {
     { "pressing buttons", PRESSING, BY_PERSON, NO, NO, { "Esc", "letter", "click", "scroll", "move", "jump" } },
     { "a press hangs", HANGING, BY_PERSON, NO, NO, { "Esc", "letter", "click", "scroll", "move", "jump" } },
     { "focusing hangs", FILLING, BY_PERSON, NO, NO, { "Esc" } },
+    { "typing a long text", TYPING, BY_PERSON, NO, NO, { "Esc", "letter", "click", "scroll", "move", "jump" } },
     { "in a password field", PRESSING, BY_PERSON, YES, NO, { "Esc", "letter", "click", "jump" } },
     { "a very short tap there", PRESSING, BRIEFLY, YES, NO, { "Esc", "letter" } },
     { "our main thread is frozen", PRESSING, BY_PERSON, NO, YES, { "Esc" } },
@@ -393,6 +415,8 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     if (!wait_until(3000, ^BOOL { return is_at_home(); })) problem(@"the pointer didn't move");
     if (s->password) tell(g_target, "password");
     if (s->password && !wait_until(3000, ^BOOL { return IsSecureEventInputEnabled(); })) problem(@"the keyboard isn't hidden");
+    if (s->work == TYPING) tell(g_target, "letter");
+    if (s->work == TYPING && !wait_until(3000, ^BOOL { return [log_from(read) containsObject:@"(letter)"]; })) problem(@"the field didn't get the focus");
     usleep(50000);
     int heard = g_keys_heard;
     uint32_t from = call_count();
@@ -401,7 +425,7 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
 
     dispatch_group_t working = dispatch_group_create();
     if (!silent) dispatch_group_async(working, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ work(s->work, run); });
-    if (s->work != PRESSING && !wait_until(3000, ^BOOL { return [log_from(read).lastObject isEqual:@"(hangs)"]; })) problem(@"it didn't hang");
+    if ((s->work == HANGING || s->work == FILLING) && !wait_until(3000, ^BOOL { return [log_from(read).lastObject isEqual:@"(hangs)"]; })) problem(@"it didn't hang");
     dispatch_semaphore_t thawed = dispatch_semaphore_create(0);
     if (s->freezes_main) dispatch_async(dispatch_get_main_queue(), ^{ usleep(500000); dispatch_semaphore_signal(thawed); });
     usleep(40000 + arc4random_uniform(40000));
@@ -429,19 +453,33 @@ static double try_once(const struct Situation *s, const char *input, int i, int 
     try_again(run, "with the listener back");
 
     // Let everything arrive, and then mark the end of it in the target's log.
-    if (s->work != PRESSING) tell(g_target, "go");
+    if (s->work == HANGING || s->work == FILLING) tell(g_target, "go");
     uint32_t next = bd_begin(3000, REACH, QUIET_MS, HIDDEN_MS);
     if (!next) problem(@"no new run began");
     try_again(run, "with a new run on");
     if (dispatch_group_wait(working, dispatch_time(DISPATCH_TIME_NOW, 9 * (int64_t)NSEC_PER_SEC))) problem(@"a call never came back");
     uint32_t to = call_count();
+    // Keys wait in line in the app, and the marker doesn't. So first, all that went out has to be there, and
+    // whatever shouldn't have gone out gets some time, too.
+    if (s->work == TYPING) {
+        __block uint32_t out = 0;
+        os_unfair_lock_lock(&g_calls_lock);
+        for (uint32_t n = from; n < to; n++) out += g_calls[n]->state == CALL_RETURNED && [g_asked[n] hasPrefix:@"typed"];
+        os_unfair_lock_unlock(&g_calls_lock);
+        wait_until(3000, ^BOOL {
+            uint32_t there = 0;
+            for (NSString *line in log_from(read)) there += [line hasPrefix:@"typed"];
+            return there >= out;
+        });
+        usleep(100000);
+    }
     int refused = 0;
     while (!finish(press(next, MARKER)) && ++refused < 10) next = bd_begin(3000, REACH, QUIET_MS, HIDDEN_MS);
     if (refused == 10) problem(@"the marker didn't go out");
     if (!wait_until(3000, ^BOOL { return [log_from(read) containsObject:@"Marker"]; })) problem(@"the marker never arrived");
     bd_end();
     if (s->password && !strcmp(input, "letter")) wait_until(1000, ^BOOL { return [log_from(read) containsObject:@"(typed)"]; });
-    if (s->password || s->work == FILLING) tell(g_target, "nothing");
+    if (s->password || s->work == FILLING || s->work == TYPING) tell(g_target, "nothing");
     if (s->freezes_main) dispatch_semaphore_wait(thawed, DISPATCH_TIME_FOREVER);
 
     // What happened in the target has to be exactly what was let through, in that order.
