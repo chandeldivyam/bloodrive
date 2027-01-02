@@ -257,6 +257,7 @@ static NSPopUpButton *popupIn(NSView *view) {
 
 @interface WKWebView (Private)
 - (pid_t)_webProcessIdentifier;
+- (void)_setEditable:(BOOL)editable;
 @end
 
 // Stops or continues a process, and says so once it's true.
@@ -297,6 +298,20 @@ static WKWebView *webContent(NSString *path, NSRect frame, BOOL late) {
         [web loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];
     }
     return web;
+}
+
+// A new message as in Mail: a subject, and under it a page that someone can write in as a whole.
+static NSView *letter(WKWebView *page, NSRect frame) {
+    NSView *all = [[NSView alloc] initWithFrame:frame];
+    NSTextField *subject = [NSTextField textFieldWithString:@"Re: Lunch"];
+    subject.accessibilityLabel = @"Subject";
+    subject.frame = NSMakeRect(8, NSHeight(frame) - 32, NSWidth(frame) - 16, 24);
+    page.frame = NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame) - 40);
+    page.accessibilityLabel = @"message body";
+    [page _setEditable:YES];
+    [all addSubview:subject];
+    [all addSubview:page];
+    return all;
 }
 
 static BOOL onVirtualMac(void) {
@@ -345,7 +360,7 @@ int main(int argc, char **argv) {
         NSString *mode = argc > 1 ? @(argv[1]) : @"native";
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
-        if ([mode isEqual:@"typing"]) {
+        if ([mode isEqual:@"typing"] || [mode isEqual:@"letter"]) {
             if (!onVirtualMac()) { fprintf(stderr, "this takes the keyboard, so it only runs on a virtual Mac\n"); return 1; }
             takeKeys(app);
         }
@@ -357,7 +372,8 @@ int main(int argc, char **argv) {
         BOOL stalls = [mode isEqual:@"stall"];
         if (argc > 2) {
             WKWebView *web = webContent(@(argv[2]), frame, [mode isEqual:@"late"]);
-            main.contentView = web;
+            main.contentView = [mode isEqual:@"letter"] ? letter(web, frame) : web;
+            if ([mode isEqual:@"letter"]) main.initialFirstResponder = web;
         } else {
             main.contentView = nativeContent();
         }

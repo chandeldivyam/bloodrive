@@ -45,10 +45,10 @@ first() {
 }
 
 # start APP NAME [PAGE]: opens a window, and sets `pid`. What happens in it gets written to
-# NAME.log. Only type.html can take the keyboard, and the native window in its place.
+# NAME.log. Only type.html and letter.html can take the keyboard, and the native window in their place.
 start() {
     local log=$out/$2.log address typing=
-    [ "${3:-}" != type.html ] || typing=typing
+    case ${3:-} in type.html) typing=typing ;; letter.html) typing=letter ;; esac
     if [ "$1" = native ] || [ "$1" = alert ]; then
         .build/fixture "${typing:-$1}" > "$log" &
         pid=$(first "$log")
@@ -65,7 +65,7 @@ start() {
     /usr/bin/python3 scripts/act.py serve "$log" > "$out/$2.port" &
     address="http://127.0.0.1:$(first "$out/$2.port")/${3:-act.html}"
     case $1 in
-        webkit) .build/fixture "${typing:-web}" "$address" > "$out/$2.pid" & ;;
+        webkit | mail) .build/fixture "${typing:-web}" "$address" > "$out/$2.pid" & ;;
         electron) "$electron" fixture/electron.js $typing "$address" > "$out/$2.pid" 2> /dev/null & ;;
         chrome)
             # It doesn't offer a guest to save a password or to sign in.
@@ -137,13 +137,14 @@ done
 
 # Keys go to whatever is in front, so one at a time.
 if [ -n "$all" ]; then
-    for app in native webkit electron chrome safari textedit; do
-        file=type.txt kind=Chrome
+    for app in native webkit mail electron chrome safari textedit; do
+        file=type.txt kind=Chrome page=type.html
         case $app in
             native | textedit) file=type.$app.txt ;;
+            mail) file=type.$app.txt page=letter.html ;;
             webkit | safari) kind=Safari ;;
         esac
-        start $app $app-type type.html
+        start $app $app-type $page
         steps $app-type "$pid" $file $kind
         [ $app != textedit ] || cmp fixture/type.letter.txt "$out/letter.txt" || fail $app-type "it has saved something else"
         kill "$pid"
