@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Typing</title>
+<style>body { font: 13px/18px system-ui; margin: 8px } p { margin: 6px 0 } textarea, [contenteditable] { width: 300px; height: 40px } [contenteditable] { border: 1px solid } [role=menuitem] { width: 200px; background: #eee } .hot { background: #acf }</style>
+<p><label>Name <input id="name" value="Ada old"></label></p>
+<p><label>Note <textarea id="note">Ada old</textarea></label></p>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Story">Ada old</div>
+<p><label>Password <input id="password" type="password" value="old one"></label></p>
+<div role="menu" aria-label="More"><div role="menuitem" id="pointer" tabindex="-1">Pointer item</div><div role="menuitem" id="mouse" tabindex="-1">Mouse item</div><div role="menuitem" id="click" tabindex="-1">Click item</div></div>
+<p><span id="plain">Plain text</span></p>
+<script>
+  function log(what) { const x = new XMLHttpRequest(); x.open('POST', '/log', false); x.send(what) }
+  const at = id => document.getElementById(id)
+  // As menus do it: one acts on pointerup, one on mouseup if the mouse has come over it before, one on click.
+  at('pointer').onpointerup = e => log(`DONE pointer trusted=${e.isTrusted}`)
+  let over = false
+  at('mouse').onmouseover = e => { over = true; at('mouse').className = 'hot' }
+  at('mouse').onmouseout = e => { over = false; at('mouse').className = '' }
+  at('mouse').onmouseup = e => log(`${over ? 'DONE' : 'not over:'} mouse trusted=${e.isTrusted}`)
+  at('click').onclick = e => log(`DONE click trusted=${e.isTrusted}`)
+  at('plain').onclick = e => log(`DONE plain trusted=${e.isTrusted}`)
+  for (const t of ['keydown', 'compositionstart', 'compositionend', 'pointerdown', 'mousedown', 'mouseup', 'click']) addEventListener(t, e => {
+    const who = e.target.id || (e.target.getAttribute && e.target.getAttribute('aria-label')) || e.target.tagName
+    log(`${t} ${who} ${t === 'keydown' ? JSON.stringify(e.key) + (e.isComposing ? ' composing' : '') : t.startsWith('comp') ? JSON.stringify(e.data) : `${e.clientX},${e.clientY} detail=${e.detail}`}`)
+  }, true)
+  log(`ready ${location.search}`)
+</script>
