@@ -28,14 +28,17 @@ priv fn all_said(look: Look) -> Option<Vec<str>> {
             if !look.seen.any({ x => x.handle == h }) { return .None }
             out.push("#$h")
         }
-        let value = match s.value {
-            .Text { text, spoken } => "$text\n$spoken"
-            .Number(n) => "$n"
-            .None => ""
+        let (value, spoken) = match s.value {
+            .Text { text, spoken } => (text.clone(), spoken.clone())
+            .Number(n) => ("$n", "")
+            .None => ("", "")
             .Unknown => return .None
         }
+        // A list can use the same row and the same text for the next entry, and only count it differently.
+        let first = if s.order is .Some(o) { o.from } else { 0 }
         let n = s.node
-        out.push("#${s.handle} ${n.selected} ${n.title}\n${n.description}\n${n.placeholder}\n${n.help}\n${s.address}\n$value")
+        out.push("#${s.handle} ${n.selected} $first")
+        for text in move [n.title.clone(), n.description.clone(), n.placeholder.clone(), n.help.clone(), s.address.clone(), value, spoken].to_vec() { out.push(text) }
     }
     .Some(out)
 }

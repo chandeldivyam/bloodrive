@@ -179,6 +179,22 @@ test "a yes only settles what was for the same one" {
         d.settle(second, press_in(second, "Send", ""))
         assert asks(d, look, "Send", "")
     }
+    // The list uses the same row and the same text for the next one, and counts it.
+    let next = look.clone()
+    next.seen[8].order = .Some(Order { from: 1, total: 2 })
+    // What one text ends with isn't what the next one begins with.
+    let east = look.clone()
+    east.seen[2].node.title = "Ada\nEast"
+    east.seen[2].node.description = "West"
+    let west = look.clone()
+    west.seen[2].node.title = "Ada"
+    west.seen[2].node.description = "East\nWest"
+    for (first, second) in [(look.clone(), next), (east, west)] {
+        let d = Doubts {}
+        d.note(first, press_in(first, "Send", ""))
+        d.settle(second, press_in(second, "Send", ""))
+        assert asks(d, look, "Send", "")
+    }
     // Or only one of the other texts tells who it is.
     for k in 0..5 {
         let other = look.clone()
