@@ -85,7 +85,8 @@ test "what's held down goes out with the key" {
     for (layout, name, place, held) in [("US", "+", 24u32, shift), ("US", "?", 44, shift), ("US", "*", 28, shift), ("German", "+", 30, 0u64), ("German", "?", 27, shift), ("French", "?", 46, shift)] {
         assert layout_of(layout).press(chord_in(name) ?? Chord { key: "" }) == .Some((place, held))
     }
-    assert layout_of("Turkish").press(Chord { key: "~" }) == .None
+    // This one has no such key, and where that is on others, it types a full stop.
+    assert layout_of("Turkish").press(Chord { key: ">" }) == .None
     // On a German keyboard, / is on the 7, with Shift.
     assert layout_of("German").press(Chord { key: "/", command: true }) == .Some((26u32, shift + command))
     assert layout_of("Turkish").press(Chord { key: "[", command: true }) == .None
