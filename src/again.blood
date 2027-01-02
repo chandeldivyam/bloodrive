@@ -49,17 +49,19 @@ pub fn Doubts.question(d: Doubts, press: Press) -> Option<str> {
     .Some("$doubt, and ${named(press.name)} could do the same. Press it?")
 }
 
+/// Which of the things that were pressed aren't there any more.
+pub fn Doubts.gone(d: Doubts) -> Vec<u32> needs { Ax } { [x.press.on for x in d.all if (try ask_again(x.press.on)) is .Err(.Gone)] }
+
 /// Settles what someone said yes to, once we've seen the press work. What it only could have
-/// done again stays: that "Send Later" works says nothing about "Send". `look` is the list
-/// that was shown before this press.
-pub fn Doubts.settle(mut d: Doubts, look: Look, press: Press) { d.all.retain({ x => !x.press.is_again(press, look) }) }
+/// done again stays: that "Send Later" works says nothing about "Send". `gone` are the things
+/// that weren't there any more before this press.
+pub fn Doubts.settle(mut d: Doubts, press: Press, gone: Vec<u32>) { d.all.retain({ x => !x.press.is_again(press, gone) }) }
 
 /// Whether the later press was of the same thing. A page can make a button anew at any time.
-/// So if the first one isn't there any more, it's the one that's called the same, in a row that
-/// says the same.
-priv fn Press.is_again(first: Press, later: Press, look: Look) -> bool {
+/// So if the first one is gone, it's the one that's called the same, in a row that says the same.
+priv fn Press.is_again(first: Press, later: Press, gone: Vec<u32>) -> bool {
     if std.text.lower(first.name) != std.text.lower(later.name) || first.words() != later.words() { return false }
-    first.is_of_same(later) || (first.choice == later.choice && !look.seen.any({ s => s.handle == first.on }))
+    first.is_of_same(later) || (first.choice == later.choice && gone.contains(first.on))
 }
 
 priv fn Press.is_of_same(a: Press, b: Press) -> bool { a.on == b.on && a.choice == b.choice }

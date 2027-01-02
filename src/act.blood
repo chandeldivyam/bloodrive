@@ -76,13 +76,14 @@ priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut t
     let p = plan(shown, c)?
     let presses = p.presses(shown.look)
     if !yes { for x in presses { if doubts.question(x) is .Some(q) { return .Ask(q) } } }
+    let gone = if yes { doubts.gone() } else { [] }
 
     let before = looks_before(shown.look, p, c)?
     times.look = timer.elapsed_ns().to_f64() / 1.0e6
     let .Some(run) = Hands.begin(BEGIN_MS) else { fail Refused { why: "A key or a mouse button is held down." } }
     defer Hands.end()
     let done = send(shown.look, p, c, run, before, mut times)?
-    if done.outcome is .Worked(_) { for x in presses { doubts.settle(shown.look, x) } }
+    if done.outcome is .Worked(_) { if yes { for x in presses { doubts.settle(x, gone) } } }
     // If a popup's menu has come up, pressing the popup did work, whatever came after that.
     else if done.presses > 0 && !presses.is_empty() {
         // Nobody has to wonder whether it worked if the thing itself shows that. But of a press
@@ -240,7 +241,8 @@ priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Before, mut tim
     let timer = std.time.Timer.start()
     let h = shown.seen[p.target].handle
     check(shown, p.pins, .None)?
-    let focused = has_focus(h)
+    // If it doesn't say, we couldn't tell later on that it has only just got the focus.
+    let focused = if p.guesses { answer(try says_focused(h), p.label)? } else { has_focus(h) }
     times.check = timer.elapsed_ns().to_f64() / 1.0e6
     let call = match p.way {
         .Press | .Choose(_) => Hands.press(run, h, c"AXPress")
@@ -259,7 +261,8 @@ priv fn send(shown: Look, p: Plan, c: Command, run: u32, before: Before, mut tim
 
 /// Whether something says that it has the focus. If its window isn't in front, only web pages
 /// say so.
-priv fn has_focus(h: u32) -> bool needs { Ax } { (Ax.number(h, c"AXFocused") ?? .None) == .Some(1.0) }
+priv fn has_focus(h: u32) -> bool needs { Ax } { says_focused(h) ?? false }
+priv fn says_focused(h: u32) -> bool needs { Ax } fails { AxError } { Ax.number(h, c"AXFocused")? == .Some(1.0) }
 
 /// Once the field has got the focus, checks again and sends the text. Taking the focus can
 /// make an app show something else.

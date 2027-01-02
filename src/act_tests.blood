@@ -29,8 +29,8 @@ pub enum Change {
 /// How the app and the person behave while someone uses the app.
 pub struct Script {
     does: Vec<Reaction> = []
-    /// How long the app takes to answer a call.
-    slow: u64 = 0
+    /// How long the app takes to answer a call, and until when it doesn't say what has the focus.
+    slow: u64 = 0, mum: u64 = 0
     /// It's a browser: it answers a call at once, and its page gives something the focus only
     /// after this many milliseconds.
     page: Option<u64> = .None
@@ -209,7 +209,13 @@ pub layer Live(f: Fake, script: Script): Ax, Hands, Terminal, Stage needs { std.
     fn turn_on(name: std.ffi.CStr) -> Option<u64> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.turn_on(name)? } }
     fn restore() -> Vec<i32> { [] }
     fn get(h: u32, name: std.ffi.CStr) -> Option<u32> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.get(h, name)? } }
-    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.number(h, name)? } }
+    fn number(h: u32, name: std.ffi.CStr) -> Option<f64> fails { AxError } {
+        let f = now_in(state)
+        let now = ms()
+        let mum = std.sync.Shared.with_mutex<Running, bool>(state, { mut r => now < r.script.mum })
+        if mum && (name.to_str() ?? "") == "AXFocused" { fail .Busy }
+        provide { Ax.Fake(f) } { Ax.number(h, name)? }
+    }
     fn offers(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.offers(h, name)? } }
     fn can(h: u32, action: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.can(h, action)? } }
     fn settable(h: u32, name: std.ffi.CStr) -> bool fails { AxError } { let f = now_in(state); provide { Ax.Fake(f) } { Ax.settable(h, name)? } }
@@ -591,6 +597,18 @@ test "a yes is only about what was asked" {
         // That says nothing about whether Send had worked.
         assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
         assert Stage.log() == ["AXPress Send", "AXPress Send Later"]
+    }
+    // A sheet has a button of the same name, and while it's open, the list is only of that.
+    let sheet = f.hide(f.add(1, Node { role: "AXSheet", title: "Feedback", frame: .Some(Rect { width: 300.0, height: 200.0 }) }))
+    let other = f.pressable(sheet, "AXButton", "Send")
+    provide { std.sys.Clock.Test, Live(f, Script { does: [on(other, "AXPress", 20, [.Hide(sheet), .Close(2)])] }) } {
+        let p = Person {}
+        assert p.say("press {Send}")?.starts_with("Unclear: ")
+        Stage.change(.Show(sheet))
+        Stage.change(.Window(2, 0))
+        p.look()?
+        assert p.tell("press {Send} expect no \"Feedback\"", true)?.starts_with("Worked: the sheet with \"Feedback\" closed.")
+        assert p.say("press {Send}")? == "I can't tell whether \"Send\" worked. Press it again?"
     }
 }
 
@@ -1130,6 +1148,12 @@ test "a browser's guess doesn't count" {
             .starts_with("Unclear: `set #1 on` was sent, and #1 is on, but the page hasn't confirmed it. \"Wrapped\" appeared. ")
         assert ms() - start < 200
         assert p.say("press {Gift wrap} expect no \"Wrapped\"")?.starts_with("Unclear: ")
+    }
+    // If it doesn't say whether it has the focus, we couldn't tell later whether that's new.
+    provide { std.sys.Clock.Test, Live(has_it, Script { does: [guess.clone()], mum: 30 }) } {
+        let p = Person {}
+        assert p.say("set {Gift wrap} on")? == "Not sent: #1 doesn't answer."
+        assert Stage.log().is_empty()
     }
     // Other apps don't guess.
     provide { std.sys.Clock.Test, Live(page_in(false), Script { does: [guess] }) } {
