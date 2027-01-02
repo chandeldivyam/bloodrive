@@ -815,6 +815,27 @@ test "a new title is a change" {
     }
 }
 
+test "what a browser adds to a tab or a title is no change" {
+    let f = Fake { browser: true, ..using("Shop - Google Chrome") }
+    let tab = f.add(1, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Shop" })
+    let other = f.hide(f.add(1, Node { role: "AXRadioButton", subrole: "AXTabButton", title: "Terms" }))
+    let page = f.add(1, Node { role: "AXWebArea", title: "Shop", frame: .Some(Rect { y: 100.0, width: 800.0, height: 400.0 }) })
+    f.els[page.to_u64()].address = "https://shop.example"
+    let (buy, terms, next) = (f.pressable(page, "AXButton", "Buy"), f.pressable(page, "AXLink", "Terms"), f.pressable(page, "AXLink", "Next"))
+    provide { std.sys.Clock.Test, Live(f, Script { does: [
+        on(buy, "AXPress", 30, [.Say(tab, "Shop - Memory usage - 19.4 MB"), .Say(1, "Shop - High memory usage - 1.1 GB - Google Chrome")])
+        on(terms, "AXPress", 30, [.Show(other)])
+        on(next, "AXPress", 30, [.Say(tab, "Shop, page 2"), .Say(page, "Shop, page 2")])
+    ] }) } {
+        let p = Person {}
+        assert p.say("press {Buy}")? == "Sent: `press #2`. Nothing has changed in the window since."
+        assert p.say("press {Buy}")? == "I saw no change after \"Buy\". Press it again?"
+        // A new tab or another page is one.
+        assert p.say("press {Terms}")? == "Sent: `press #3`. New since then: tab \"Terms\"."
+        assert p.say("press {Next}")? == "Sent: `press #4`. New since then: window title \"Shop, page 2\". Gone: window title \"Shop\"."
+    }
+}
+
 test "a page that's empty while the server answers is a change" {
     let f = using("Shop")
     let page = f.add(1, Node { role: "AXWebArea", frame: .Some(Rect { width: 800.0, height: 600.0 }) })

@@ -712,8 +712,9 @@ priv const MOST_CHANGES: u64 = 6
 
 /// What's different in the window, for someone to judge. We don't say that it's because of us.
 /// What we couldn't read before isn't new, and what we can't read now isn't gone.
-priv fn changes(before: Look, after: Look) -> Vec<str> {
-    if before.seen[0].handle != after.seen[0].handle { return ["Something else is in front now."].to_vec() }
+priv fn changes(before: Look, last: Look) -> Vec<str> {
+    if before.seen[0].handle != last.seen[0].handle { return ["Something else is in front now."].to_vec() }
+    let after = with_old_tabs(last, before)
     let was = phrases(short_texts(before))
     let now = phrases(short_texts(after))
     let new = without(now, was)
@@ -741,6 +742,21 @@ priv fn has_it_all(l: Look) -> bool { l.unreadable == 0 && l.extent is .Everythi
 
 priv fn is_cut(l: Look) -> bool { l.extent == .CutShort && l.unreadable == 0 }
 
+/// A look in which each tab is called what it was before. Chrome adds to that by itself, such as how much
+/// memory a page takes. If a tab shows another page, the rest of the window tells.
+priv fn with_old_tabs(l: Look, before: Look) -> Look {
+    let out = l.clone()
+    for i in 0..out.seen.len() {
+        let now = out.seen[i].node
+        if now.subrole != "AXTabButton" { continue }
+        let h = out.seen[i].handle
+        let n = before.seen.find_index({ s => s.handle == h }) ?? continue
+        let was = before.seen[n].node
+        out.seen[i].node = Node { title: was.title.clone(), description: was.description.clone(), placeholder: was.placeholder.clone(), help: was.help.clone(), ..now.clone() }
+    }
+    out
+}
+
 /// A look without what its long texts say.
 priv fn short_texts(l: Look) -> Look {
     let out = l.clone()
@@ -751,7 +767,7 @@ priv fn short_texts(l: Look) -> Look {
 /// The title of the window and the lines of the list, without numbers, and without saying what has the
 /// focus. What doesn't tell its value for a moment is left out, or it would seem to have changed.
 priv fn phrases(l: Look) -> Vec<str> {
-    let out: Vec<str> = ["window title ${quoted(l.window, MOST_NAME)}"]
+    let out: Vec<str> = ["window title ${quoted(title_told(l), MOST_NAME)}"]
     let unread = [s.handle for s in l.seen if s.value is .Unknown]
     for x in describe(l) {
         let h = x.handle ?? continue
@@ -759,6 +775,13 @@ priv fn phrases(l: Look) -> Vec<str> {
         out.push(phrase(Line { depth: 0, kind: x.kind.clone(), name: x.name.clone(), value: x.value.clone(), states: [s.clone() for s in x.states if s != "focused"] }))
     }
     out
+}
+
+/// The title of the page in a window, if it's from the web, because browsers add to the window's.
+priv fn title_told(l: Look) -> str {
+    let page = l.seen.find_index({ s => s.node.role == "AXWebArea" && (s.address.starts_with("https://") || s.address.starts_with("http://")) }) ?? return l.window.clone()
+    let title = name_of(l.seen[page])
+    if title.is_empty() { l.window.clone() } else { title }
 }
 
 /// What's in `a` more often than in `b`.
