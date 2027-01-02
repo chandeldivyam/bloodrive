@@ -131,10 +131,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let state = state_of(s, l.kind)
     let way: Way = .Press
     let goal: Goal = .Nothing
-    let what = c.what.clone()
-    // In a browser's address bar, nobody goes on at the end of the old address.
-    if look.browser && !in_page { if c.what is .Type(text) { what = .Put(text.clone()) } }
-    match what {
+    match c.what {
         .Press => {
             // Pages can have rows that do more than get selected.
             if !in_page && l.kind is "row" | "option" | "cell" {
@@ -425,7 +422,8 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     let timer = std.time.Timer.start()
     let h = shown.seen[p.target].handle
     // A line break at the end mostly sends the text, and then the field doesn't say it for long.
-    let sends = if c.what is .Type(text) { text.ends_with("\n") } else { false }
+    let text = match p.way { .Type(t) | .TypeOn(t) | .TypeOver(t) => t.clone(), _ => "" }
+    let sends = text.ends_with("\n")
     let blind = c.expect.is_none() && (sends || p.goal is .Nothing)
     // A password field doesn't say what's in it. Chromium shows at once which state a box
     // should get, and the page's answer comes together with the focus, because a press gives
@@ -436,6 +434,8 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
     let limit = if blind { if quick { GUESS_MS } else { WATCH_MS } } else if never && c.expect.is_none() { GUESS_MS } else if p.goal is .Typed(_) { TYPED_MS } else { SEEN_MS }
     let list = noticed(before.front[0], c)
     let changed: Option<u64> = .None
+    // Before that, the text itself shows up, and that isn't what the line break has done.
+    let typed_only = sends
     let found = false
     let got = Later {}
     loop {
@@ -464,7 +464,11 @@ priv fn watch(shown: Look, p: Plan, c: Command, run: u32, call: u32, before: Bef
                         got.came = came
                     }
                     let now = noticed(l, c)
-                    if now != list { list = now; changed = .Some(timer.elapsed_ms()) }
+                    if now != list {
+                        if !typed_only || !is_unsent(l, h, text) { changed = .Some(timer.elapsed_ms()) }
+                        typed_only = false
+                        list = now
+                    }
                     got.look = .Some(.Ok(l.clone()))
                 }
                 .Err(e) => { got.look = .Some(.Err(e)); got.came = .None; got.sure = .None }
