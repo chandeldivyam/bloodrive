@@ -28,7 +28,7 @@ test "a session shows the list, takes a command, says what came of it, and start
             #2 button "Order"
             #3 text "Draft"
 
-            > I know "press" and "set".
+            > I know "press", "set", "type" and "key".
 
             > Worked: "Saved" appeared. (36 ms)
 

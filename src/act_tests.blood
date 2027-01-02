@@ -544,12 +544,14 @@ test "a field gets the focus first, and has to hold exactly that text" {
         assert p.say("set {Name} \"Ada Lovelace\"")? == "Not sent: #1 already says that."
         assert p.say("set {Name} \"\"")? == "Worked: #1 is empty."
         assert p.say("set {Amount} \"5\"")? == "Sent: `set #2 \"5\"`, but #2 says \"5.00\". New since then: field \"Amount\" = \"5.00\". Gone: field \"Amount\" = \"1\"."
-        assert p.say("set {Fixed} \"y\"")? == "Not sent: #3 can only be typed into, and I can't type yet."
+        // This one takes no text from us, so it's typed.
+        assert p.say("set {Fixed} \"y\"")? == "Worked: #3 says \"y\"."
         let secret_said = p.say("set {Password} \"secret\"")?
         assert secret_said.starts_with("Sent: `set #4 \"secret\"`. A password field doesn't say what's in it. ")
         assert secret_said.ends_with("New since then: password field \"Password\" · filled in. Gone: password field \"Password\".")
         assert Stage.log() == [
             "AXFocused Name", "AXValue Name = Ada Lovelace", "AXValue Name = ", "AXFocused Amount", "AXValue Amount = 5"
+            "AXRaise Contact", "AXMain Contact", "AXFrontmost ", "AXFocused Fixed", "AXSelectedTextRange Fixed", "types y"
             "AXFocused Password", "AXValue Password = secret"
         ]
     }
@@ -1884,8 +1886,9 @@ test "what a browser says about its own tabs and fields proves nothing" {
             if browser {
                 assert p.say("press {Docs}")? == click && p.say("set {Docs} on")? == click
                 assert p.say("press {Docs} expect \"Notes\"")? == click
-                assert p.say("set {Address} \"docs.example.com\"")? == "Not sent: #3 can only be typed into, and I can't type yet."
                 assert Stage.log().is_empty()
+                assert p.say("set {Address} \"docs.example.com\"")? == "Worked: #3 says \"docs.example.com\"."
+                assert Stage.log().any({ l => l == "types docs.example.com" })
             } else {
                 assert p.say("set {Docs} on")? == "Worked: #2 is selected."
                 assert p.say("set {Address} \"docs.example.com\"")? == "Worked: #3 says \"docs.example.com\"."

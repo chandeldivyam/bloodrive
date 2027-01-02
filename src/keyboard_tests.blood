@@ -23,7 +23,7 @@ test "text goes to the field that has the focus" {
         assert p.tell("type \"Hi Ada\"", false)? == "Worked: #2 says \"Hi Ada\"."
         assert p.tell("type \"!\"", false)? == "Not sent: #2 says \"Hi Ada\" now."
         assert p.say("type \", how are you?\"")? == "Worked: #2 says \"Hi Ada, how are you?\"."
-        assert Stage.log() == ["AXRaise Mail", "AXMain Mail", "AXFrontmost ", "types Hi Ada", "types , how are you?"]
+        assert Stage.log() == ["AXRaise Mail", "AXMain Mail", "AXFrontmost ", "types Hi Ada, how are you?"]
     }
 }
 
@@ -60,10 +60,10 @@ test "after a line break, it goes on only in a new line" {
     for (does, unreadable, says, log) in [
         (nothing(), false, "Worked: #2 says \"Hi\\nAda\".", ["types Hi", "key return", "types Ada"].to_vec())
         // A chat sends it.
-        ([on(body, "key return", 30, [.Say(body, ""), .Show(sent)])].to_vec(), false, stopped, ["types Hi", "key return"].to_vec())
+        ([on(body, "key return", 30, [.Say(body, ""), .Show(sent)])].to_vec(), false, stopped.clone(), ["types Hi", "key return"].to_vec())
         // Return picks a name that the field suggests, or does nothing.
-        ([on(body, "key return", 30, [.Insert(body, "lda ")])].to_vec(), false, stopped, ["types Hi", "key return"].to_vec())
-        ([on(body, "key return", 0, [])].to_vec(), false, stopped, ["types Hi", "key return"].to_vec())
+        ([on(body, "key return", 30, [.Insert(body, "lda ")])].to_vec(), false, stopped.clone(), ["types Hi", "key return"].to_vec())
+        ([on(body, "key return", 0, [])].to_vec(), false, stopped.clone(), ["types Hi", "key return"].to_vec())
         // The field doesn't say where its caret is.
         (nothing(), true, stopped, ["types Hi", "key return"].to_vec())
     ].to_vec() {
@@ -92,32 +92,31 @@ test "the rest isn't typed once the field has lost the keyboard" {
         provide { std.sys.Clock.Test, Live(f, Script { does: [on(3, "type", 5, [then.clone()])] }) } {
             let p = Person {}
             let said = p.say("type \"$LONG_LINE\"")?
-            assert said == "Not sent: 60 of 91 characters were typed. $says"
+            assert said == "Not sent: 48 of 91 characters were typed. $says"
             assert Stage.log().len() == 1
         }
     }
 }
 
 test "nothing is typed if something else gets the keyboard" {
-    // Coming to the front, the app shows something else, or doesn't come at all.
-    for (then, says) in [
-        (Change.Focus(2), "Something else has the keyboard now."), (Change.Front(0), "Notes didn't come to the front."), (Change.Say(4, "For Bob"), "text \"For Bob\" says \"For Bob\" now.")
+    // The app doesn't come to the front, or leaves it again. Or it shows something else once it's there.
+    for (after, then, says) in [
+        (20u64, Change.Front(0), "Notes didn't come to the front."), (21, Change.Front(0), "Another app has the keyboard.")
+        (21, Change.Focus(2), "Something else has the keyboard now."), (21, Change.Say(4, "For Bob"), "\"For Ada\" says \"For Bob\" now.")
     ].to_vec() {
         let f = writing()
         f.text(1, "For Ada")
         f.ahead = .None
-        provide { std.sys.Clock.Test, Live(f, Script { does: [on(0, "AXFrontmost", 21, [then.clone()])] }) } {
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(0, "AXFrontmost", after, [then.clone()])] }) } {
             let p = Person {}
-            let said = p.say("type \"Hi\"")?
-            assert said.starts_with("Not sent: ")
-            if !(then is .Say(_, _)) { assert said == "Not sent: $says" }
+            assert p.say("type \"Hi\"")? == "Not sent: $says"
             assert Stage.log() == ["AXRaise Mail", "AXMain Mail", "AXFrontmost "]
         }
     }
 }
 
 test "the person can stop it at any point" {
-    for (at, says) in [(1u64, "60 of 91 characters were typed. Stopped, because you pressed a key.")] {
+    for (at, says) in [(1u64, "48 of 91 characters were typed. Stopped, because you pressed a key.")] {
         provide { std.sys.Clock.Test, Live(writing(), Script { touch: .Some((at, .Key)) }) } {
             let p = Person {}
             p.look()?
@@ -138,7 +137,7 @@ test "typing needs a field that has the focus" {
         (1, false, "type \"Hi\"", "Nothing in the list has the focus. $instead")
         (send, false, "type \"Hi Ada\"", "#3 has the focus, and it's a button. $instead")
         (3, false, "type \"\"", "There's nothing to type.")
-        (3, true, "type \"Hi\"", myself)
+        (3, true, "type \"Hi\"", myself.clone())
         (3, true, "key return", myself)
     ] {
         let g = Fake { ours, ..f.clone() }

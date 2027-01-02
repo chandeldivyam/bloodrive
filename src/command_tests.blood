@@ -26,8 +26,8 @@ test "a text in a command is written the way the list prints it" {
 }
 
 test "a command that isn't clear is refused, with a reason" {
-    assert misread("") == "I know \"press\" and \"set\"."
-    assert misread("click #1") == "I know \"press\" and \"set\"."
+    assert misread("") == "I know \"press\", \"set\", \"type\" and \"key\"."
+    assert misread("click #1") == "I know \"press\", \"set\", \"type\" and \"key\"."
     assert misread("press") == "Say which one, such as press #3."
     assert misread("press 1") == "Say which one, such as press #3."
     assert misread("press #1a") == "Say which one, such as press #3."

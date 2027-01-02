@@ -116,7 +116,7 @@ priv fn is_in_front(look: Look) -> bool needs { Ax } {
 /// Waits until keys go to element `to`. With `.None`, that's the window or its page as a whole.
 priv fn take_keyboard(look: Look, to: Option<u32>, most_ms: u64) needs { Ax, std.sys.Clock } fails { Refused } {
     let timer = std.time.Timer.start()
-    Ax.budget(most_ms)
+    Ax.budget(most_ms + CHECK_MS)
     loop {
         let why = misplaced(look, to) ?? return
         if timer.elapsed_ms() >= most_ms { fail Refused { why } }
