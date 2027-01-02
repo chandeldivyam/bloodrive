@@ -307,7 +307,6 @@ static NSView *letter(WKWebView *page, NSRect frame) {
     subject.accessibilityLabel = @"Subject";
     subject.frame = NSMakeRect(8, NSHeight(frame) - 32, NSWidth(frame) - 16, 24);
     page.frame = NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame) - 40);
-    page.accessibilityLabel = @"message body";
     [page _setEditable:YES];
     [all addSubview:subject];
     [all addSubview:page];

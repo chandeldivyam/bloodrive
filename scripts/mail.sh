@@ -31,7 +31,7 @@ sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keyc
 echo "127.0.0.1 example.com mail.example.com imap.example.com smtp.example.com" | sudo tee -a /etc/hosts > /dev/null
 : > "$out/server.log"
 sudo /usr/bin/python3 -I mailbox/server.py "$out/tls/cert.pem" "$out/tls/key.pem" 993 465 "$out/server.log" 2> "$out/server.err.log" &
-sleep 2
+for _ in $(seq 100); do nc -z imap.example.com 993 && nc -z smtp.example.com 465 && break; sleep 0.2; done
 curl -sS --max-time 5 "imaps://imap.example.com/INBOX" --user ada:secret -X "STATUS INBOX (MESSAGES)"
 
 open -a Mail; p=$(pid Mail); sleep 8

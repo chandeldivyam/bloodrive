@@ -12,7 +12,7 @@ ANSWERS = [  # the first that fits a field's name
     (r"incoming", "imap.example.com"), (r"outgoing", "smtp.example.com"), (r"password", "secret"),
     (r"e-?mail|example\.com|address", "ada@example.com"), (r"user ?name", "ada"), (r"name", "Ada"),
 ]
-BUTTONS = ["Sign In", "Continue", "Next", "Connect", "Done", "OK"]
+BUTTONS = ["Sign In", "Continue", "Next", "Connect", "Done", "OK", "Other Mail Account"]
 done = set()
 for turn in range(14):
     print(f"##### turn {turn}\n{a.list}", flush=True)

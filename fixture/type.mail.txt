@@ -1,6 +1,10 @@
 # What comes of typing into a page that someone can write in as a whole, like a message in Mail.
 # scripts/act.py explains the format.
 
+# Brings it to the front.
+> key left
+Sent: `key left`. Nothing has changed in the window since.
+
 # It goes where the caret is. In a reply, that's above what it answers.
 > type "Sure!\n\nAda"
 Worked: {message body} says "Sure!\n\nAda\nOn Friday, Eve wrote:\nLunch? The menu".
