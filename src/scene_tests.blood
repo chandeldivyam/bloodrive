@@ -74,7 +74,7 @@ priv const SCENES: str = """
       3 group@0,40,600,400
         10 text Milk
       4 text@500,460,100,20 Saved
-    = a second page with the same address | came | Hello | page
+    = a second page with the same address | came | Hello | itself
     1 window Main
       2 page@0,0,600,300 https://a.example
         3 text Hi
@@ -987,6 +987,413 @@ priv const SCENES: str = """
           4 text@0 Budget
           5 text@20 Ada
           6 text@40 Today
+    = the next picture has no description at all | went | Lunch | none
+    1 window Photos
+      9 button@120 Delete
+      2 table@0,0,300,120 3 100
+        3 row@0,0,300,120
+          4 text@0 Lunch
+          5 image@0,20,300,100
+    >>
+    1 window Photos
+      9 button@120 Delete
+      2 table@0,0,300,120 4 100
+        3 row@0,0,300,120
+          5 image@0,20,300,100
+    = the same in a list, which doesn't say that it has moved on | went | Lunch | none
+    1 window Photos
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          4 text@0 Lunch
+          5 image@0,20,300,100
+    >>
+    1 window Photos
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          5 image@0,20,300,100
+    = the same with a new row for each picture | went | Lunch | none
+    1 window Photos
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          4 text@0 Lunch
+          5 image@0,20,300,100
+    >>
+    1 window Photos
+      9 button@120 Delete
+      2 list@0,0,300,120
+        13 group@0,0,300,120
+          15 image@0,20,300,100
+    = a list uses its only row for something that says nothing | went | Lunch | none
+    1 window Photos
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          4 text@0 Lunch
+    >>
+    1 window Photos
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+    = the same with a new row | went | Lunch | none
+    1 window Photos
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,120
+          4 text@0 Lunch
+    >>
+    1 window Photos
+      9 button@120 Delete
+      2 list@0,0,300,120
+        13 group@0,0,300,120
+    = a list without a name for itself has scrolled, and uses a row for something that says nothing | went | Lunch | none
+    1 window Photos
+      9 button@120 Delete
+      2 group@0,0,300,120
+        21 ~
+        3 group@0,0,300,60
+          4 text@0 Lunch
+        5 group@0,60,300,60
+          6 text@60 Plan
+    >>
+    1 window Photos
+      9 button@120 Delete
+      2 group@0,0,300,120
+        22 ~
+        3 group@0,0,300,60
+        5 group@0,60,300,60
+          6 text@60 Plan
+    = a chat goes on to another message with a picture, sent in the same minute | went | Lunch | none
+    1 window Chat
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,20
+          4 text Today
+        5 ROW@0,20,300,20
+          6 text Ada
+          7 text 10:05
+          8 text Lunch
+        10 ROW@0,40,300,80
+          11 image Beach
+    >>
+    1 window Chat
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,20
+          4 text Today
+        5 ROW@0,20,300,20
+          6 text Ada
+          7 text 10:05
+          8 text Budget
+        10 ROW@0,40,300,80
+          11 image City
+    = the same the other way round | came | Budget | none
+    1 window Chat
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,20
+          4 text Today
+        5 ROW@0,20,300,20
+          6 text Ada
+          7 text 10:05
+          8 text Lunch
+        10 ROW@0,40,300,80
+          11 image Beach
+    >>
+    1 window Chat
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,20
+          4 text Today
+        5 ROW@0,20,300,20
+          6 text Ada
+          7 text 10:05
+          8 text Budget
+        10 ROW@0,40,300,80
+          11 image City
+    = the same right in the window, above its buttons | went | Lunch | none
+    1 window Chat
+      3 group@0,0,300,20
+        4 text Today
+      5 group@0,20,300,20
+        6 text Ada
+        7 text 10:05
+        8 text Lunch
+      10 group@0,40,300,80
+        11 image Beach
+      12 group@0,120,300,20
+        9 button Delete
+    >>
+    1 window Chat
+      3 group@0,0,300,20
+        4 text Today
+      5 group@0,20,300,20
+        6 text Ada
+        7 text 10:05
+        8 text Budget
+      10 group@0,40,300,80
+        11 image City
+      12 group@0,120,300,20
+        9 button Delete
+    = the same with a button to answer it | came | Budget | none
+    1 window Chat
+      3 group@0,0,300,20
+        4 text Today
+      5 group@0,20,300,20
+        6 text Ada
+        7 text 10:05
+        13 button Answer
+        8 text Lunch
+      10 group@0,40,300,80
+        11 image Beach
+      12 group@0,120,300,20
+        9 button Delete
+    >>
+    1 window Chat
+      3 group@0,0,300,20
+        4 text Today
+      5 group@0,20,300,20
+        6 text Ada
+        7 text 10:05
+        13 button Answer
+        8 text Budget
+      10 group@0,40,300,80
+        11 image City
+      12 group@0,120,300,20
+        9 button Delete
+    = a short message and a long one, and both go on to others | came | Budget | none
+    1 window Chat
+      3 group@0,0,300,20
+        4 text Today
+      5 group@0,20,300,20
+        6 text Ada
+        7 text 10:05
+        13 button Answer
+        8 text Lunch
+      10 group@0,40,300,80
+        11 text@40 Shall we go for a walk?
+        14 text@60 It's nice out there.
+        15 button@80 Answer
+      12 group@0,120,300,20
+        9 button Delete
+    >>
+    1 window Chat
+      3 group@0,0,300,20
+        4 text Today
+      5 group@0,20,300,20
+        6 text Ada
+        7 text 10:05
+        13 button Answer
+        8 text Budget
+      10 group@0,40,300,80
+        11 text@40 The numbers are in.
+        14 text@60 They're in the other table.
+        15 button@80 Answer
+      12 group@0,120,300,20
+        9 button Delete
+    = an entry of a list with a button that no other has, and a high one below it | came | Budget | none
+    1 window Feed
+      2 list@0,0,300,140
+        3 group@0,0,300,20
+          4 text Today
+        5 group@0,20,300,20
+          6 text Ada
+          13 button Pin
+          8 text Lunch
+        10 group@0,40,300,80
+          11 text@40 Milk
+          14 text@60 Eggs
+          15 text@80 Rice
+        12 group@0,120,300,20
+          9 text Yesterday
+    >>
+    1 window Feed
+      2 list@0,0,300,140
+        3 group@0,0,300,20
+          4 text Today
+        5 group@0,20,300,20
+          6 text Ada
+          13 button Pin
+          8 text Budget
+        10 group@0,40,300,80
+          11 text@40 Bread
+          14 text@60 Salt
+          15 text@80 Tea
+        12 group@0,120,300,20
+          9 text Yesterday
+    = the same in plain groups, and the other one isn't much higher | came | Budget | none
+    1 window Feed
+      2 group@0,0,300,100
+        3 group@0,0,300,20
+          4 text Today
+        5 group@0,20,300,20
+          6 text Ada
+          13 button Pin
+          8 text Lunch
+        10 group@0,40,300,40
+          11 text@40 Milk
+          14 text@60 Eggs
+        12 group@0,80,300,20
+          9 text Yesterday
+    >>
+    1 window Feed
+      2 group@0,0,300,100
+        3 group@0,0,300,20
+          4 text Today
+        5 group@0,20,300,20
+          6 text Ada
+          13 button Pin
+          8 text Budget
+        10 group@0,40,300,40
+          11 text@40 Bread
+          14 text@60 Salt
+        12 group@0,80,300,20
+          9 text Yesterday
+    = a mail reader goes on to the next message, sent in the same minute | went | Lunch | none
+    1 window Mail
+      5 group@0,20,300,20
+        6 text Ada
+        7 text 10:05
+        8 text Lunch
+      10 scroll@0,40,300,80
+        11 text@40 See you at one.
+      12 group@0,120,300,20
+        9 button Delete
+    >>
+    1 window Mail
+      5 group@0,20,300,20
+        6 text Ada
+        7 text 10:05
+        8 text Budget
+      10 scroll@0,40,300,80
+        11 text@40 The numbers are in.
+      12 group@0,120,300,20
+        9 button Delete
+    = a row gives up its web page when it's used for another email | went | Lunch | none
+    1 window Mail
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,60
+          4 page@0,0,300,60 about:blank
+            5 text@0 Lunch
+        6 ROW@0,60,300,60
+          7 page@0,60,300,60 about:blank
+            8 text@60 Plan
+    >>
+    1 window Mail
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        6 ROW@0,0,300,60
+          7 page@0,0,300,60 about:blank
+            8 text@0 Plan
+        3 ROW@0,60,300,60
+          10 text@60 Budget
+    = and it gets one for the next email | came | Budget | none
+    1 window Mail
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        3 ROW@0,0,300,60
+          10 text@0 Lunch
+        6 ROW@0,60,300,60
+          7 page@0,60,300,60 about:blank
+            8 text@60 Plan
+    >>
+    1 window Mail
+      9 button@120 Delete
+      2 LIST@0,0,300,120
+        6 ROW@0,0,300,60
+          7 page@0,0,300,60 about:blank
+            8 text@0 Plan
+        3 ROW@0,60,300,60
+          4 page@0,60,300,60 about:blank
+            5 text@60 Budget
+    = the same with a page from the web, in a list | came | Budget | none
+    1 window Mail
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,60
+          10 text@0 Lunch
+        6 group@0,60,300,60
+          8 text@60 Plan
+    >>
+    1 window Mail
+      9 button@120 Delete
+      2 list@0,0,300,120
+        6 group@0,0,300,60
+          8 text@0 Plan
+        3 group@0,60,300,60
+          4 page@0,60,300,60 https://mail.example/view
+            5 text@60 Budget
+    = the same with several of them, in plain groups | came | Budget | none
+    1 window Mail
+      9 button@120 Delete
+      2 group@0,0,300,120
+        3 group@0,0,300,60
+          10 text@0 Lunch
+        6 group@0,60,300,60
+          7 page@0,60,300,60 https://mail.example/view
+            8 text@60 Plan
+    >>
+    1 window Mail
+      9 button@120 Delete
+      2 group@0,0,300,120
+        6 group@0,0,300,60
+          7 page@0,0,300,60 https://mail.example/view
+            8 text@0 Plan
+        3 group@0,60,300,60
+          4 page@0,60,300,60 https://mail.example/view
+            5 text@60 Budget
+    = a table near its end goes back by one row, with room below | came | Lunch | none
+    1 window Mail
+      2 table@0,0,300,100 3 5
+        3 row@0,0,300,20
+          4 text@0 Plan
+        5 row@0,20,300,20
+          6 text@20 Milk
+    >>
+    1 window Mail
+      2 table@0,0,300,100 2 5
+        7 row@0,0,300,20
+          8 text@0 Lunch
+        3 row@0,20,300,20
+          4 text@20 Plan
+        5 row@0,40,300,20
+          6 text@40 Milk
+    = a card in a list with a dialog in it is used again | went | Lunch | none
+    1 window Feed
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,60
+          4 dialog@0,0,300,60
+            5 text@0 Lunch
+        6 group@0,60,300,60
+          8 text@60 Plan
+    >>
+    1 window Feed
+      9 button@120 Delete
+      2 list@0,0,300,120
+        6 group@0,0,300,60
+          8 text@0 Plan
+        3 group@0,60,300,60
+          10 text@60 Budget
+    = the same for one that says nothing | went | Lunch | none
+    1 window Feed
+      9 button@120 Delete
+      2 list@0,0,300,120
+        3 group@0,0,300,60
+          4 dialog@0,0,300,60
+            5 text@0 Lunch
+        6 group@0,60,300,60
+          8 text@60 Plan
+    >>
+    1 window Feed
+      9 button@120 Delete
+      2 list@0,0,300,120
+        6 group@0,0,300,60
+          8 text@0 Plan
+        3 group@0,60,300,60
     = the same while the page scrolls | came | Budget | none
     1 window Shop
       2 group@0,0,900,46
@@ -1044,4 +1451,4 @@ priv fn said_by(before: str, after: str, text: str, came_up: bool) -> str {
     }
 }
 
-priv const COUNT: u64 = 63
+priv const COUNT: u64 = 84

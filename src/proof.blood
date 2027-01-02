@@ -60,11 +60,27 @@ priv fn only_in(here: Look, there: Look, text: str, gone: bool) -> Option<Proof>
         if a.lines <= b.lines { continue }
         let known: Vec<Both> = []
         for i in a.marks {
+            if gone && is_title(here, i) && !has_only_lost(a, b, i, wanted) { continue }
             if is_on_another_page(a, b, i) { return .Some(.With("page")) }
             if is_new(a, b, i, mut known) { return .Some(.Itself) }
         }
     }
     .None
+}
+
+/// Whether element `i` says what's shown: a window, a page or a tab.
+priv fn is_title(l: Look, i: u64) -> bool {
+    let n = l.seen[i].node
+    if role_of(n, l.seen[l.seen[i].parent].node) is .Control(kind) { if kind == "tab" { return true } }
+    i == 0 || n.role == "AXWebArea"
+}
+
+/// Whether a title still says everything but this text, like a document that isn't "Edited" any more. If
+/// it says something else now, that's the name of the next picture or song, and this one needn't be gone.
+priv fn has_only_lost(a: Side, b: Side, i: u64, text: str) -> bool {
+    let m = a.twin(b, i) ?? return false
+    let rest = std.text.replace(std.text.lower(name_of(a.look.seen[i])), std.text.lower(text), "")
+    letters_of(rest) == letters_of(std.text.lower(name_of(b.look.seen[m])))
 }
 
 /// One of the two looks that are compared. `place` is where each element is in it, and `words`
@@ -140,11 +156,20 @@ priv fn layer(n: Node) -> Option<str> {
 priv fn opened_around(a: Side, b: Side, i: u64) -> Option<str> {
     let at = i
     while true {
-        if layer(a.look.seen[at].node) is .Some(kind) { if is_open_only_in(a, b, at, kind) { return .Some(kind) } }
+        if layer(a.look.seen[at].node) is .Some(kind) { if (kind != "page" || a.is_news(at)) && is_in_same_row(a, b, at) && is_open_only_in(a, b, at, kind) { return .Some(kind) } }
         if at == 0 { break }
         at = a.look.seen[at].parent
     }
     .None
+}
+
+/// Whether the row that something is in, such as a menu, says the same without it as in the other look.
+/// Otherwise the list may use that row for another entry. It's fine if it isn't in a list.
+priv fn is_in_same_row(a: Side, b: Side, i: u64) -> bool {
+    let e = a.look.entry(i) ?? return true
+    let m = a.twin(b, e) ?? return false
+    let rest = joined([a.words[k].clone() for k in e..a.look.end(e) if !a.look.is_in(k, i)])
+    !rest.is_empty() && rest == b.all(m)
 }
 
 priv fn is_open_only_in(a: Side, b: Side, i: u64, kind: str) -> bool {
@@ -177,11 +202,18 @@ priv fn may_be_there(a: Side, b: Side, i: u64) -> bool {
     true
 }
 
+/// Whether what's on page `i` is new if the page is. What's on a page that has closed needn't be gone: the
+/// page can be open in another tab, or the app shows the next email in another way.
+priv fn Side.is_news(a: Side, i: u64) -> bool { a.later && is_only_page(a.look, i) }
+
 /// Whether the page around element `i` has gone on to another one, and that's where the element is
 /// from. A forum can change the address with every post that comes into sight, and count the unread
 /// ones in the title. So the page has to be called something else as well.
 priv fn is_on_another_page(a: Side, b: Side, i: u64) -> bool {
     let .Some(page) = a.look.page(i) else { return false }
+    // It can be in a frame on the page.
+    while a.look.page(a.look.seen[page].parent) is .Some(outer) { page = outer }
+    if !a.is_news(page) { return false }
     let .Some(j) = b.place.get_cloned(a.look.seen[page].handle) else { return false }
     let here = a.look.seen[page]
     let there = b.look.seen[j]
@@ -257,7 +289,7 @@ priv fn is_same_page(a: Side, b: Side, i: u64) -> bool {
 }
 
 /// Whether element `i` is a page from the web, and there's no other one in the window but for those
-/// inside it. A mail app can have one in each row, and use it again for another email.
+/// inside it. A mail app can have one for each email, and use it again for another.
 priv fn is_only_page(l: Look, i: u64) -> bool {
     let s = l.seen[i]
     if s.node.role != "AXWebArea" || !(s.address.starts_with("https://") || s.address.starts_with("http://")) || l.entry(i).is_some() { return false }
@@ -345,7 +377,38 @@ priv fn compare(a: Side, b: Side, i: u64, j: u64) -> Both {
     c.anew = anew
     c.new = [k for k in c.here if !c.pairs.any({ p => p.0 == k }) && !c.maybe.any({ p => p.0 == k })]
     c.old = [m for m in c.there if !c.pairs.any({ p => p.1 == m }) && !c.maybe.any({ p => p.1 == m })]
+    for m in a.silent_in(b, j) { c.there.push(m); c.old.push(m) }
     c
+}
+
+/// What's directly inside element `j` of the other look and says nothing there, but may be something
+/// else than before: a row, or a part of the window with a picture that nobody has described.
+priv fn Side.silent_in(a: Side, b: Side, j: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let in_list = is_list(b.look.seen[j].node)
+    let m = j + 1
+    let end = b.look.end(j)
+    while m < end {
+        if b.all(m).is_empty() && count_in(b.look, b.marks, m) == 0 && (in_list || b.pictures(m) > 0) {
+            let before = a.place.get_cloned(b.look.seen[m].handle)
+            if (if before is .Some(k) { !a.all(k).is_empty() } else { true }) { out.push(m) }
+        }
+        m = b.look.end(m)
+    }
+    out
+}
+
+/// The most a picture can be high or wide and still be an icon, in points.
+priv const ICON: f64 = 64.0
+
+/// How many pictures there are in element `i` that nobody has described. Icons don't count.
+priv fn Side.pictures(s: Side, i: u64) -> u64 {
+    let n: u64 = 0
+    for k in i..s.look.end(i) {
+        let f = s.look.seen[k].node.frame ?? continue
+        if s.look.seen[k].node.role == "AXImage" && s.words[k].is_empty() && f.width > ICON && f.height > ICON { n += 1 }
+    }
+    n
 }
 
 /// Whether the list named something out of sight that it doesn't name in the other look.
@@ -421,13 +484,16 @@ priv fn place(a: Side, b: Side, c: Both, at: u64) -> Place {
     if between == .Empty { return .Empty }
     if c.restless { return .Unknown }
     // A table tells whether it starts with the same row as before.
-    let scrolled = c.lost || a.first_row(c.i) != b.first_row(c.j)
+    let went_on = a.first_row(c.i) != b.first_row(c.j)
+    let scrolled = c.lost || went_on
     if twin is .Some(m) { if b.look.seen[m].parent == c.j {
-        if b.all(m).is_empty() || (!c.lost && between == .Same) { return .Same }
+        // A row that says nothing may be another one.
+        let emptied = b.all(m).is_empty() && !scrolled && !is_list(a.look.seen[c.i].node) && b.pictures(m) == 0
+        if emptied || (!c.lost && between == .Same) { return .Same }
         return if !scrolled && (is_same(a, b, c, at, m) || (!has_moved(a, b, (at, m)) && is_quiet(a, b, c, at))) { .Same } else { .Unknown }
     } }
     if is_covered(a, b, c.j) { return .Unknown }
-    if has_room(a, b, c, at) { return .Same }
+    if !went_on && has_room(a, b, c, at) { return .Same }
     // A short message can lie over a part of the window that changes at the same time. But what lies
     // over the rows of a list can have come into sight with them.
     if !has_likes(a, c, at) && c.here.any({ k => lies_over(a.look, at, k) && !is_small(a, k) && is_part(a, b, c, k) }) { return .Same }
@@ -458,14 +524,35 @@ priv fn is_same(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
 }
 
 /// Whether everything else says what it said, is still at its place or has only given way to this
-/// one, and some of it is as alike as the rows of a list. Something much higher that's made of other
-/// things can say something else. It's a part of the window by itself, like the list between two rows
-/// of buttons.
+/// one, and some of it is as alike as the rows of a list.
 priv fn have_likes_stayed(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
     let still = c.stayed()
     if !has_only_grown(a, b, c, (at, m)) || !still.any({ p => are_alike(a.look, at, p.0) }) { return false }
-    for k in c.new { if a.twin(b, k) is .Some(n) { if is_in_place(a, b, (k, n)) && a.height(k) > 2.0 * a.height(at) && a.look.built(k) != a.look.built(at) { still.push((k, n)) } } }
+    // A list next to a row of buttons can go on to something else along with a label in that row. Then
+    // the label is new. But what it said may well be what the list isn't showing any more.
+    if a.later && !is_list(a.look.seen[c.i].node) && keeps_button(a, b, c, at, m) {
+        for k in c.new { if a.twin(b, k) is .Some(n) { if is_in_place(a, b, (k, n)) && a.height(k) > 2.0 * a.height(at) && has_rows(a.look, k) { still.push((k, n)) } } }
+    }
     c.here.all({ k => k == at || still.any({ p => p.0 == k }) }) && c.there.all({ n => n == m || still.any({ p => p.1 == n }) })
+}
+
+/// Whether element `at` has a button that it had before, and that nothing else has. Every message can
+/// have one to answer it.
+priv fn keeps_button(a: Side, b: Side, c: Both, at: u64, m: u64) -> bool {
+    let (now, then) = (a.own(c.here, at), b.own(c.there, m))
+    a.look.seen[at..a.look.end(at)].any({ s => s.node.role is "AXButton" | "AXPopUpButton" | "AXMenuButton" && now.contains(own_words(s)) && then.contains(own_words(s)) })
+}
+
+/// Whether there's a list in element `i`, whatever it calls itself. What's just a picture or a text
+/// with something around it isn't one.
+priv fn has_rows(l: Look, i: u64) -> bool {
+    let at = i
+    loop {
+        if is_list(l.seen[at].node) { return true }
+        let inside = [k for k in at + 1..l.end(at) if l.seen[k].parent == at]
+        if inside.len() != 1 { return inside.len() > 1 && inside[1..].any({ k => are_alike(l, inside[0], k) }) }
+        at = inside[0]
+    }
 }
 
 /// Whether something is where it was, and as big as it was.
@@ -815,8 +902,8 @@ priv fn sum_in(s: Side, places: Vec<u64>) -> u64 {
     n
 }
 
-/// Whether there's at most one thing written in element `i`.
-priv fn is_small(s: Side, i: u64) -> bool { [k for k in i..s.look.end(i) if !s.words[k].is_empty()].len() <= 1 }
+/// Whether there's at most one thing in element `i`: a text, or a picture.
+priv fn is_small(s: Side, i: u64) -> bool { [k for k in i..s.look.end(i) if !s.words[k].is_empty()].len() + s.pictures(i) <= 1 }
 
 priv fn same_kind(a: Node, b: Node) -> bool { a.role == b.role && a.subrole == b.subrole }
 

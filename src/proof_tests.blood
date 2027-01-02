@@ -76,9 +76,9 @@ priv fn made_of(handle: u32, parent: u64, kind: str, words: str) -> Seen {
         "window" => "AXWindow", "sheet" => "AXSheet", "menu" => "AXMenu", "item" => "AXMenuItem", "page" => "AXWebArea"
         "table" => "AXTable", "row" => "AXRow", "cell" => "AXCell", "list" => "AXList", "text" => "AXStaticText"
         "button" => "AXButton", "field" => "AXTextField", "popup" => "AXPopUpButton", "image" => "AXImage"
-        "scroll" => "AXScrollArea", _ => "AXGroup"
+        "scroll" => "AXScrollArea", "tab" => "AXRadioButton", _ => "AXGroup"
     }
-    let subrole = match kind { "dialog" => "AXApplicationDialog", "section" => "AXLandmarkRegion", _ => "" }
+    let subrole = match kind { "dialog" => "AXApplicationDialog", "section" => "AXLandmarkRegion", "tab" => "AXTabButton", _ => "" }
     let s = Seen { handle, parent, node: Node { role, subrole }, order: .Some(Order {}) }
     let parts = words.split(" = ")
     match kind {
@@ -912,6 +912,29 @@ test "what a pane doesn't show any more isn't gone" {
     assert went(before, after, "Lunch") == .None
     // If some of it stays the same, it's the same one.
     assert went(before, std.text.replace(before, "Lunch", "Budget"), "Lunch") == ITSELF
+    // The next picture needn't have a name, and nobody may have described any of them.
+    for next in ["", "4 text@0 Budget"] {
+        let untold = std.text.replace(before, " Beach", "")
+        assert went(untold, std.text.replace(untold, "4 text@0 Lunch", next), "Lunch") == .None
+        // But with a small one, it's a label with an icon.
+        let icon = std.text.replace(untold, "0,20,300,100", "0,20,16,16")
+        assert went(icon, std.text.replace(icon, "4 text@0 Lunch", next), "Lunch") == ITSELF
+    }
+    // Nothing is left of it.
+    assert went(before, std.text.replace(std.text.replace(before, "4 text@0 Lunch", ""), "5 image@0,20,300,100 Beach", ""), "Lunch") == ITSELF
+    // In a list, something that says nothing may be another row, unless it was there before.
+    let last = """
+        1 window Mail
+          2 list@0,0,300,60
+            3 group@0,0,300,20
+              4 text Plan
+            5 group@0,20,300,20
+            6 group@0,40,300,20
+              7 text Lunch
+        """
+    let gone = std.text.replace(last, "6 group@0,40,300,20\n      7 text Lunch", "")
+    assert went(last, gone, "Lunch") == ITSELF
+    assert went(last, std.text.replace(gone, "5 group", "8 group"), "Lunch") == .None
     // Apps show emails in a page as well, and use that again.
     let email = std.text.replace(before, "3 group@0,0,300,120", "3 page@0,0,300,120 about:blank")
     assert went(email, std.text.replace(std.text.replace(email, "Lunch", "Budget"), "Beach", "City"), "Lunch") == .None
@@ -923,6 +946,46 @@ test "what a pane doesn't show any more isn't gone" {
           4 button@30 Publish
         """
     assert went(label, std.text.replace(std.text.replace(label, "Draft", "Public"), "Publish", "Hide"), "Draft") == ITSELF
+}
+
+test "what something isn't called any more isn't gone" {
+    // A window with the name of a picture goes on to the next one.
+    let picture = """
+        1 window Lunch
+          2 image@0,0,300,120 Beach
+          9 button@130 Delete
+        """
+    // And so does a page that plays songs. Its tab is called the same.
+    let song = """
+        1 window Songs
+          3 tab@0,0,300,20 Lunch
+          2 page@0,20,300,100 https://songs.example = Lunch
+            9 button@30 Delete
+        """
+    for before in [picture, song] {
+        let after = std.text.replace(std.text.replace(before, "Lunch", "Budget"), "Beach", "City")
+        assert went(before, after, "Lunch") == .None
+        assert came(before, after, "Budget") == ITSELF
+    }
+    // But this only says less than before.
+    assert went("1 window Plan — Edited", "1 window Plan", "edited") == ITSELF
+}
+
+test "a dialog that belongs to a row" {
+    let closed = """
+        1 window Orders
+          2 list@0,0,300,80
+            3 group@0,0,300,40
+              4 text@0 Order 7
+              5 button@20 Cancel
+            6 group@0,40,300,40
+              7 text@40 Order 8
+        """
+    let open = std.text.replace(closed, "button@20 Cancel", "button@20 Cancel\n      8 dialog@10,10,200,60 Cancel order 7?")
+    assert came(closed, open, "Cancel order 7?") == .Some(.With("dialog"))
+    assert went(open, closed, "Cancel order 7?") == .Some(.With("dialog"))
+    // The list has used the row for another order, and that has no dialog.
+    assert went(open, std.text.replace(closed, "Order 7", "Order 9"), "Cancel order 7?") == .None
 }
 
 test "a label that changes together with the list below it" {
@@ -956,7 +1019,10 @@ test "a label that changes together with the list below it" {
             16 button Delete
         """
     assert came(before, after, "Round 3") == ITSELF
-    assert went(before, after, "Round 2") == ITSELF
+    // That's what it was before, and it may be what the list doesn't show any more.
+    assert went(before, after, "Round 2") == .None
+    // If the list has another size as well, it may be something else.
+    assert came(before, std.text.replace(after, "4 group@0,30,300,60", "4 group@0,30,300,65"), "Round 3") == .None
     // The messages themselves can have been there before.
     assert came(before, after, "Message 25") == .None
     // In the Mac's own apps, a label next to others, and a table below.
@@ -1271,24 +1337,28 @@ test "a dialog on a page hides everything else" {
 test "another page" {
     let first = """
         1 window Shop
-          2 page shop.example/cart = Cart
+          2 page https://shop.example/cart = Cart
             3 text Your cart
             4 button Pay
             5 ~
         """
     let second = """
         1 window Shop
-          12 page shop.example/thanks
+          12 page https://shop.example/thanks
             13 text Thank you
             14 button Pay
         """
     assert came(first, second, "Thank you") == .Some(.With("page"))
     // Both pages have that.
     assert came(first, second, "Pay") == .None
+    // The first one can be open in another tab still.
+    assert went(first, second, "Your cart") == .None
+    // Apps show emails like this.
+    assert came(first, std.text.replace(second, "https://shop.example/thanks", "about:blank"), "Thank you") == .None
     // Many pages change their address and stay. What was out of sight before isn't new.
     let same = """
         1 window Shop
-          2 page shop.example/thanks = Your order
+          2 page https://shop.example/thanks = Your order
             4 button Pay
             5 text Help
             6 text Thank you
@@ -1296,6 +1366,10 @@ test "another page" {
         """
     assert came(first, same, "Thank you") == .Some(.With("page"))
     assert came(first, same, "Help") == .None
+    assert went(first, same, "Your cart") == .None
+    assert came(first, std.text.replace(same, "https://shop.example/thanks", "about:blank#2"), "Thank you") == .None
+    // What's in a frame on the new page is new as well.
+    assert came(first, std.text.replace(same, "6 text Thank you", "8 page https://bank.example/pay\n        6 text Thank you"), "Thank you") == .Some(.With("page"))
     // Others only say in the address how far someone has read, and count the rest in the title.
     assert came(first, std.text.replace(same, "Your order", "(2) Cart"), "Thank you") == .None
 }
