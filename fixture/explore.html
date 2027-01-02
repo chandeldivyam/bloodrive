@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Boxes</title>
+<style> body { font: 13px/18px system-ui; margin: 8px } p, div { margin: 2px 0 } [contenteditable] { border: 1px solid; min-height: 18px } </style>
+<p><label>Input <input value="Hi Ada"></label></p>
+<p><label>Area <textarea rows="3">Hi
+Ada</textarea></label></p>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Paragraphs"><p>Hi</p><p>Ada</p></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Breaks">Hi<br>Ada</div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Lines"><div>Hi</div><div>Ada</div></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Last line empty"><div>Hi</div><div><br></div></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Empty"></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Empty paragraph"><p><br></p></div>
+<div contenteditable role="textbox" aria-multiline="true" aria-label="Bold"><p>Hi <b>Ada</b></p></div>
+<div contenteditable aria-label="No role"><p>Hi</p></div>
+<script>
+  const name = e => e.getAttribute('aria-label') || e.labels[0].firstChild.data.trim()
+  const later = new Map()
+  addEventListener('input', ({ target }) => {
+    const e = target.closest('input, textarea, [contenteditable]')
+    clearTimeout(later.get(e))
+    later.set(e, setTimeout(() => fetch('/log', { method: 'POST', body: `${name(e)} = ${('value' in e ? e.value : e.innerHTML).replaceAll('\n', '\\n')}` }), 300))
+  }, true)
+  fetch('/log', { method: 'POST', body: 'ready' })
+</script>

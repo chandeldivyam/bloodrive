@@ -23,107 +23,83 @@ type "groceries"
 key return
 wait 1
 EOF
-find ~ -name 'groceries*' -not -path '*/Library/Caches/*' 2>/dev/null | head; kill "$p"
+kill "$p"
 
 open "$out/folder"; sleep 3
 go finder "$(pid Finder)" <<'EOF'
 key shift+cmd+n
 type "Trip to Rome"
 key return
+key shift+cmd+n
+type "Photos\n"
 wait 1
 EOF
 ls "$out/folder"
 
-open -a Terminal; p=$(pid Terminal); sleep 4
-go terminal "$p" <<EOF
-type "echo 'it works' > $out/from-terminal.txt\n"
-type "seq 3\n"
-key up
+open -a Calculator; p=$(pid Calculator); sleep 3
+go calculator "$p" <<'EOF'
+key 1
+key 2
+key plus
+key 3
 key return
-key ctrl+l
+key cmd+c
 EOF
-cat "$out/from-terminal.txt"; kill "$p"
+kill "$p"
 
 open -a Notes; p=$(pid Notes); sleep 6
 go notes "$p" <<'EOF'
+press {Continue}
+wait 2
 key cmd+n
 type "Packing\nSocks\nPassport"
 wait 1
-EOF
-kill "$p"
-
-open -a Contacts; p=$(pid Contacts); sleep 5
-go contacts "$p" <<'EOF'
-key cmd+n
-type "Ada"
-key tab
-type "Lovelace"
-key cmd+s
-EOF
-kill "$p"
-
-open -a Calendar; p=$(pid Calendar); sleep 5
-go calendar "$p" <<'EOF'
-key cmd+n
-type "Lunch with Ada"
 key return
+type "- Tickets"
 EOF
 kill "$p"
 
-open -a Calculator; p=$(pid Calculator); sleep 3
-go calculator "$p" <<'EOF'
-type "12+30"
+open -a Reminders; p=$(pid Reminders); sleep 6
+go reminders "$p" <<'EOF'
+key cmd+n
+type "Buy milk"
 key return
-EOF
-kill "$p"
-
-open -a "System Settings"; p=$(pid "System Settings"); sleep 5
-go settings "$p" <<'EOF'
-key cmd+f
-type "dock"
 wait 1
+EOF
+kill "$p"
+
+open -a Stickies; p=$(pid Stickies); sleep 3
+go stickies "$p" <<'EOF'
+key cmd+n
+type "Call Ada"
+key cmd+a
+type "Call Bob"
 EOF
 kill "$p"
 
 /usr/bin/python3 scripts/act.py serve "$out/web.log" > "$out/web.port" & sleep 1
 address=http://127.0.0.1:$(cat "$out/web.port")
-open -a Safari "$address/type.html"; p=$(pid Safari); sleep 5
-go safari "$p" <<EOF
-key cmd+l
-type "$address/act.html"
-key return
-wait 2
-set {smart search field} "$address/type.html"
-key return
-wait 2
-key cmd+t
-type "$address/act.html\n"
-wait 2
-EOF
-kill "$p"
-
-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --guest --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir="$out/chrome.data" "$address/type.html" > /dev/null 2>&1 &
-p=$!; sleep 6
-go chrome "$p" <<EOF
-key cmd+l
-type "$address/act.html"
-key return
-wait 2
-set {Address and search bar} "$address/type.html"
-key return
-wait 2
-key cmd+t
-type "$address/act.html\n"
-wait 2
-EOF
-kill "$p"
+boxes() {
+    for b in Input Area Paragraphs Breaks Lines "Last line empty" Empty "Empty paragraph" Bold "No role"; do echo "type {$b} \" and Bob\""; done
+    for b in Area Paragraphs Breaks Lines "Last line empty" "Empty paragraph" "No role"; do echo "type {$b} \"\\nBye\""; done
+    echo "wait 1"
+}
+echo "== Safari" >> "$out/web.log"; open -a Safari "$address/explore.html"; p=$(pid Safari); sleep 6; boxes | go safari "$p"; kill "$p"
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --guest --no-first-run --no-default-browser-check --use-mock-keychain --password-store=basic --user-data-dir="$out/chrome.data" "$address/explore.html" > /dev/null 2>&1 &
+p=$!; sleep 6; echo "== Chrome" >> "$out/web.log"; boxes | go chrome "$p"; kill "$p"
 
 mkdir -p "$out/firefox.data"
+cat > "$out/firefox.data/user.js" <<'EOF'
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("termsofuse.bypassNotification", true);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+EOF
 /Applications/Firefox.app/Contents/MacOS/firefox --no-remote --profile "$out/firefox.data" "$address/type.html" > /dev/null 2>&1 &
-p=$!; sleep 10
+p=$!; sleep 10; echo "== Firefox" >> "$out/web.log"
 go firefox "$p" <<'EOF'
 set {Title} "Trip"
-type " to Rome"
+type {Title} " to Rome"
 key tab
 type "hunter2"
 key tab
