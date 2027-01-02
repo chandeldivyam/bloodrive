@@ -114,7 +114,7 @@ priv fn plan(shown: Shown, c: Command) -> Plan needs { Ax } fails { Refused } {
     let goal: Goal = .Nothing
     match c.what {
         .Press => {
-            if state is .Some(now) { if has_state(s, l.kind)? { goal = .NotState(now.clone()) } }
+            if state is .Some(now) { if has_state(s, l.kind) { goal = .NotState(now.clone()) } }
             // Pages can have rows that do more than get selected.
             if !in_page && l.kind is "row" | "option" | "cell" { if answer(try Ax.settable(s.handle, c"AXSelected"), label)? { way = .Select } }
             if way is .Select && s.node.selected { fail Refused { why: "$label is already selected." } }
@@ -174,7 +174,7 @@ priv fn state_of(s: Seen, kind: str) -> Option<str> {
 
 /// Whether what it says about its state means anything. Browsers say of everything that it
 /// isn't open.
-priv fn has_state(s: Seen, kind: str) -> bool needs { Ax } fails { Refused } {
+priv fn has_state(s: Seen, kind: str) -> bool needs { Ax } {
     if kind is "checkbox" | "switch" | "toggle" | "radio button" | "tab" | "disclosure triangle" | "row" | "option" | "cell" { return true }
     s.node.open.is_some() && (Ax.offers(s.handle, c"AXExpanded") ?? false)
 }

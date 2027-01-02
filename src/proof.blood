@@ -239,7 +239,8 @@ priv fn is_certain(a: Side, b: Side, i: u64, j: u64, at: u64) -> bool {
         // What was out of sight has to be there still, and still out of sight.
         if a.place.contains(h) || !here.handles.contains(h) { return false }
     }
-    let new = [a.place.get_cloned(h) ?? 0 for h in here.handles[first..last] if a.place.contains(h)]
+    let new: Vec<u64> = []
+    for h in here.handles[first..last] { if a.place.get_cloned(h) is .Some(k) { new.push(k) } }
     is_swap(a.look, b.look, new, old, a.look.seen[at].node) && sum_in(a, new) > sum_in(b, old)
 }
 

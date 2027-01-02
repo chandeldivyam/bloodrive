@@ -41,7 +41,7 @@ priv extern service Shim {
 }
 
 /// Matches `BDCall` in `mac/hands.m`.
-@repr(C)
+@repr(C) @derive(Copy)
 priv struct CallFacts { sent_ago: f64 = 0.0, returned_ago: f64 = 0.0, state: u32 = 0, why: u32 = 0, error: i32 = 0 }
 
 priv extern service Gate {

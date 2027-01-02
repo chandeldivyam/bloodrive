@@ -321,9 +321,9 @@ test "what says how it is needs no expectation" {
 
 test "a field gets the focus first, and has to hold exactly that text" {
     let f = using("Contact")
-    let name = f.field(1, "Name", "Ada")
+    f.field(1, "Name", "Ada")
     let amount = f.field(1, "Amount", "1")
-    let fixed = f.valued(1, "AXTextField", "Fixed", words("x"))
+    f.valued(1, "AXTextField", "Fixed", words("x"))
     let secret = f.add(1, Node { role: "AXTextField", subrole: "AXSecureTextField", title: "Password" })
     f.els[secret.to_u64()].can = ["AXFocused", "AXValue"]
     let script = Script { does: [on(amount, "AXValue", 0, [.Say(amount, "5.00")])] }
@@ -419,7 +419,7 @@ test "nothing is sent if anything that tells whose it is has changed" {
 test "touching anything closes the gate, and it says what was sent before" {
     let f = using("Notes")
     let save = f.pressable(1, "AXButton", "Save")
-    let note = f.field(1, "Note", "")
+    f.field(1, "Note", "")
     let status = f.text(1, "Draft")
     let does: Vec<Reaction> = [on(save, "AXPress", 300, [.Say(status, "Saved")])]
     // A key is down for too long, then only for a while.
@@ -456,7 +456,7 @@ test "what may have worked isn't done again without a yes" {
     let f = using("Chat")
     let send = f.pressable(1, "AXButton", "Send")
     let same = f.hide(f.pressable(1, "AXButton", "Send"))
-    let longer = f.pressable(1, "AXButton", "Send Message")
+    f.pressable(1, "AXButton", "Send Message")
     let attach = f.pressable(1, "AXButton", "Attach")
     let list = f.titled(1, "AXTable", "Chats")
     let badge = f.text(f.titled(list, "AXRow", ""), "3 unread")
@@ -783,7 +783,7 @@ test "what lies over something counts, even if the browser notices only later" {
 
 test "it says why a text doesn't count" {
     let f = using("Projects")
-    let save = f.pressable(1, "AXButton", "Save")
+    f.pressable(1, "AXButton", "Save")
     let name = f.field(1, "Name", "")
     let error = f.text(1, "Enter a name")
     // While the dialog is open, a browser doesn't tell what's on the page behind it.

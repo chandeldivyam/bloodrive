@@ -96,7 +96,7 @@ pub fn check(look: Look, p: Pins, choice: Option<Choice>) needs { Ax, std.sys.Cl
     Ax.budget(CHECK_MS)
     // Chromium asks its page now, and has the answer once we get to `check_place`.
     let asked = spot_in(in_sight(look, p.target), SPOTS[0])
-    if p.guesses { let _ = try Ax.at(asked.0, asked.1) }
+    if p.guesses { let _ = found_at(asked) }
     let app = inert(look.app.name, MOST_NAME)
     let .Some(now) = Ax.app(look.app.pid) else { fail Refused { why: "$app has quit." } }
     if now.started != look.app.started { fail Refused { why: "$app has been restarted." } }
@@ -191,7 +191,7 @@ pub fn is_inside(h: u32, outer: u32) -> bool needs { Ax } {
     let at = h
     for _ in 0..30 {
         if at == outer { return true }
-        at = (Ax.get(at, c"AXParent") catch { _ => break }) ?? break
+        at = (Ax.get(at, c"AXParent") ?? .None) ?? break
     }
     false
 }
@@ -213,14 +213,17 @@ priv fn check_place(look: Look, p: Pins, asked: (f64, f64), timer: std.time.Time
     for spot in SPOTS {
         let at = spot_in(part, spot)
         if p.guesses {
-            let since = if at == asked { timer.elapsed_ms() } else { let _ = try Ax.at(at.0, at.1); 0 }
+            let since = if at == asked { timer.elapsed_ms() } else { let _ = found_at(at); 0 }
             if since < PLACE_MS { std.time.sleep(std.time.millis((PLACE_MS - since).to_i64())) }
         }
-        let hit = (Ax.at(at.0, at.1) catch { _ => continue }) ?? continue
+        let hit = found_at(at) ?? continue
         if leads_to(hit, was.handle, now) { return }
     }
     fail Refused { why: "${p.label} is out of sight, or something lies over it." }
 }
+
+/// What the app has at a place on the screen. `.None` also if it doesn't answer.
+priv fn found_at(place: (f64, f64)) -> Option<u32> needs { Ax } { Ax.at(place.0, place.1) ?? .None }
 
 /// Where to look for an element, as shares of its width and height. The middle comes first,
 /// and the edges last, for a row that's only partly in sight.
@@ -232,7 +235,7 @@ priv fn spot_in(r: Rect, share: (f64, f64)) -> (f64, f64) { (r.x + r.width * sha
 /// there instead of the checkbox.
 priv fn leads_to(hit: u32, target: u32, now: Seen) -> bool needs { Ax } {
     if is_inside(hit, target) { return true }
-    let label = ask_again(hit) catch { _ => return false }
+    let label = ask_again(hit) ?? return false
     if !(label.node.role is "AXStaticText" | "AXImage") { return false }
     let f = label.node.frame ?? return false
     let words = name_of(label)
