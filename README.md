@@ -85,3 +85,7 @@ Right before anything is sent, it checks that everything around it still is as i
 - A row in an app gets selected and never pressed, because pressing a reminder ticks it off. If it can't be selected, nothing is sent.
 - If an app isn't in front, a sheet that opens there can bring another of its windows forward. Then the sheet isn't what we look at, and the outcome is unclear.
 - Firefox and VS Code haven't been tested.
+
+## Licence
+
+[MIT](LICENSE). What comes from other projects is in [THIRD_PARTY.md](THIRD_PARTY.md).
