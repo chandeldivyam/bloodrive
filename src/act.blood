@@ -84,21 +84,20 @@ priv fn carry_out(shown: Shown, c: Command, yes: bool, mut doubts: Doubts, mut t
     let p = plan(shown, c)?
     let presses = p.presses(shown.look)
     if !yes { for x in presses { if doubts.question(x) is .Some(q) { return .Ask(q) } } }
-    let gone = if yes { doubts.gone() } else { [] }
 
     let before = looks_before(shown.look, p, c)?
     times.look = timer.elapsed_ns().to_f64() / 1.0e6
     let .Some(run) = Hands.begin(BEGIN_MS) else { fail Refused { why: "A key or a mouse button is held down." } }
     defer Hands.end()
     let done = send(shown.look, p, c, run, before, mut times)?
-    if done.outcome is .Worked(_) { if yes { for x in presses { doubts.settle(x, gone) } } }
+    if done.outcome is .Worked(_) { if yes { for x in presses { doubts.settle(before.last(shown.look), x) } } }
     // If a popup's menu has come up, pressing the popup did work, whatever came after that.
     else if done.presses > 0 && !presses.is_empty() {
         // Nobody has to wonder whether it worked if the thing itself shows that. But of a press
         // with something to expect, that's what counts.
         Ax.budget(CHECK_MS)
         let shows = !(c.what is .Press && c.expect.is_some()) && reached(p, shown.look.seen[p.target].handle).is_some()
-        if !shows { doubts.note(shown.look, presses[done.presses - 1].clone()) }
+        if !shows { doubts.note(before.last(shown.look), presses[done.presses - 1].clone()) }
     }
     done.outcome
 }
@@ -237,6 +236,9 @@ priv fn looks_before(shown: Look, p: Plan, c: Command) -> Before needs { Ax, std
     let under = front[0].behind
     Before { front, behind: if under.is_some() { looks_at(shown, under)? } else { [] } }
 }
+
+/// What was in front right before anything was sent.
+priv fn Before.last(b: Before, shown: Look) -> Look { if b.front.is_empty() { shown.clone() } else { b.front[b.front.len() - 1].clone() } }
 
 /// Looks at what's in front, or at this window behind it, until two looks in a row are the
 /// same. Then that's how it was between them, so the last one will do. An app can change while

@@ -71,7 +71,7 @@ test "what someone said yes to is settled once it has worked, and not before" {
     // Another try is unclear as well.
     d.note(look, press_in(look, "Send", ""))
     assert d.all.len() == 2 && asks(d, look, "Send", "")
-    d.settle(press_in(look, "Send", ""), [])
+    d.settle(look, press_in(look, "Send", ""))
     assert !asks(d, look, "Send", "") && asks(d, look, "Delete", "")
 }
 
@@ -93,65 +93,99 @@ test "only the same thing is settled" {
     let d = Doubts {}
     d.note(look, press_in(look, "Send", ""))
     assert asks(d, look, "Send Later", "")
-    d.settle(press_in(look, "Send Later", ""), [])
+    d.settle(look, press_in(look, "Send Later", ""))
     assert asks(d, look, "Send", "")
-    // The page has made the button anew. As long as the first one is there, it's another one.
-    let anew = press_in(sketch("1 window Mail\n  9 button send"), "send", "")
-    d.settle(anew, [3])
-    assert asks(d, look, "Send", "")
-    d.settle(anew, [2])
+    d.settle(look, press_in(look, "Send", ""))
     assert !asks(d, look, "Send", "")
     // The first of two that are called the same.
     d.note(look, press_in(look, "Delete", ""))
-    d.settle(press_on(look, 4, "Delete"), [])
+    d.settle(look, press_on(look, 4, "Delete"))
     assert asks(d, look, "Delete", "")
-    d.settle(press_on(look, 3, "Delete"), [])
+    d.settle(look, press_on(look, 3, "Delete"))
     assert !asks(d, look, "Delete", "")
     // In a list, the row has to be the same, and to say the same. The app can use its rows
     // for something else.
     d.note(look, press_in(look, "Remove", "Ada"))
-    d.settle(press_in(look, "Remove", "Bob"), [12])
+    d.settle(look, press_in(look, "Remove", "Bob"))
     assert asks(d, look, "Remove", "Ada")
-    let reused = sketch("""
-        1 window Mail
-          6 table 0 1
-            10 row
-              11 text Cleo
-              12 button Remove
-        """)
-    d.settle(press_in(reused, "Remove", "Cleo"), [])
+    let reused = look.clone()
+    reused.seen[7].value = .Text { text: "Cleo", spoken: "" }
+    d.settle(reused, press_in(reused, "Remove", "Cleo"))
     assert asks(d, look, "Remove", "Ada")
-    d.settle(press_in(look, "Remove", "Ada"), [])
+    d.settle(look, press_in(look, "Remove", "Ada"))
     assert !asks(d, look, "Remove", "Ada")
     // Two popups can have the same choices.
     d.note(look, Press { on: 2, choice: true, name: "Copy" })
-    d.settle(Press { on: 3, choice: true, name: "Copy" }, [])
-    assert !d.all.is_empty()
-    d.settle(Press { on: 2, choice: true, name: "copy" }, [])
+    for other in [Press { on: 3, choice: true, name: "Copy" }, Press { on: 2, choice: true, name: "Move" }] {
+        d.settle(look, other)
+        assert !d.all.is_empty()
+    }
+    d.settle(look, Press { on: 2, choice: true, name: "copy" })
     assert d.all.is_empty()
 }
 
-test "only what has taken the place of a button that's gone is that button" {
-    // One of them is for an answer in a thread.
-    let look = sketch("""
-        1 window@10,10,800,600 Chat
-          2 button@700,500,60,30 Send
-          3 button@400,500,60,30 Send
-        """)
-    let second = press_on(look, 2, "Send")
-    for (later, settles) in [
-        // It was there along with the first one.
-        (second.clone(), false)
-        // It's new, and somewhere else.
-        (press_in(sketch("1 window@10,10,800,600 Chat\n  9 button@400,500,60,30 Send"), "Send", ""), false)
-        // The page has made the first one anew. The window can have moved meanwhile.
-        (press_in(sketch("1 window@50,0,800,600 Chat\n  9 button@740,490,60,30 Send"), "Send", ""), true)
+test "a yes only settles what was for the same one" {
+    let look = chat("", "", 10)
+    for (from, to, settles) in [
+        ("", "", true)
+        // Someone has written something in a chat.
+        ("11 text Ada", "11 text Ada: Hi!", true)
+        // The app uses the same button for every chat.
+        ("4 text Ada", "4 text Bob", false)
+        ("1 window Chat", "1 window Bob", false)
+        ("chat.example/ada", "chat.example/bob", false)
+        ("5 field Message Ada", "5 field Message Bob", false)
+        // The page has made the button anew.
+        ("2 button Send", "9 button Send", false)
     ] {
         let d = Doubts {}
         d.note(look, press_in(look, "Send", ""))
-        d.settle(later, [2])
+        let later = chat(from, to, 10)
+        // What's typed there doesn't count.
+        later.seen[3].value = .Text { text: "Hi", spoken: "" }
+        d.settle(later, press_in(later, "Send", ""))
         assert asks(d, look, "Send", "") != settles
     }
+    // The same sheet, over another window.
+    let over_bob = Look { window: "Bob", ..look.clone() }
+    let d = Doubts {}
+    d.note(look, press_in(look, "Send", ""))
+    d.settle(over_bob, press_in(over_bob, "Send", ""))
+    assert asks(d, look, "Send", "")
+    // Only the selected row tells whose chat it is. Some lists say which one that is, and some rows
+    // say so themselves.
+    for by_list in [true, false] {
+        let d = Doubts {}
+        d.note(look, press_in(look, "Send", ""))
+        let bob = chat("", "", if by_list { 20 } else { 10 })
+        if !by_list { bob.seen[8].node.selected = true }
+        // Another try for Bob doesn't make us forget the one for Ada.
+        d.note(bob, press_in(bob, "Send", ""))
+        assert d.all.len() == 2
+        d.settle(bob, press_in(bob, "Send", ""))
+        assert d.all.len() == 1 && asks(d, look, "Send", "")
+        d.settle(look, press_in(look, "Send", ""))
+        assert d.all.is_empty()
+    }
+}
+
+/// A chat with something else in one place, and with this row selected.
+priv fn chat(from: str, to: str, chosen: u32) -> Look {
+    let window = """
+        1 window Chat
+          6 page chat.example/ada
+            4 text Ada
+            5 field Message Ada
+            2 button Send
+            3 table 0 2
+              10 row
+                11 text Ada
+              20 row
+                21 text Bob
+        """
+    let look = sketch(if from.is_empty() { window } else { std.text.replace(window, from, to) })
+    look.seen[5].chosen = [chosen]
+    look
 }
 
 test "a row that's used for someone else leaves the first doubt" {

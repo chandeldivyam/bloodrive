@@ -835,12 +835,25 @@ test "a press that has worked can be repeated" {
         assert p.say("press {Add} expect \"2 items\"")? == "Worked: \"2 items\" appeared."
         // The same text is there already, so this time we can't tell.
         assert p.say("press {Add} expect \"2 items\"")?.starts_with("Unclear: `press #1` was sent. \"2 items\" was there before, too.")
-        p.look()?
-        // If it has worked with a yes, there's nothing left to ask.
-        Stage.change(.Say(count, "1 item"))
-        p.look()?
-        assert p.tell("press {Add} expect \"2 items\"", true)? == "Worked: \"2 items\" appeared."
-        assert p.say("press {Add}")?.starts_with("Unclear: ")
+    }
+}
+
+test "if it has worked with a yes, there's nothing left to ask" {
+    // Unless something next to it says something else by then. That could be for someone else.
+    for (then, asks) in [("Ada", false), ("Bob", true)] {
+        let f = using("Chat")
+        let send = f.pressable(1, "AXButton", "Send")
+        let name = f.text(1, "Ada")
+        let status = f.text(1, "Draft")
+        provide { std.sys.Clock.Test, Live(f, Script { does: [on(send, "AXPress", 30, [.Say(status, "Sent")])] }) } {
+            let p = Person {}
+            assert p.say("press {Send}")?.starts_with("Unclear: ")
+            Stage.change(.Say(status, "Draft"))
+            Stage.change(.Say(name, then.clone()))
+            p.look()?
+            assert p.tell("press {Send} expect no \"Draft\"", true)? == "Worked: \"Draft\" is gone."
+            assert p.say("press {Send}")?.starts_with("I can't tell") == asks
+        }
     }
 }
 

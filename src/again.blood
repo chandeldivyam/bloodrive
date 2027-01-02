@@ -1,8 +1,8 @@
 namespace bloodrive
 
-/// A press of element `on`, where that is in its window, and the row it's in. Or it's of a choice
-/// in the menu that `on` opens. Those come and go, so they count by name.
-pub struct Press { on: u32, choice: bool = false, name: str, at: Option<Rect> = .None, entry: Option<Entry> = .None }
+/// A press of element `on`, and the row it's in. Or it's of a choice in the menu that `on` opens.
+/// Those come and go, so they count by name.
+pub struct Press { on: u32, choice: bool = false, name: str, entry: Option<Entry> = .None }
 
 /// An entry of a list, such as a row, and what's written in it.
 @derive(Eq)
@@ -13,20 +13,30 @@ pub struct Entry { handle: u32, words: str }
 /// nor a new list nor a no changes that.
 pub struct Doubts { all: Vec<Doubt> = [] }
 
-/// `entries` are those that were in the list when it was pressed, and `all` is everything that was
-/// in sight.
-priv struct Doubt { press: Press, entries: Vec<Entry>, all: Vec<u32> }
+/// `whose` is what the window said then about whom it's for, and `entries` are those that were in the
+/// list.
+priv struct Doubt { press: Press, whose: Vec<str>, entries: Vec<Entry> }
+
+/// What tells whom a button is for, other than its own row: the window's title, the page's address,
+/// every name and text outside of lists, and which rows are selected. What's typed in a field doesn't
+/// count.
+priv fn whose(look: Look) -> Vec<str> {
+    let out = [look.window.clone()].to_vec()
+    for i in 0..look.seen.len() {
+        let s = look.seen[i]
+        for h in s.chosen { out.push("#$h") }
+        if s.node.selected { out.push("#${s.handle}") }
+        if look.entry(i).is_some() { continue }
+        out.push(s.address.clone())
+        out.push(name_of(s))
+        if !is_field(s.node) { out.push(tidy(text_of(s))) }
+    }
+    out
+}
 
 /// What pressing element `i` is, if it's called `name`.
 pub fn press_on(look: Look, i: u64, name: str) -> Press {
-    Press { on: look.seen[i].handle, name: tidy(name), at: spot_of(look, i), entry: entry_at(look, i) }
-}
-
-/// Where an element is in its window, wherever that is on screen.
-priv fn spot_of(look: Look, i: u64) -> Option<Rect> {
-    let f = look.seen[i].node.frame ?? return .None
-    let window = look.seen[0].node.frame ?? return .None
-    .Some(Rect { x: f.x - window.x, y: f.y - window.y, ..f })
+    Press { on: look.seen[i].handle, name: tidy(name), entry: entry_at(look, i) }
 }
 
 priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
@@ -36,9 +46,10 @@ priv fn entry_at(look: Look, i: u64) -> Option<Entry> {
 
 /// Takes note of a press in this window that we can't tell about.
 pub fn Doubts.note(mut d: Doubts, look: Look, move press: Press) {
-    // The older one about the same button says nothing new, if it's in a row that says the same.
-    d.all.retain({ x => !x.press.is_of_same(press) || x.press.name != press.name || x.press.words() != press.words() })
-    d.all.push(Doubt { press, entries: entries_of(look), all: [s.handle for s in look.seen] })
+    let whose = whose(look)
+    // The older one about the same button says nothing new, if it's for the same one.
+    d.all.retain({ x => !x.press.is_of_same(press) || x.press.name != press.name || x.press.words() != press.words() || x.whose != whose })
+    d.all.push(Doubt { press, whose, entries: entries_of(look) })
 }
 
 priv fn entries_of(look: Look) -> Vec<Entry> {
@@ -57,23 +68,13 @@ pub fn Doubts.question(d: Doubts, press: Press) -> Option<str> {
     .Some("$doubt, and ${named(press.name)} could do the same. Press it?")
 }
 
-/// Which of the things that were pressed aren't there any more.
-pub fn Doubts.gone(d: Doubts) -> Vec<u32> needs { Ax } { [x.press.on for x in d.all if (try ask_again(x.press.on)) is .Err(.Gone)] }
-
-/// Settles what someone said yes to, once we've seen the press work. What it only could have
-/// done again stays: that "Send Later" works says nothing about "Send". `gone` are the things
-/// that weren't there any more before this press.
-pub fn Doubts.settle(mut d: Doubts, press: Press, gone: Vec<u32>) { d.all.retain({ x => !x.is_again(press, gone) }) }
-
-/// Whether the later press was of the same thing, which is called the same and is in a row that
-/// says the same. A page can make a button anew at any time. But another one can be called the
-/// same, like one for an answer in a thread. So it has to have taken the place of the first one.
-priv fn Doubt.is_again(d: Doubt, later: Press, gone: Vec<u32>) -> bool {
-    let first = d.press
-    if std.text.lower(first.name) != std.text.lower(later.name) || first.words() != later.words() || first.choice != later.choice { return false }
-    if first.on == later.on { return true }
-    let (at, now) = (first.at ?? return false, later.at ?? return false)
-    gone.contains(first.on) && !d.all.contains(later.on) && is_same_place(at, now)
+/// Settles what someone said yes to, once we've seen the press work. `look` is from right before it.
+/// What it only could have done again stays: that "Send Later" works says nothing about "Send". And
+/// many apps use one Send button for every chat, so everything that tells whom it's for has to say the
+/// same. If a page has made the button anew, it may be for someone else, and the doubt stays.
+pub fn Doubts.settle(mut d: Doubts, look: Look, press: Press) {
+    let whose = whose(look)
+    d.all.retain({ x => !x.press.is_of_same(press) || std.text.lower(x.press.name) != std.text.lower(press.name) || x.press.words() != press.words() || x.whose != whose })
 }
 
 priv fn Press.is_of_same(a: Press, b: Press) -> bool { a.on == b.on && a.choice == b.choice }
